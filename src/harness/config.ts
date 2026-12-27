@@ -1,3 +1,4 @@
+import { defaults as contentDefaults } from './content/config.js';
 import { existsSync, lstatSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -30,6 +31,7 @@ export function initLocalConfig(folder: string) {
   createMissing(resolve(folder, 'repeat.local.json'), repeatSettings.parse({}));
   createMissing(resolve(folder, 'interest.local.json'), localInterest.parse({}));
   createMissing(resolve(folder, 'voice.local.json'), {enabled:false, provider:'qwen3-tts', profiles:{}, port:8091, voice:'', timeoutSeconds:60});
+  createMissing(resolve(folder, 'content.local.json'), contentDefaults);
   createMissing(resolve(folder, 'search.local.json'), {searxng:null});
   createMissing(resolve(folder, 'qq-network.json'), { proxy: 'direct' });
   createMissing(resolve(folder, 'comfyui.json'), {

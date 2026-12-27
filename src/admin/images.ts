@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
 import { rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fingerprint, gifInfo, imageLimit, imageType, readImage } from '../bridge/image-file.js';
@@ -10,14 +10,15 @@ import type { Detail, ImagePlan, Finding } from '../harness/image-query.js';
 import type { Config, Message } from '../harness/contracts.js';
 import type { Prepare } from '../harness/ports.js';
 import { mediaDeadline } from '../harness/media-retention.js';
-import { RecognitionContext, recognitionScope, recognitionVersion, stickerDecision, type StickerDecision, type Recognition } from '../harness/recognition.js';
-import type { ModelRouter } from '../harness/models.js';
+import { RecognitionContext, recognitionScope, type Recognition } from '../harness/recognition.js';
+import { ContentRegistry } from '../harness/content/registry.js';
+import type { Resolvers,VisionModels } from '../harness/content/plugin.js';
+import { IdleCache,hour } from '../shared/idle-cache.js';
+import { ImageSummaries } from './image-summaries.js';
 import { SingleFlight } from '../network/single-flight.js';
 import { downloadImage, type QQImage } from '../plugin/qq/images.js';
 
-type Item = { sticker?:StickerDecision; samples?: number; scope?: string; size: number; created: number; summary?: string; retryAt?: number };
-type VisionModels = Pick<ModelRouter, 'ready' | 'roleReady' | 'visionCacheVersion' | 'visionSession'
-  | 'describeImage' | 'inspectImage' | 'inspectAlbum'>;
+type Item = { size:number;created:number;lastUsed:number;retryAt?:number;failedBy?:Resolvers['image'] };
 export type ImageView = { path?:string; frames?: number; samples?: number; digest?: string; summary: string; reused?: boolean };
 
 async function atomic(path: string, data: Buffer | string) {
@@ -42,7 +43,11 @@ export class ImageCache {
   private readonly bindings = new WeakMap<Message,Map<string,string>>();
   private readonly originals = new WeakMap<Message, SingleFlight<string, Buffer>>();
   private readonly writes = new Map<string,Promise<Item>>();
-  private readonly details = new Map<string, {digests:string[]; results:Finding[]}>();
+  private readonly details:IdleCache<string,Finding[]>;
+  private readonly captions:IdleCache<string,string>;
+  private readonly summaries:ImageSummaries;
+  private readonly content:ContentRegistry;
+  private readonly unsubscribe:()=>void;
   private readonly counters = { recognized:0, reused:0, failed:0, detailCalls:0, detailHits:0, detailFailures:0 };
   private bytes = 0;
   private warning = '';
@@ -50,54 +55,56 @@ export class ImageCache {
   private cleanupAt = Infinity;
   private closed = false;
   private readonly lifetime: number;
-  private version:string;
-  private revision = 0;
+  private reserved=0;
 
   constructor(private readonly root: string, private readonly limits: Config['imageCache'],
-      private readonly models: VisionModels, private readonly download = downloadImage) {
-    this.lifetime = Math.min(limits.hours, mediaMaxHours) * 3600000;
-    this.version=models.visionCacheVersion ?? recognitionVersion();
+      content:ContentRegistry|VisionModels, private readonly download = downloadImage) {
+    this.content=content instanceof ContentRegistry ? content : new ContentRegistry(content);
+    this.lifetime = Math.min(limits.hours, mediaMaxHours) * hour;
     mkdirSync(root, {recursive:true,mode:0o700});
     if (!lstatSync(root).isDirectory()) throw new Error('Invalid image cache.');
-    for (const file of readdirSync(root)) {
-      // Only remove cache-owned orphan metadata or abandoned atomic writes.
-      if (/^[a-f0-9]{64}\.(?:bin|json)(?:\.[a-f0-9-]{36}\.tmp)?$/.test(file) &&
-          (file.endsWith('.tmp') || (file.endsWith('.json') && !existsSync(join(root,file.slice(0,64)+'.bin'))))) {
-        const path = join(root,file);
-        const stat = lstatSync(path);
-        if (stat.isFile()) this.leftovers.set(file,Math.min(Date.now(),stat.mtimeMs) + this.lifetime);
+    const files=readdirSync(root);
+    const {cacheHours}=this.content.config;
+    this.details=new IdleCache(cacheHours.detail*hour);
+    this.captions=new IdleCache(cacheHours.image*hour);
+    this.summaries=new ImageSummaries(root,files,cacheHours.image*hour,
+      ()=>{this.warning='部分图片摘要无法读取或保存。';},
+      (scope,digest)=>{
+        const ctx=this.contexts.get(scope);
+        ctx?.forget('image',digest);
+        if (!ctx?.stats().records) this.contexts.delete(scope);
+      });
+    for (const [digest,row] of this.summaries.values()) {
+      if (row.scope) this.context(row.scope).remember('image',digest,row.summary);
+    }
+    let selected=this.content.get('image');
+    this.unsubscribe=this.content.onChange(()=>{
+      const hours=this.content.config.cacheHours;
+      this.details.setTime(hours.detail*hour);
+      this.captions.setTime(hours.image*hour);
+      this.summaries.setTime(hours.image*hour);
+      if (selected!==this.content.get('image')) {
+        this.pending.clear();
+        selected=this.content.get('image');
+      }
+    });
+    const originals:[string,Item][]=[];
+    for (const file of files) {
+      if (/^[a-f0-9]{64}\.(?:bin|json)\.[a-f0-9-]{36}\.tmp$/.test(file)) {
+        const stat=lstatSync(join(root,file));
+        if (stat.isFile()) this.leftovers.set(file,Math.min(Date.now(),stat.mtimeMs)+this.lifetime);
         continue;
       }
       if (!/^[a-f0-9]{64}\.bin$/.test(file)) continue;
-      const digest = file.slice(0,64);
-      const st = lstatSync(join(root,file));
+      const st=lstatSync(join(root,file));
       if (!st.isFile()) continue;
-      const item: Item = { size:st.size, created:Math.min(st.mtimeMs,Date.now()) };
-      const meta = join(root,digest+'.json');
-      if (existsSync(meta)) {
-        try {
-          const info = lstatSync(meta);
-          if (info.isFile() && info.size <= 8192) {
-            const data = JSON.parse(readFileSync(meta,'utf8'));
-            if (data.version === this.version && data.digest === digest && typeof data.summary === 'string' &&
-                data.summary.length <= 480 && data.summary.trim()) {
-              item.summary = data.summary;
-              item.sticker = stickerDecision.safeParse(data.sticker).data;
-              if (Number.isInteger(data.samples) && data.samples >= 1 && data.samples <= 5) item.samples = data.samples;
-              if (typeof data.scope === 'string' && /^[a-f0-9]{12}$/.test(data.scope)) item.scope = data.scope;
-            }
-          }
-        } catch { this.warning = '部分图片摘要不可用。'; }
-      }
-      this.items.set(digest,item);
-      this.bytes += item.size;
+      const created=Math.min(st.mtimeMs,Date.now());
+      if (st.size>imageLimit) { rmSync(join(root,file),{force:true}); continue; }
+      originals.push([file.slice(0,64),{size:st.size,created,lastUsed:created}]);
+      this.bytes+=st.size;
     }
+    for (const [id,item] of originals.sort((a,b)=>a[1].created-b[1].created)) this.items.set(id,item);
     this.prune();
-    for (const [digest,item] of [...this.items].sort((a,b) => a[1].created - b[1].created)) {
-      if (item.scope && item.summary) {
-        this.context(item.scope).remember('image',digest,item.summary);
-      }
-    }
   }
 
   private schedule(at: number) {
@@ -117,83 +124,73 @@ export class ImageCache {
   private context(scope: string) {
     let context = this.contexts.get(scope);
     if (!context) {
-      context = new RecognitionContext(this.models.visionSession?.(scope));
+      context = new RecognitionContext(this.content.get('image')?.session?.(scope));
       this.contexts.set(scope,context);
     }
     return context;
   }
 
-  // Model changes invalidate derived data, never originals or their message bindings.
-  private refreshVersion() {
-    const version = this.models.visionCacheVersion ?? recognitionVersion();
-    if (version !== this.version) {
-      this.version = version;
-      ++this.revision;
-      this.details.clear();
-      this.contexts.clear();
-      this.pending.clear();
-      for (const item of this.items.values()) {
-        delete item.scope;
-        delete item.summary;
-        delete item.sticker;
-        delete item.samples;
-        delete item.retryAt;
-      }
-    }
-    return this.revision;
+  imageReady() { return !!this.content.get('image')?.ready(); }
+  detailReady() { return !!this.content.get('detail')?.ready(); }
+
+  close() {
+    this.closed=true;
+    this.unsubscribe();
+    clearTimeout(this.cleanup);
+    this.summaries.close();
+    this.details.clear();
+    this.captions.clear();
+    this.contexts.clear();
   }
 
-  close() { this.closed = true; clearTimeout(this.cleanup); }
-
   snapshot() {
-    return { ...this.counters, files:this.items.size, bytes:this.bytes, hours:this.lifetime / 3600000, warning:this.warning,
+    return { ...this.counters, ready:this.imageReady(), detailReady:this.detailReady(), resolver:this.content.config.resolvers.image, cacheHours:this.content.config.cacheHours,
+      summaries:this.summaries.size, details:this.details.size, files:this.items.size, bytes:this.bytes, hours:this.lifetime / 3600000, warning:this.warning,
       contexts:Array.from(this.contexts, ([label,context]) => ({ label,...context.stats() })) };
   }
 
   private prune(incoming = 0) {
-    const oldest = Date.now() - this.lifetime;
-    const max = this.limits.maxMiB * 1024 * 1024;
+    const now=Date.now();
+    const max=this.limits.maxMiB*1024*1024;
+    const overBudget=()=>this.bytes+this.reserved+incoming>max;
+    if (this.cleanupAt>now && this.cleanupAt!==Infinity && !overBudget()) return;
     for (const [file,until] of this.leftovers) {
-      if (Date.now() < until) {
-        this.schedule(until);
-        continue;
-      }
-      const path = join(this.root,file);
-      if (!file.endsWith('.json') || !existsSync(join(this.root,file.slice(0,64)+'.bin'))) {
-        if (existsSync(path) && lstatSync(path).isFile()) rmSync(path,{force:true});
-      }
+      if (now<until) { this.schedule(until); continue; }
+      const path=join(this.root,file);
+      if (lstatSync(path,{throwIfNoEntry:false})?.isFile()) rmSync(path,{force:true});
       this.leftovers.delete(file);
     }
-    for (const [digest, item] of [...this.items].sort((a,b) => a[1].created - b[1].created)) {
-      if (item.created > oldest && (this.pending.has(digest) ||
-          (item.size <= imageLimit && this.bytes + incoming <= max &&
-           this.items.size + Number(incoming > 0) <= this.limits.maxFiles))) {
-        this.schedule(item.created + this.lifetime);
-        continue;
-      }
-      this.pending.delete(digest);
-      rmSync(join(this.root,digest+'.json'),{force:true});
+    const remove=(digest:string,item:Item)=>{
       rmSync(join(this.root,digest+'.bin'),{force:true});
+      this.pending.delete(digest);
       this.items.delete(digest);
-      for(const [key,v] of this.details) if(v.digests.includes(digest))this.details.delete(key);
-      for (const [scope,ctx] of this.contexts) {
-        ctx.forget('image',digest);
-        if (ctx.stats().records === 0) this.contexts.delete(scope);
+      this.bytes-=item.size;
+    };
+    // Originals are in admission order. A read affects byte-pressure eviction
+    // only, never their fixed media deadline.
+    for (const [digest,item] of this.items) {
+      if (item.created+this.lifetime>now) { this.schedule(item.created+this.lifetime); break; }
+      remove(digest,item);
+    }
+    if (overBudget()) {
+      for (const [digest,item] of [...this.items].sort((a,b)=>a[1].lastUsed-b[1].lastUsed)) {
+        if (!overBudget()) break;
+        if (!this.pending.has(digest) && !this.writes.has(digest)) remove(digest,item);
       }
-      this.bytes -= item.size;
     }
-    if (this.bytes + incoming > max || this.items.size + Number(incoming > 0) > this.limits.maxFiles) {
-      throw new Error('Cache is full.');
-    }
+    if (overBudget()) throw Error('Cache is full.');
   }
 
   async read(digest: string) {
     this.prune();
-    if (!this.items.has(digest)) throw new Error('Expired image.');
+    const item=this.items.get(digest);
+    if (!item) throw new Error('Expired image.');
+    item.lastUsed=Date.now();
     return readImage(this.root, digest);
   }
 
   private async store(bytes:Buffer,digest:string) {
+    if (this.closed || bytes.length>imageLimit) throw Error('Image unavailable.');
     const existing = this.writes.get(digest);
     if (existing) return existing;
     const write = this.storeOnce(bytes, digest);
@@ -207,12 +204,15 @@ export class ImageCache {
     if (!item || !existsSync(join(this.root,digest+'.bin'))) {
       if (item) { this.items.delete(digest); this.bytes -= item.size; }
       this.prune(bytes.length);
-      await atomic(join(this.root,digest+'.bin'),bytes);
-      item = { size:bytes.length, created:Date.now() };
+      this.reserved+=bytes.length;
+      try { await atomic(join(this.root,digest+'.bin'),bytes); }
+      finally { this.reserved-=bytes.length; }
+      item = { size:bytes.length, created:Date.now(), lastUsed:Date.now() };
       this.items.set(digest,item);
       this.bytes += bytes.length;
       this.schedule(item.created + this.lifetime);
     }
+    item.lastUsed=Date.now();
     return item;
   }
 
@@ -241,16 +241,14 @@ export class ImageCache {
   }
 
   private cachedSummary(groupId: string, digest: string) {
-    this.refreshVersion();
-    const item = this.items.get(digest);
-    if (!item || item.created <= Date.now() - this.lifetime) return;
-    return this.contexts.get(recognitionScope(groupId))?.recall('image', digest) ?? item.summary;
+    return this.captions.get(recognitionScope(groupId)+':'+digest) ?? this.summaries.get(digest)?.summary;
   }
 
   cachedSticker(groupId:string, bytes:Buffer):Recognition|undefined {
+    if (!this.content.get('image')) return;
     const digest=fingerprint(bytes);
     const summary=this.cachedSummary(groupId,digest);
-    const item=this.items.get(digest);
+    const item=this.summaries.peek(digest);
     if (summary && item?.sticker && item.summary===summary) return {summary,sticker:item.sticker};
   }
 
@@ -264,11 +262,10 @@ export class ImageCache {
     const asset = message.attachments[0];
     if (!asset || !message.isSelf) return;
     try {
-      this.refreshVersion();
       const digest = await this.rememberDrawing(bytes);
       this.bindings.set(message, new Map([[asset.id, digest]]));
       if (asset.description) {
-        this.context(recognitionScope(message.groupId)).remember('image', digest, asset.description);
+        this.captions.set(recognitionScope(message.groupId)+':'+digest,asset.description);
         return;
       }
       // No visual result from Main. Defer to the ordinary recognition queue
@@ -280,7 +277,7 @@ export class ImageCache {
           asset.description = cached;
           return;
         }
-        if (this.models.roleReady?.('vision') === false) return;
+        if (!this.content.get('image')?.ready()) return;
         const { bytes } = await this.read(digest);
         signal.throwIfAborted();
         const summary = await this.sharedRecognition(current.groupId, bytes, digest, signal);
@@ -324,54 +321,55 @@ export class ImageCache {
   private async sharedRecognition(
     groupId: string, bytes: Buffer, digest: string, signal: AbortSignal, group?: string,
   ) {
-    this.refreshVersion();
+    const resolver=this.content.get('image');
+    if (!resolver?.ready()) throw Error('Image resolver unavailable.');
     let pending = this.pending.get(digest);
     if (!pending) this.pending.set(digest, pending = new SingleFlight());
     try {
       return await pending.run(groupId, signal, shared =>
-        this.recognize(bytes, digest, shared, recognitionScope(groupId), group));
+        this.recognize(resolver, bytes, digest, shared, recognitionScope(groupId), group));
     } finally {
       if (!pending.size && this.pending.get(digest) === pending) this.pending.delete(digest);
     }
   }
 
-  private async recognize(bytes: Buffer, digest: string, signal: AbortSignal, scope: string, group?: string) {
+  private async recognize(resolver:Resolvers['image'], bytes: Buffer, digest: string, signal: AbortSignal, scope: string, group?: string) {
     const item=await this.store(bytes,digest);
     signal.throwIfAborted();
-    const revision = this.refreshVersion();
-    const context = this.context(scope);
-    const cached = context.recall('image',digest) ?? item.summary;
-    if (cached) return cached;
-    if (item.retryAt && item.retryAt > Date.now()) throw new Error('Image cooldown.');
+    const cached=this.summaries.get(digest);
+    if (cached) return cached.summary;
+    if (item.retryAt && item.retryAt>Date.now() && item.failedBy===resolver) throw Error('Image cooldown.');
+    const context=this.context(scope);
     try {
-      const result = await this.models.describeImage(digest,signal,group,context);
-      const samples = result.samples;
+      const result=await resolver.describe({digest,read:async()=>bytes},signal,context,group);
+      const samples=result.samples ?? 1;
       const summary = (samples === 1 && (gifInfo(bytes)?.frames ?? 0) > 1
         ? '〔动图仅识别静态画面〕' + result.summary : result.summary).slice(0,480);
       signal.throwIfAborted();
-      if (revision !== this.refreshVersion() || item !== this.items.get(digest) ||
-          item.created <= Date.now() - this.lifetime) throw new Error('Recognition expired.');
-      context.remember('image',digest,summary);
-      item.samples = samples;
-      item.scope = scope;
-      item.summary = summary;
-      item.sticker = result.sticker;
+      if (this.closed || item!==this.items.get(digest) || item.created+this.lifetime<=Date.now())
+        throw Error('Recognition expired.');
       this.counters.recognized++;
-      try { await atomic(join(this.root,digest+'.json'), JSON.stringify({version:this.version,digest,summary,scope,samples,sticker:item.sticker})); }
-      catch { this.warning = '图片摘要无法写入，本次运行仍可复用。'; }
-      if (!this.items.has(digest)) await rm(join(this.root,digest+'.json'),{force:true});
-      if (this.items.get(digest) !== item || item.created <= Date.now() - this.lifetime)
-        throw new Error('Recognition expired.');
+      if (this.content.get('image')===resolver && !this.summaries.peek(digest)) {
+        context.remember('image',digest,summary);
+        this.contexts.set(scope,context);
+        await this.summaries.put(digest,{summary,scope,samples,sticker:result.sticker});
+      }
       return summary;
     } catch (err) {
-      if (!signal.aborted && revision === this.refreshVersion()) item.retryAt = Date.now() + 300000;
+      if (!signal.aborted && this.content.get('image')===resolver) {
+        item.retryAt=Date.now()+300000;
+        item.failedBy=resolver;
+      }
       throw err;
+    } finally {
+      if (!context.stats().records && this.contexts.get(scope)===context) this.contexts.delete(scope);
     }
   }
 
   async detail(current:Message, plan:Extract<ImagePlan,{action:'inspect'}>,signal:AbortSignal,
       report:(via:'cache'|'model',count:number)=>void):Promise<Detail> {
-    const revision = this.refreshVersion();
+    const resolver=this.content.get('detail');
+    if (!resolver) return {status:'unavailable',basis:'当前不支持原图补查。'};
     const missing:Finding={status:'missing',basis:'无法在当前会话定位原图，请重新引用或发送图片。'};
     const {message,query,selected}=plan;
     mediaDeadline(message);
@@ -394,7 +392,7 @@ export class ImageCache {
       query.question,query.position,query.intent,selected.map(({index,asset})=>[index,asset.path])])).digest('hex');
     try {
       signal.throwIfAborted();
-      let results = this.details.get(key)?.results;
+      let results = this.details.get(key);
       if (results) {
         this.counters.detailHits++;
         report('cache',digests.length);
@@ -402,15 +400,14 @@ export class ImageCache {
         this.counters.detailCalls++;
         report('model',digests.length);
         const scope=recognitionScope(current.groupId);
-        results = digests.length === 1
-          ? [await this.models.inspectImage(digests[0]!,query,signal,scope)]
-          : await this.models.inspectAlbum(digests,query,signal,scope);
+        if (!resolver.ready()) throw Error('Detail unavailable.');
+        const images=digests.map(digest=>({digest,read:async()=>(await this.read(digest)).bytes}));
+        results=await resolver.inspect(images,query,signal,scope);
         signal.throwIfAborted();
-        if (revision !== this.refreshVersion() ||
-            digests.some(d => (this.items.get(d)?.created ?? -Infinity) <= Date.now() - this.lifetime))
-          throw new Error('Recognition expired.');
-        this.details.set(key,{digests,results});
-        if(this.details.size>256)this.details.delete(this.details.keys().next().value!);
+        if (this.closed || results.length!==digests.length ||
+            digests.some(d=>(this.items.get(d)?.created ?? -Infinity)+this.lifetime<=Date.now()))
+          throw Error('Recognition expired.');
+        if (this.content.get('detail')===resolver) this.details.set(key,results);
       }
       const items = candidates.map(({asset,digest,index}) => {
         const finding = digest ? results[digests.indexOf(digest)] : undefined;
@@ -421,7 +418,7 @@ export class ImageCache {
     } catch(err) {
       signal.throwIfAborted();
       this.counters.detailFailures++;
-      if(!this.models.ready)throw err;
+      if (!resolver.ready()) throw err;
       return {status:'unavailable',basis:'原图补查失败，不能确认具体细节。'};
     }
   }
@@ -434,6 +431,11 @@ export class ImageCache {
       signal.throwIfAborted();
       const asset = message.attachments.find(a => a.id === source.id);
       if (!asset) continue;
+      if (!this.content.get('image') && !this.content.get('detail')) {
+        asset.description='当前不支持解析图片';
+        report({summary:asset.description,path:asset.path});
+        continue;
+      }
       let digest: string | undefined;
       try {
         const bytes = await this.original(message, source.id, [source], signal);
@@ -445,33 +447,37 @@ export class ImageCache {
         digest = fingerprint(bytes);
         this.prune();
         const frames = type === 'image/gif' ? gifInfo(bytes)?.frames : undefined;
-        const old = this.items.get(digest);
+        const old = this.summaries.peek(digest);
         // Only the old single-frame GIF descriptions need a one-time upgrade.
         if (frames && frames > 1 && old?.summary && !old.samples) {
-          if (old.scope) this.contexts.get(old.scope)?.forget('image',digest);
-          old.summary = undefined;
-          old.sticker = undefined;
+          this.summaries.delete(digest);
         }
-        const cached = this.cachedSummary(message.groupId, digest);
-        const reused = !!cached || !!this.pending.get(digest)?.has(message.groupId);
-        if (!reused && this.models.roleReady?.('vision') === false) {
-          report({digest,summary:'原图已缓存，识别模型未就绪。',frames,path:asset.path});
+        const resolver=this.content.get('image');
+        if (!resolver) {
+          asset.description='当前不支持解析图片';
+          report({digest,summary:asset.description,frames,path:asset.path});
+          continue;
+        }
+        const cached=this.cachedSummary(message.groupId,digest);
+        const reused=!!cached || !!this.pending.get(digest)?.has(message.groupId);
+        if (!reused && !resolver.ready()) {
+          report({digest,summary:'原图已缓存，图片解析器未就绪。',frames,path:asset.path});
           continue;
         }
         const summary = cached ?? await this.sharedRecognition(message.groupId, bytes, digest, signal, group);
         signal.throwIfAborted();
         asset.description = summary;
         if (reused) this.counters.reused++;
-        const item=this.items.get(digest);
+        const item=this.summaries.peek(digest);
         if (item?.sticker && item.summary===summary) recognized?.(bytes,{summary,sticker:item.sticker});
-        report({digest,summary,reused,frames,samples:this.items.get(digest)?.samples,...(asset.path && {path:asset.path})});
+        report({digest,summary,reused,frames,samples:item?.samples,...(asset.path && {path:asset.path})});
       } catch (err) {
         signal.throwIfAborted();
         this.counters.failed++;
         const code = err instanceof BridgeError ? err.code : undefined;
         report({digest:digest && this.items.has(digest) ? digest : undefined, path:asset.path,
           summary:code ? '识别失败 · ' + code : '图片不可用，已跳过识别。'});
-        if (!this.models.ready) throw err;
+        if (this.content.get('image')?.ready()===false) throw err;
       }
     }
   }

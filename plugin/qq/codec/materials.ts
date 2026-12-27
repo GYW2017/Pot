@@ -1,3 +1,4 @@
+import { IdleCache, hour } from '../../../shared/idle-cache.js';
 import { createHash } from 'node:crypto';
 import https from 'node:https';
 import { qqAgent } from '../../../network/qq.js';
@@ -55,7 +56,8 @@ async function inspect(data:Buffer):Promise<Image> {
 // Official Markdown materials are account-scoped. Reuse only within this
 // gateway and destination. Do not persist signed links or retain image bytes.
 export class Materials {
-  private readonly cache=new Map<string,{link:string;until:number}>();
+  private readonly cache=new IdleCache<string,string>(24*hour);
+  clear() { this.cache.clear(); }
 
   async render(group:string,buffers:Buffer[],io:Options) {
     if (buffers.reduce((n,data)=>n+data.length,0)>imageLimit)
@@ -71,9 +73,9 @@ export class Materials {
         io.check();
         const key=group+':'+image.key;
         const previous=this.cache.get(key);
-        const url=previous && previous.until>Date.now() ? previous.link : await this.upload(image,io);
-        this.cache.set(key,{link:url,until:Date.now()+24*3600000});
-        if (this.cache.size>100) this.cache.delete(this.cache.keys().next().value!);
+        const url=previous ?? await this.upload(image,io);
+        io.check();
+        if (!previous) this.cache.set(key,url);
         items.push('![图片 #'+image.width+'px #'+image.height+'px]('+url+')');
       }
       return items;

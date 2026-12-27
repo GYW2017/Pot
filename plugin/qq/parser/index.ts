@@ -17,7 +17,7 @@ export function translate(appId:string, event:string, payload:unknown) {
   const peer={kind:direct ? 'friend' as const : 'group' as const,id:target};
   const mentionedBot=event==='GROUP_AT_MESSAGE_CREATE' || !!m.mentions?.some(x=>x.is_you);
   const {text,type,segments,embedded,media,clipped}=parseContent(m.id,m);
-  const {images,documents,assets:attachments}=media;
+  const {images,documents,audio,assets:attachments}=media;
   if (!text && !mentionedBot && !attachments.length) return;
 
   const message:Message={
@@ -49,6 +49,8 @@ export function translate(appId:string, event:string, payload:unknown) {
     username:m.author.username,card:direct ? undefined : m.author.member_nickname,
     role:direct ? undefined : m.author.member_role,avatar:m.author.avatar,
   };
+  // Transport handles must not survive JSON logging, storage or object spreads.
+  if (audio.length && !clipped) Object.defineProperty(sender,'audio',{value:audio});
   if (!direct && sender.targets?.length===1 && !sender.ambiguousTarget) message.mentionTarget=true;
   return {peer,message,images,sender};
 }

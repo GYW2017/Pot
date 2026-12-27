@@ -15,7 +15,8 @@ export const maxVisionRequests = 2;
 export const maxMentionRequests = 4;
 export const maxBridgeRequests = maxParallelRequests + maxBackgroundRequests + maxVisionRequests + maxMentionRequests + 2;
 // The bridge publishes model metadata only. Credentials and OAuth never cross JSONL.
-export const agentRole=z.enum(['main','interest','memory','rag','vision','detail','compact','mainCompact','draw','web','mention','personality','outbound']);
+export const agentRole=z.enum(['main','interest','memory','rag','vision','detail','compact','mainCompact','draw','web','mention','personality','outbound','stt']);
+export const sttDefault={provider:'openai-codex',model:'gpt-6.3-astra',thinkingLevel:'low'} as const;
 export type AgentRole=z.infer<typeof agentRole>;
 export const thinkingLevel=z.enum(['off','minimal','low','medium','high','xhigh','max']);
 // A level-only assignment follows changes to the inherited model.
@@ -35,6 +36,8 @@ export const piSelection=piTarget.extend({agents:z.partialRecord(agentRole,piTar
 export type PiSelection=z.infer<typeof piSelection>;
 export function piTargetFor(selection:PiSelection,role:AgentRole):z.infer<typeof piTarget> {
   const {agents,...defaults}=selection;
+  if (role==='stt' && !agents?.stt) return {provider:sttDefault.provider,model:sttDefault.model,
+    reasoning:sttDefault.thinkingLevel,ready:false,images:false,search:false};
   const parent=inheritFrom[role];
   return agents?.[role] ?? (parent && agents?.[parent]) ?? defaults;
 }

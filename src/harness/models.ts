@@ -7,6 +7,7 @@ import { createChatModel } from './models/chat.js';
 import { createContextModels } from './models/context.js';
 import { createDrawingModel } from './models/drawing.js';
 import { createResearchModel } from './models/research.js';
+import { createSpeechModel } from './models/speech.js';
 import { createVisionModel } from './models/vision.js';
 
 export type { UsageEvent };
@@ -27,6 +28,7 @@ export class ModelRouter {
   readonly researchTools;
   readonly drawingProvider;
   readonly drawingText;
+  readonly transcribe;
   readonly describeImage;
   readonly inspectImage;
   readonly inspectAlbum;
@@ -37,6 +39,7 @@ export class ModelRouter {
     this.ask = createChatModel(engine);
     this.checkOutbound = createOutboundModel(engine);
     this.researchTools = createResearchModel(engine);
+    this.transcribe = createSpeechModel(engine);
     this.vision = createVisionModel(engine);
     this.describeImage = this.vision.describeImage;
     this.inspectImage = this.vision.inspectImage;

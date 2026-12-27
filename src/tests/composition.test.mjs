@@ -207,7 +207,7 @@ test('composed agents follow provider refresh while retaining the same routing s
   const before = router.visionCacheVersion;
   assert.equal((await router.describeImage('fake', signal)).summary, 'a');
   router.refreshPi(target('second'), providers('b'));
-  assert.notEqual(router.visionCacheVersion, before);
+  assert.equal(router.visionCacheVersion, before);
   assert.equal((await router.describeImage('fake', signal)).summary, 'b');
   assert.deepEqual(
     calls.map((c) => c.model),

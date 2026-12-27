@@ -40,7 +40,7 @@ async function handle(query:Query):Promise<Result> {
       if (query.action==='profile-read') return {kind:'data',data:manager.profileDetail(query.body)};
       await manager.action(query.action,query.body,query.deadline);
     }
-    return {kind:'state',data:bot.snapshot(query.full,query.kind==='state' ? query.cursor : undefined)};
+    return {kind:'state',data:bot.snapshot(query.view,query.kind==='state' ? query.cursor : undefined)};
   } catch (error) {
     if (error instanceof InputError) return {kind:'error',status:400,error:error.message};
     if (error instanceof SyntaxError || error instanceof z.ZodError)

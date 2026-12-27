@@ -31,6 +31,7 @@ type GatePorts = Pick<
   | 'gateOnly'
   | 'canReply'
   | 'canDraw'
+  | 'detailReady'
   | 'inspect'
   | 'schedules'
   | 'research'

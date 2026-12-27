@@ -32,6 +32,8 @@ interface StateSources {
   contexts?: ModelContexts;
   interest: InterestSettings;
   tools: ToolSettings;
+  content?:import('./content-settings.js').ContentSettings;
+  features?:import('./feature-settings.js').FeatureSettings;
   meter: UsageMeter;
   personality?: PersonalityUpdates;
   configEditable: boolean;
@@ -45,7 +47,7 @@ interface StateSources {
   drawings: DrawingQueues;
 }
 
-export function projectState(view:StateSources,includeMembers:boolean,cursor?:PollCursor) {
+export function projectState(view:StateSources,includeMembers:boolean,cursor?:PollCursor,includePlugins=includeMembers) {
   const {live,profiles}=view.chat;
   view.events.expireMedia();
   const { windowMs, maxBatch, maxWaitMs } = view.config;
@@ -62,7 +64,9 @@ export function projectState(view:StateSources,includeMembers:boolean,cursor?:Po
     ...(cursor ? {entryDelta:{base:cursor.version,...events.since(cursor.version)}} : {entries:events.entries}),
     contextWarning: view.contexts?.warning || undefined,
     interest: view.interest.snapshot(),
-    toolSettings: includeMembers ? view.tools.snapshot() : undefined,
+    featureSettings: includePlugins ? view.features?.snapshot() : undefined,
+    contentSettings: includePlugins ? view.content?.snapshot() : undefined,
+    toolSettings: includePlugins ? view.tools.snapshot() : undefined,
     aggregation: { windowMs, maxBatch, maxWaitMs, directWindowMs: view.config.directWindowMs, maxDirectWaitMs: view.config.maxDirectWaitMs },
     usage: cursor?.usage===view.meter.version ? undefined : view.meter.snapshot(),
     usageRevision:view.meter.version,
@@ -118,7 +122,9 @@ export function projectState(view:StateSources,includeMembers:boolean,cursor?:Po
     canMonitor: access.canMonitor(),
     observations: access.observations(events.decisions),
     members: includeMembers ? view.members.snapshot(access.official && identity ? access.knownGroups() : []) : undefined,
-    images: view.images?.snapshot(),
+    audio:view.chat.audioStats,
+    images: view.models.ready || view.images?.imageReady() || view.images?.detailReady()
+      ? view.images?.snapshot() : undefined,
     webSearch: access.official ? view.research.stats : undefined,
     drawTokens: view.drawTokens.snapshot(),
     drawings: view.drawings.snapshot(),

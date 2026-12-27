@@ -755,7 +755,7 @@ test('one five-image quote is inspected as a single ordered set for all observed
   await panel.live.flush();
   const check=panel.snapshot().entries.live.filter(e=>e.check);
   assert.match(check[2].text,/复用结果/);
-  assert.match(check[3].text,/模型核对 5 张/);
+  assert.match(check[3].text,/解析器核对 5 张/);
   assert.equal(check[3].check.items[4].label,'角色5');
   const gate=requests.filter(r=>r.role==='interest').at(-1);
   assert.deepEqual(gate.data.imageOptions,[{source:1,from:'quote',messageId:'4',count:5}]);

@@ -139,16 +139,15 @@ export function messagePanel({ act }, labels) {
     $('voiceStats').hidden = !state.voiceEnabled;
     const images = state.official && state.images;
     $('imageStats').hidden = !images;
-    const vision = state.agentModels?.vision;
     if (images)
       $('imageStats').textContent =
         '原图识别 · ' +
-        (vision ? (vision.images ? vision.model : '已暂停') : 'DeepSeek Flash') +
-        ' · 最长缓存 ' + (images.hours ?? 168) + ' 小时 · 当前 ' +
+        (images.resolver ?? '未启用') + (images.resolver && !images.ready ? '（未就绪）' : '') +
+        ' · 原图最长保留 ' + (images.hours ?? 168) + ' 小时 · 当前 ' +
         images.files +
         ' 张（' +
         (images.bytes / 1048576).toFixed(1) +
-        ' MiB） · 本次识别 ' +
+        ' MiB） · 可复用摘要 ' + (images.summaries ?? 0) + ' 条 · 本次识别 ' +
         images.recognized +
         ' · 复用 ' +
         images.reused +

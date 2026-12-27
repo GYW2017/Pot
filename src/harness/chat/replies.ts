@@ -41,7 +41,7 @@ function quoteFor(turn:SelectedTurn, selectedId?:string, sequence?:1|2) {
   return access.get(target)?.reference;
 }
 
-type ReplyPorts = Pick<HarnessPorts, 'models' | 'output' | 'notifyModelUnavailable' | 'readCard' | 'researchAvailable' | 'schedules' | 'tools' | 'stickers' | 'voice' | 'onVoiceFallback' | 'documents'>;
+type ReplyPorts = Pick<HarnessPorts, 'models' | 'output' | 'notifyModelUnavailable' | 'readCard' | 'cardAvailable' | 'researchAvailable' | 'schedules' | 'tools' | 'stickers' | 'canSendMedia' | 'voice' | 'onVoiceFallback' | 'documents'>;
 export class ChatReplies {
   constructor(
     private readonly ports: ReplyPorts,
@@ -67,6 +67,8 @@ export class ChatReplies {
         context.triggers.every(m=>m.userId===last.userId && acceptsDocuments(m)) &&
         context.triggers.some(hasUserText)) {
       context.documentEnabled=true;
+      context.documentSendEnabled=this.ports.canSendMedia?.('document')!==false;
+      context.documentReadEnabled=this.ports.documents.canRead;
       context.documentOptions=this.ports.documents.options(last,context.triggers);
     }
     const send = async (segments: Segment[], abort: AbortSignal, sequence?: 1 | 2, selectedId?:string, beforeDelivery?:()=>void) => {
@@ -104,7 +106,7 @@ export class ChatReplies {
       const stickers=this.ports.stickers;
       const notes=followUp && updates.notes.length ? [...updates.notes] : undefined;
       if (notes) textOnly=true;
-      const stickerEnabled=!textOnly && !context.toolFeedback && !context.web && !!stickers?.available(groupId);
+      const stickerEnabled=this.ports.canSendMedia?.('image')!==false && !textOnly && !context.toolFeedback && !context.web && !!stickers?.available(groupId);
       const result = await models.ask(
         'main',
         {

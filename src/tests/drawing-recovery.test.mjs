@@ -142,3 +142,17 @@ test('strong group tokens bind once and five failed guesses throttle only the ca
   assert.equal(access('charlie').register(token),false);
   assert.equal(readFileSync(join(root,'draw-tokens.sqlite')).includes(token),false);
 });
+
+test('active drawing results survive unrelated jobs and an unsuccessful manual retrieval renews only that result',async t=>{
+  const {DrawingResults}=await import('../../bin/harness/drawing-results.js');
+  t.mock.timers.enable({apis:['Date','setTimeout'],now:Date.now()});
+  const results=new DrawingResults();
+  const person=i=>({groupId:'test',userId:'u'+i,messageId:'m'+i});
+  for(let i=0;i<40;i++) results.issue(person(i),'delivery',Error(),Buffer.of(i));
+  t.mock.timers.tick(3599999);
+  await assert.rejects(results.retrieve(person(0),true,async()=>{throw Error('failed');}),/failed/);
+  t.mock.timers.tick(1);
+  assert.equal(await results.retrieve(person(1),true,async()=>assert.fail()),false);
+  assert.equal(await results.retrieve(person(0),true,async bytes=>assert.deepEqual(bytes,Buffer.of(0))),true);
+  assert.equal(await results.retrieve(person(0),true,async()=>assert.fail()),false);
+});

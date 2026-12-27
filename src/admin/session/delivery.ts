@@ -1,3 +1,4 @@
+import { prepareDelivery } from '../../harness/content/outgoing.js';
 import { inlineText } from '../../shared/reply-content.js';
 import { channelFor, type OutputAdapter } from '../../shared/channel.js';
 import { BridgeError } from '../../shared/errors.js';
@@ -6,6 +7,7 @@ import { gateLabel, type AdminEvents } from '../events.js';
 import type { SessionMedia } from './media.js';
 
 interface DeliveryOptions {
+  content?:import('../../harness/content/registry.js').ContentRegistry;
   adapter: () => OutputAdapter | undefined;
   canReply: (group:string) => boolean;
   archive: Pick<GroupArchive,'sent'>;
@@ -29,7 +31,14 @@ export function sessionDelivery(options:DeliveryOptions):OutputAdapter {
       let delivered;
       let voiceFallback = false;
       try {
-        delivered = await transport.send(reply, signal,recheck);
+        if (options.content && reply.segments.some(s=>'data' in s)) {
+          const output=await prepareDelivery(options.content,reply,signal,()=>{
+            if (adapter()!==transport || !canReply(reply.groupId)) throw new BridgeError('QQ_DENIED','Delivery revoked.');
+            recheck?.();
+          });
+          output.guard();
+          delivered=await transport.send(output.reply,signal,output.guard);
+        } else delivered = await transport.send(reply, signal,recheck);
       } catch (error) {
         const audio = reply.segments[0];
         // These failures happen before /messages. A missing or ambiguous

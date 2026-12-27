@@ -2,6 +2,8 @@ import { $, decorate, createLabels, element, stamp } from './dom.js';
 import { createClient } from './client.js';
 import { connectionPanel } from './connection.js';
 import { drawingPanel } from './drawings.js';
+import { featurePage } from './features.js';
+import { contentPanel } from './content.js';
 import { toolPanel } from './tools.js';
 import { memberPanel } from './members.js';
 import { archivePanel } from './archive.js';
@@ -26,13 +28,15 @@ const globalPanels = [archivePanel(labels,client), systemPanels(client, labels),
 $('runtimePi').onclick = () => $('piOpen').click();
 const overview = dashboard(labels, pi.editRole);
 const members = memberPanel(client, labels);
+const content = contentPanel(client);
 const tools = toolPanel(client,labels);
 const stickers = stickerPanel(client,labels);
 const pages = {
   tasks: data => showScheduledTasks(data, labels),
   // A compact response may still arrive after navigation. Keep the last
   // complete member view until the pending full poll finishes.
-  sessions: data => { if (data.members) { members(data); tools(data); } },
+  sessions: data => { if (data.members) members(data); },
+  plugins: featurePage(client,pi,tools,content),
   draw: drawingPanel(client),
   usage: usagePanel(labels),
   messages: messagePanel(client, labels),
@@ -80,7 +84,7 @@ setupNavigation(client, page => {
   active = page;
   if (!latest) return;
   stickers(latest,page);
-  if (page === 'sessions') void client.poll();
+  if (page === 'sessions' || page === 'plugins') void client.poll();
   pages[page]?.(latest);
   overview(latest);
 }, page => page !== 'models' || pi.leaveRoles());

@@ -1,3 +1,4 @@
+import { IdleCache,hour } from '../../shared/idle-cache.js';
 import { existsSync, readFileSync } from 'node:fs';
 import { z } from 'zod';
 import {
@@ -46,7 +47,7 @@ export class ConversationAccess {
   peers: Peer[] = [];
   readonly scopes = new Map<string, ReceiveScope>();
   private readonly blocked = new Set<string>();
-  private readonly groupNames = new Map<string, { name?: string; refreshAt: number }>();
+  private readonly groupNames = new IdleCache<string, { name?: string; refreshAt: number }>(24*hour);
   private readonly index = new Map<string, PeerPolicy>();
   private gateway?: Gateway;
   private suspended?: { sending: boolean; monitoring: boolean };
@@ -167,7 +168,7 @@ export class ConversationAccess {
         read,
         reply: read && row.requestedReply && send,
         ...(!send && this.replyGranted(row.groupId) && {noticeOnly:true}),
-        name: this.groupNames.get(row.groupId)?.name,
+        name: this.groupNames.peek(row.groupId)?.name,
       };
     });
   }

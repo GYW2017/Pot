@@ -76,7 +76,7 @@ export class ModelBindings {
       case 'vision': case 'detail': return this.usable('deepseek');
       case 'mention': case 'compact': case 'outbound': return this.usable(this.routes.interest.provider);
       case 'rag': case 'memory': case 'interest': return this.usable(this.routes[role].provider);
-      case 'draw': return false;
+      case 'stt': case 'draw': return false;
       default: return this.usable(this.routes.main.provider);
     }
   }

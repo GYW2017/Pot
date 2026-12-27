@@ -1,3 +1,8 @@
+import { existsSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { prepareDelivery } from './content/outgoing.js';
+import { ContentRegistry } from './content/registry.js';
+import { readContentConfig } from './content/config.js';
 import { createInterface } from 'node:readline';
 import { parseArgs } from 'node:util';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -33,8 +38,8 @@ function emit(event: object) {
 }
 
 async function run() {
-  const config = values.config ? readConfig(values.config) :
-    loadConfig(new URL('../../config/harness.json', import.meta.url));
+  const file=values.config ?? fileURLToPath(new URL('../../config/harness.json', import.meta.url));
+  const config=values.config ? readConfig(file) : loadConfig(file);
   const profile = values.profile;
   const targets = config.profiles[profile];
   if (!Object.hasOwn(config.profiles, profile) || !targets) throw new BridgeError('UNKNOWN_PROFILE', 'Unknown profile.');
@@ -71,15 +76,22 @@ async function run() {
     }, event => emit({ type: 'model', ...event }));
     models.onUsage(event => meter.record(event));
     const knowledge = new InMemoryKnowledge();
+    const path=resolve(dirname(file),'content.local.json');
+    const content=onebot && !receiveOnly ? new ContentRegistry(models,existsSync(path) ? readContentConfig(path) : undefined) : undefined;
+    const documents=content && new SessionDocuments(downloadDocument,Date.now,content);
     let onlineSince=Date.now();
     const bot = new Harness(config, {
       onlineSince:()=>onlineSince,
       mentions:onebot?new MentionAgent(models,config):undefined,
       archive, models, schedules, stickers, memory: knowledge, search: knowledge,
-      documents:onebot && !receiveOnly ? new SessionDocuments(downloadDocument) : undefined,
+      documents,canSendMedia:kind=>!!content?.sender(kind),
       messages: onebot ? new InMemoryMessages(256) : undefined,
       output: onebot && archive ? {
-        async send(reply, signal) { return archive.sent(reply, await onebot.send(reply, signal)); },
+        async send(reply,signal,check) {
+          const out=await prepareDelivery(content!,reply,signal,()=>check?.());
+          out.guard();
+          return archive.sent(reply,await onebot.send(out.reply,signal));
+        },
       } : {
         async send(reply) { emit({ type: 'reply', ...reply }); },
       },

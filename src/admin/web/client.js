@@ -6,8 +6,8 @@ export function createClient(render) {
     busy = false,
     fetching = false,
     requestNo = 0,
-    membersLoaded = false;
-  const wantsMembers = () => document.body.dataset.page === 'sessions';
+    loadedView;
+  const currentView = () => ({sessions:'full',plugins:'plugins'})[document.body.dataset.page] ?? 'compact';
   function health(up) {
     $('offline').hidden = up;
     if (up) $('updated').textContent = '更新于 ' + new Date().toLocaleTimeString('zh-CN', { hour12: false });
@@ -17,16 +17,16 @@ export function createClient(render) {
   }
   async function request(action, body, force=false) {
     const n = ++requestNo;
-    const full = wantsMembers();
+    const view = currentView();
     // Include both the HTTP upload and worker budgets for large imports.
     const timeout = action === 'sticker-import' ? 70_000 : action === 'sticker-clear-retained' ? 35_000 : 10_000;
     const options = { headers: { 'X-Pot': 'admin' }, signal: AbortSignal.timeout(timeout) };
-    if (!full) options.headers['X-Pot-View'] = 'compact';
+    if (view!=='full') options.headers['X-Pot-View'] = view;
     if (body) {
       options.method = 'POST';
       options.headers['Content-Type'] = 'application/json';
       options.body = JSON.stringify(body);
-    } else if (!force && state && !state.runtimeOnly && (!full || membersLoaded)) {
+    } else if (!force && state && !state.runtimeOnly && (view==='compact' || loadedView===view)) {
       options.headers['X-Pot-Version'] = String(state.version);
       if (state.entries && state.usage && state.instanceId && Number.isSafeInteger(state.usageRevision))
         options.headers['X-Pot-Delta'] = state.instanceId + ':' + state.usageRevision;
@@ -72,14 +72,14 @@ export function createClient(render) {
       if (!data.usage) data.usage = state.usage;
       delete data.entryDelta;
     }
-    membersLoaded = full && !data.runtimeOnly;
+    loadedView = data.runtimeOnly ? undefined : view;
     state = data;
     render(data, init);
   }
   async function poll() {
     if (busy || fetching || document.hidden) return false;
     fetching = true;
-    const full = wantsMembers();
+    const view = currentView();
     try {
       await request('state');
       return true;
@@ -87,7 +87,7 @@ export function createClient(render) {
       return false;
     } finally {
       fetching = false;
-      if (!full && wantsMembers()) void poll();
+      if (view!==currentView()) void poll();
     }
   }
 
@@ -95,12 +95,12 @@ export function createClient(render) {
     if (busy || !state) return false;
     busy = true;
     ++requestNo;
-    const full = wantsMembers();
+    const view = currentView();
     try {
       return await action();
     } finally {
       busy = false;
-      if (!full && wantsMembers()) void poll();
+      if (view!==currentView()) void poll();
     }
   }
   function act(action, body = {}, success) {

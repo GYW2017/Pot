@@ -64,7 +64,8 @@ const server = createServer({ requestTimeout: importTransferMs, headersTimeout: 
       case 'error': return json(result.status,{error:result.error});
     }
   };
-  const full=req.headers['x-pot-view']!=='compact';
+  const header=req.headers['x-pot-view'];
+  const view=header==='compact'||header==='plugins' ? header : 'full';
   try {
     if (req.method==='GET' && path==='/api/state') {
       if (!runtime.ready) return status();
@@ -77,7 +78,7 @@ const server = createServer({ requestTimeout: importTransferMs, headersTimeout: 
         /^\d+$/.test(version) && Number.isSafeInteger(+version) && Number.isSafeInteger(+usage)
         ? {version:+version,usage:+usage} : undefined;
       return respond(await runtime.request({
-        kind:'state',full,version:same && typeof version==='string' ? version : undefined,cursor,
+        kind:'state',view,version:same && typeof version==='string' ? version : undefined,cursor,
       }));
     }
     const sticker=/^\/api\/stickers\/(global|[a-f0-9]{64})\/([a-f0-9]{64})$/.exec(path);
@@ -150,7 +151,7 @@ const server = createServer({ requestTimeout: importTransferMs, headersTimeout: 
     }
     if (!admitted) throw new Unavailable();
     const deadline=importing ? Date.now()+mutationTimeoutMs-2000 : undefined;
-    const result=await runtime.request({kind:'post',action:path.slice(5),body,full,deadline});
+    const result=await runtime.request({kind:'post',action:path.slice(5),body,view,deadline});
     if (result.kind==='state' && path==='/api/clear' && body?.channel==='log') runtime.clearLog();
     return respond(result);
   } catch (err) {

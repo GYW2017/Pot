@@ -11,7 +11,7 @@ const endpoint = z.strictObject({
   voice:z.string().regex(/^[a-zA-Z0-9_-]{0,64}$/),
   model:z.string().trim().min(1).max(128).optional(),
 });
-const settings = endpoint.partial({port:true,voice:true}).extend({
+export const voiceSettings = endpoint.partial({port:true,voice:true}).extend({
   enabled: z.boolean(),
   provider: z.string().min(1).default('qwen3-tts'),
   profiles:z.record(z.string(),endpoint).default({}),
@@ -38,9 +38,9 @@ adapters.register('openai-compatible',()=>({port,voice,model},input,signal)=>
 
 
 export function localVoice(file: string, selected?: () => string | undefined): VoiceProvider | undefined {
-  let config: z.infer<typeof settings>;
+  let config: z.infer<typeof voiceSettings>;
   try {
-    config = settings.parse(JSON.parse(readFileSync(file,'utf8')));
+    config = voiceSettings.parse(JSON.parse(readFileSync(file,'utf8')));
     if (!config.enabled) return;
     if (!config.voice && !Object.keys(config.profiles).length) throw unavailable();
   } catch {

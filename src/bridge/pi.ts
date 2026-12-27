@@ -1,3 +1,4 @@
+import { withSpeech } from './pi-speech.js';
 import { createModels, getSupportedThinkingLevels } from '@earendil-works/pi-ai/models';
 import { deepseekProvider } from '@earendil-works/pi-ai/providers/deepseek';
 import { openaiProvider } from '@earendil-works/pi-ai/providers/openai';
@@ -139,6 +140,7 @@ export function createPi(enabled: { deepseek: boolean; openai: boolean }, imageC
     }
     // A caption or detailed inspection must never overwrite the recognition
     // prompt, nor install a multimodal request in a chat socket's history.
+    const speech=withSpeech(request,model,!!native);
     const vision = request.imageSha256 && request.role === 'vision';
     let context = contextFor(request,model);
     let tailTools = false;
@@ -202,7 +204,7 @@ export function createPi(enabled: { deepseek: boolean; openai: boolean }, imageC
         sessionId:provider==='openai-codex'?request.sessionId:undefined,
         transport:provider==='openai-codex' && (request.imageSha256 ||
           (request.role!=='interest' && request.role!=='main'))?'sse':undefined,
-        onPayload: request.tools && provider==='openai-codex' ? payload => {
+        onPayload: speech ?? (request.tools && provider==='openai-codex' ? payload => {
           declaredTools = declarations(payload, request.tools!);
           return payload;
         } : search ? payload=>Object.assign(payload as object,{
@@ -210,7 +212,7 @@ export function createPi(enabled: { deepseek: boolean; openai: boolean }, imageC
           include:['reasoning.encrypted_content','web_search_call.action.sources'],
           tool_choice:'auto',parallel_tool_calls:false,
         }) : request.imageSha256 && provider==='deepseek' ? originalDetail : request.jsonObject ? payload =>
-          Object.assign(payload as object,{response_format:{type:'json_object'}}) : undefined,
+          Object.assign(payload as object,{response_format:{type:'json_object'}}) : undefined),
         signal,
         maxTokens: request.maxTokens,
         maxRetries: 0,

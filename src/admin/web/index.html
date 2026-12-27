@@ -26,6 +26,7 @@
     <a href="#/tasks"><i data-i="clock"></i>定时任务</a>
     <a href="#/stickers"><i data-i="smile"></i>表情包</a>
     <a href="#/draw"><i data-i="image"></i>绘图管理</a>
+    <a href="#/plugins"><i data-i="plug"></i>功能设置</a>
     <a href="#/models"><i data-i="layers"></i>模型设置</a>
     <h2>系统</h2>
     <a href="#/connection"><i data-i="plug"></i>连接设置</a>
@@ -220,22 +221,6 @@
             <div id="peers"></div>
           </div>
       </div>
-      <details class="card moreInfo" id="toolPanel" hidden>
-        <summary>模型工具与供应方</summary>
-        <form id="toolForm">
-          <label>适用范围 <select id="toolScope" aria-label="工具设置范围"></select></label>
-          <p class="hint">勾选后仍须满足会话权限、模型能力及本机配置。会话只能缩小全局授权。已创建的定时任务及自动画像更新独立运行。</p>
-          <div class="actions" id="toolChoices"></div>
-          <div id="toolProviders" class="actions"></div>
-          <div id="outboundSettings">
-            <label><input type="checkbox" id="outboundReview"> 启用出站消息检查</label>
-            <p class="hint">发送前由独立 Agent 检查文字、配文和语音台词。发现风险时拦截，检查不可用时放行。可在「模型设置」中单独调整出站检查模型，每次检查会产生模型用量。</p>
-          </div>
-          <p id="toolNote" class="hint"></p>
-          <button type="submit" class="primary" id="toolSave">保存工具设置</button>
-          <button type="button" class="outline" id="toolReset">重新载入</button>
-        </form>
-      </details>
       <div class="card membersCard"><details id="members" open hidden>
         <summary id="memberStatus">发言者</summary>
         <p class="hint" id="memberHint"></p>
@@ -352,12 +337,101 @@
         </form>
         <p class="hint" id="drawNote"></p>
         <div id="drawRows"></div></details></section>
+    <section class="stack" data-pages="plugins" id="features" hidden>
+      <nav class="featureTabs" id="featureTabs" aria-label="功能分类"></nav>
+      <div class="featureHeading">
+        <div><h2 id="featureTitle"></h2><p class="hint" id="featureDescription"></p></div>
+        <a class="outline" id="relatedSettings" hidden></a>
+      </div>
+      <div class="card" id="featureModels">
+        <div class="cardTitle"><h2>模型与推理</h2><a class="more" href="#/models">全部模型 <i data-i="right"></i></a></div>
+        <div id="featureRoles"></div>
+      </div>
+      <dialog id="featureEditor"><div class="cardTitle"><h2>调整模型</h2><button type="button" id="finishRole">关闭</button></div></dialog>
+      <div id="contentPanel" class="stack" hidden>
+        <form id="contentForm">
+          <div class="pluginHeader">
+            <div><h2>接收与解析</h2><p class="hint">仅处理已授权会话的内容。</p></div>
+            <div class="actions">
+              <button type="button" class="outline" id="contentReload"><i data-i="refresh"></i>重新载入</button>
+              <button type="submit" class="primary" id="contentSave" disabled><i data-i="save"></i>保存解析设置</button>
+            </div>
+          </div>
+          <p id="contentNote" role="status"></p>
+          <div class="pluginGrid" id="pluginGrid">
+            <div class="card pluginRoutes" id="resolverBox">
+              <div class="cardTitle"><h2>解析器</h2><span class="chip end" id="pluginsActive"></span></div>
+              <div id="contentResolvers"></div>
+              <p class="hint" id="audioNotice">语音开启后，允许回复的 QQ 会话中的当前语音将发给所选模型转写。视频暂未接入。</p>
+            </div>
+            <div class="card pluginCache" id="cacheBox">
+              <div class="cardTitle"><h2>缓存策略</h2><button class="more" type="button" id="cacheDefaults">恢复默认</button></div>
+              <p class="hint">按闲置时间清理。命中后重新计时，不限条数。</p>
+              <div id="cacheFields"></div>
+              <div class="originalStats" id="originalStats"><b>原图存储</b><span id="originalUsage"></span>
+                <p id="originalAge"></p></div>
+            </div>
+          </div>
+        </form>
+        <form class="card" id="senderForm" hidden>
+          <div class="cardTitle"><h2>发送与编码</h2>
+            <button type="submit" id="senderSave" class="primary end" disabled>保存发送设置</button>
+          </div>
+          <div id="senderRoute" class="pluginRoute">
+            <div><label for="senderChoice" id="senderType"></label><small id="senderNote"></small></div>
+            <select id="senderChoice"></select>
+          </div>
+        </form>
+        <section class="card" id="pluginInstances">
+          <div class="cardTitle"><h2>插件参数</h2>
+            <button class="outline end" id="serviceAdd" type="button">＋ 添加 HTTP 服务</button>
+          </div>
+          <div id="contentServices"></div>
+          <p class="hint" id="pluginHint">图片摘要与原图补查可分别选择服务。配置新服务后，在上方选择并保存。</p>
+        </section>
+        <dialog id="serviceEditor" aria-labelledby="serviceTitle">
+          <form id="serviceForm">
+            <div class="cardTitle"><h2 id="serviceTitle"></h2>
+              <button type="button" id="serviceClose" aria-label="关闭"><i data-i="close"></i></button></div>
+            <label>服务名称<input id="serviceId" required pattern="[A-Za-z][A-Za-z0-9_.\-]{0,63}" maxlength="64" placeholder="local-vision" autocomplete="off"></label>
+            <label>接口地址<input id="serviceEndpoint" type="url" maxlength="2048" autocomplete="off"></label>
+            <div class="hint">支持 HTTPS 或本机回环 HTTP。仅填写可信地址，服务将收到原图和补查问题。已保存的地址不会回显。</div>
+            <fieldset><legend>支持的任务</legend>
+              <label><input type="checkbox" id="serviceImage"> 图片摘要</label>
+              <label><input type="checkbox" id="serviceDetail"> 原图补查</label>
+            </fieldset>
+            <label>超时（秒）<input id="serviceTimeout" type="number" min="1" max="120" required></label>
+            <p role="alert" class="error" id="serviceError"></p>
+            <div class="actions"><button type="button" class="outline" id="serviceCancel">取消</button>
+              <button type="submit" class="primary" id="serviceSave">保存服务</button></div>
+          </form>
+        </dialog>
+      </div>
+      <section class="card pluginTools" id="toolPanel" hidden>
+        <div class="cardTitle"><h2>工具权限与执行服务</h2><span id="toolCount" class="chip end"></span></div>
+        <form id="toolForm">
+          <label>适用范围 <select id="toolScope" aria-label="工具设置范围"></select></label>
+          <p class="hint">模型与会话可进一步限制全局权限。执行时还会检查会话权限和服务状态。</p>
+          <div class="actions" id="toolChoices"></div>
+          <div id="toolProviders" class="actions"></div>
+          <div id="outboundSettings">
+            <label><input type="checkbox" id="outboundReview"> 启用出站消息检查</label>
+            <p class="hint">发送前由独立 Agent 检查文字、配文和语音台词。发现风险时拦截，检查不可用时放行。可在「模型设置」中单独调整出站检查模型，每次检查会产生模型用量。</p>
+          </div>
+          <p id="toolNote" class="hint"></p>
+          <button type="submit" class="primary" id="toolSave">保存工具权限</button>
+          <button type="button" class="outline" id="toolReset">还原修改</button>
+        </form>
+      </section>
+      <div class="featureEditors" id="featureEditors"></div>
+    </section>
+
     <section class="stack" data-pages="models" hidden>
       <div class="card modelHead">
         <div><p class="eyebrow">当前主回复模型</p><h2 id="defaultModel">未配置</h2><p class="muted" id="modelProvider"></p></div>
         <button class="outline" id="piOpen" hidden><i data-i="key"></i>登录与默认模型</button>
       </div>
-      <div class="card" id="roleCard">
+      <div id="roleHome"><div class="card" id="roleCard">
         <div class="cardTitle">
           <h2>各角色模型</h2><span class="chip" id="roleCount"></span>
           <button class="primary end" id="roleEdit" hidden>编辑分配</button>
@@ -366,7 +440,7 @@
         <div id="roleList"></div>
         <p id="roleLoading" class="hint" role="status" hidden></p>
         <iframe id="roleFrame" title="编辑各角色的提供商、模型和推理级别" referrerpolicy="no-referrer" hidden></iframe>
-      </div>
+      </div></div>
     </section>
     <section class="stack" data-pages="connection" hidden>
       <div class="card settings">

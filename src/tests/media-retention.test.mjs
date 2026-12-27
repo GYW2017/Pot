@@ -28,7 +28,7 @@ function msg(id,text='原文',attachments=[]) {
 }
 const photo={kind:'image',id:'blob',description:'蓝色外套'};
 
-test('originals, recognition results and sidecars expire at exactly seven days, reads do not prolong them',async t=>{
+test('originals expire at seven days while a real caption hit renews only its sidecar',async t=>{
   const dir=workspace(t);
   const limits={...config.imageCache,hours:720};
   assert.equal(mediaMaxAge,week);
@@ -47,8 +47,11 @@ test('originals, recognition results and sidecars expire at exactly seven days, 
   assert.deepEqual((await cache.read(digest)).bytes,png);
   assert.equal(cache.cachedDrawing(groupId,png),'蓝色外套');
   t.mock.timers.tick(1);
-  assert.deepEqual(readdirSync(dir),[]);
+  assert.deepEqual(readdirSync(dir),[digest+'.json']);
   assert.equal(cache.snapshot().files,0);
+  assert.equal(cache.snapshot().summaries,1);
+  t.mock.timers.tick(week-1);
+  assert.deepEqual(readdirSync(dir),[]);
   assert.equal(cache.snapshot().contexts.length,0);
   assert.equal(cache.cachedDrawing(groupId,png),undefined);
   await assert.rejects(cache.read(digest));
@@ -148,13 +151,14 @@ test('abandoned cache writes expire without new traffic and a new original keeps
   const paired=digest+'.json';
   for (const file of [orphan,abandoned,paired]){
     const path=join(dir,file);
-    writeFileSync(path,'{}');
+    writeFileSync(path,file===paired ? JSON.stringify({digest,version:'original/v2',summary:'保留摘要'}) : '{}');
     const at=new Date(Date.now()-week+500);
     utimesSync(path,at,at);
   }
   const cache=new ImageCache(dir,config.imageCache,{});
   t.after(()=>cache.close());
   await cache.rememberDrawing(png);
+  assert.equal(cache.cachedDrawing(groupId,png),'保留摘要');
   t.mock.timers.tick(510);
   assert.deepEqual(readdirSync(dir).sort(),[digest+'.bin',paired]);
 });

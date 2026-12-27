@@ -346,7 +346,7 @@ window.addEventListener('message',async e=>{
 
 const agentNames={
   main:'主回复',interest:'门控与兴趣',draw:'普通绘图 · GPT Image',memory:'成员画像与记忆',rag:'RAG · 群消息检索与排序',
-  vision:'图像识别',detail:'原图补查',compact:'门控上下文压缩',mainCompact:'主回复上下文压缩',web:'WebFetch · 联网检索',mention:'@ 关联信息抽取',personality:'人格更新',outbound:'出站消息检查',
+  stt:'语音转写',vision:'图像识别',detail:'原图补查',compact:'门控上下文压缩',mainCompact:'主回复上下文压缩',web:'WebFetch · 联网检索',mention:'@ 关联信息抽取',personality:'人格更新',outbound:'出站消息检查',
 };
 let assignmentData,draft,dirty=false;
 function switchTab(agents){
@@ -369,7 +369,7 @@ function effective(role){
   const parent=assignmentData.inheritFrom[role];
   const own=draft[role];
   if(own?.provider)return own;
-  const base=parent?effective(parent):assignmentData.defaultModel;
+  const base=role==='stt'?assignmentData.sttDefault:parent?effective(parent):assignmentData.defaultModel;
   return own?{...base,thinkingLevel:own.thinkingLevel}:base;
 }
 function setAgentLevel(role,level){
@@ -379,6 +379,7 @@ function setAgentLevel(role,level){
 }
 function isVisual(role){return role==='vision'||role==='detail'||role==='draw';}
 function choices(role,group){
+  if(role==='stt')return group.models.filter(m=>m.stt);
   if(role==='draw')return group.models.filter(m=>m.draw);
   return group.models.filter(m=>!isVisual(role)||m.images);
 }
@@ -411,7 +412,7 @@ function renderAssignments(){
     source.id=label.htmlFor;
     source.setAttribute('aria-label',agentNames[role]+'提供商');
     const parent=inheritFrom[role];
-    const follow='跟随'+(parent?agentNames[parent]:' Pi 默认');
+    const follow=role==='stt'?'Astra 默认':'跟随'+(parent?agentNames[parent]:' Pi 默认');
     source.append(option('',follow));
     const groups=providers.filter(g=>choices(role,g).length);
     for(const g of groups)source.append(option(g.id,g.name));
@@ -481,7 +482,7 @@ function updateAssignments(){
     const m=effective(role);
     const group=assignmentData.providers.find(p=>p.id===m.provider);
     const target=group?.models.find(t=>t.id===m.model);
-    const missing=!target || (isVisual(role)&&!target.images) || (role==='draw' && !target.draw);
+    const missing=!target || (isVisual(role)&&!target.images) || (role==='draw' && !target.draw) || (role==='stt' && !target.stt);
     if(missing){if(draft[role])invalid++;else inactive++;}
     const model=$('model-'+role);
     const bound=!!draft[role]?.provider;
@@ -493,7 +494,7 @@ function updateAssignments(){
     }
     const parent=assignmentData.inheritFrom[role];
     const parentLevel=!bound&&parent?effective(parent).thinkingLevel:undefined;
-    const fallback=parentLevel??target?.savedLevel??target?.defaultLevel;
+    const fallback=role==='stt'&&!bound?assignmentData.sttDefault.thinkingLevel:parentLevel??target?.savedLevel??target?.defaultLevel;
     const ownLevel=draft[role]?.thinkingLevel;
     if(target && ownLevel && !target.levels.includes(ownLevel)){
       setAgentLevel(role,'');

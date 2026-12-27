@@ -26,9 +26,11 @@ export class SessionMedia {
     private readonly current: () => Harness | undefined,
     private readonly allowedReply: (group: string) => boolean,
     private readonly collect:(host:Harness,message:Message,bytes:Buffer,result:Recognition)=>void,
+    readonly speech?:import('./speech.js').SpeechInput,
   ) {}
 
-  prepare(host: Harness, message: Message, sources: ImageSource[] | undefined, observing: boolean, views: ImageView[]) {
+  prepare(host: Harness, message: Message, sources: ImageSource[] | undefined, observing: boolean, views: ImageView[],
+      audio?:import('../../shared/audio.js').AudioSource[]) {
     const cache = this.images;
     if (!cache) {
       for (const asset of message.attachments) {
@@ -36,12 +38,28 @@ export class SessionMedia {
         asset.unavailable=true;
         asset.description ??= '当前不支持解析图片';
       }
-      return;
     }
-    if (!sources?.length) return;
-    const handles=new Map(sources.map(s=>[s.id,s]));
+    const recordings=!observing && this.speech?.enabled() && this.allowedReply(message.groupId) ? audio : undefined;
+    if (!(cache && sources?.length) && !recordings?.length) return;
+    const handles=new Map(sources?.map(s=>[s.id,s]));
     const resolve=prepareContent({
+      voice:async (m,asset,signal)=>{
+        const source=recordings?.find(x=>x.id===asset.id);
+        const allowed=()=>host===this.current() && this.allowedReply(m.groupId);
+        if (!source || !this.speech || !allowed()) return;
+        try {
+          const text=await this.speech.resolve(m,asset,source,signal,allowed);
+          signal.throwIfAborted();
+          if (allowed()) asset.description=text ?? '语音未能辨认';
+        } catch {
+          signal.throwIfAborted();
+          if (!allowed()) return;
+          asset.description='语音转写失败';
+          this.events.record('live','note',gateLabel(m.groupId)+' · 语音未能转写，请检查格式、时长和模型状态。');
+        }
+      },
       image:async (m,asset,signal)=>{
+        if (!cache) return;
         const source=handles.get(asset.id);
         if (!source) return;
         await cache.enrich(m, [source], signal, observing ? gateLabel(m.groupId) : undefined, (view) => {
@@ -93,14 +111,14 @@ export class SessionMedia {
       this.events.record('live', 'note', title + '门控未请求补查');
       return;
     }
-    let via = '未调用模型';
+    let via = '未调用解析器';
     let result: Detail;
     if (plan.action === 'inspect') {
       const source = { quote: '引用', current: '当前', recent: '近期' }[plan.from];
       const indices = plan.selected.map((s) => s.index).join('、');
       result = await this.images!.detail(current, plan, signal, (method, count) => {
         via =
-          source + '图 ' + indices + ' · ' + (method === 'cache' ? '复用结果' : '模型核对 ' + count + ' 张');
+          source + '图 ' + indices + ' · ' + (method === 'cache' ? '复用结果' : '解析器核对 ' + count + ' 张');
       });
     } else {
       const reasons = {

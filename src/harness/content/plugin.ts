@@ -1,0 +1,43 @@
+import type { z } from 'zod';
+import type { ModelRouter } from '../models.js';
+import type { Recognition,RecognitionContext } from '../recognition.js';
+import type { DetailQuery,Finding } from '../image-query.js';
+import type { InputFormat } from '../../shared/documents.js';
+import type { PageFetch } from '../../shared/web-contract.js';
+import type { AudioAnalysisProvider } from '../../shared/audio.js';
+
+export type VisionModels = Pick<ModelRouter,'ready'|'roleReady'|'visionSession'|
+  'describeImage'|'inspectImage'|'inspectAlbum'|'transcribe'>;
+export type ImageSource = {digest:string; read:()=>Promise<Buffer>};
+export type PublicCard={site:string;url:string;title?:string;author?:string;description?:string;durationSeconds?:number};
+export type Senders=Record<'image'|'audio'|'document',(data:Buffer,signal:AbortSignal)=>Promise<Buffer>>;
+export type Capabilities=Partial<Resolvers> & {send?:Partial<Senders>};
+export interface Resolvers {
+  image:{
+    ready():boolean;
+    session?(scope:string):string|undefined;
+    describe(source:ImageSource,signal:AbortSignal,context:RecognitionContext,group?:string):
+      Promise<Recognition & {samples?:number}>;
+  };
+  detail:{
+    ready():boolean;
+    inspect(images:ImageSource[],query:DetailQuery,signal:AbortSignal,scope:string):Promise<Finding[]>;
+  };
+  document:(bytes:Buffer,format:InputFormat,signal:AbortSignal,page?:number)=>Promise<{text:string;truncated:boolean}>;
+  card:(url:string,fetch:PageFetch,signal:AbortSignal)=>Promise<PublicCard|undefined>;
+  audio:AudioAnalysisProvider;
+}
+export type Services={models?:VisionModels};
+export type NumericOptions=Record<string,{label:string;min:number;max:number;initial:number}>;
+export type ContentPlugin={
+  controls?:NumericOptions;
+  id:string;
+  create(options:unknown,services:Services):Capabilities;
+};
+
+// Factories receive validated private options once. Only the resolved operation
+// is exposed to the host. No request can select a module, URL or file path.
+export function definePlugin<T>(id:string,schema:z.ZodType<T>,
+    create:(settings:T,services:Services)=>Capabilities,controls?:NumericOptions):ContentPlugin {
+  return {id,controls,create:(raw,services)=>create(schema.parse(raw),services)};
+}

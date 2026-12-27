@@ -214,6 +214,7 @@ export class PiProvider implements ModelProvider {
       jsonObject,
       webSearch:request.webSearch,tools:request.tools,
       sessionId:this.native && target.provider==='openai-codex'?request.cacheSessionId:undefined,
+      audioPcm:request.audioPcm?.toString('base64'),
       imageSha256: request.imageSha256, captionId, messages: parts ?? [{ role: 'user', content }], timeoutMs };
     return this.exchange('complete',params,signal,timeoutMs,(result,usage)=>{
       const historyPrefix = parts && params.sessionId

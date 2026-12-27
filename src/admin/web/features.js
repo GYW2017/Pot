@@ -1,0 +1,203 @@
+import { $,element } from './dom.js';
+
+const features={
+  chat:{name:'对话与门控',icon:'chat',title:'对话节奏与判断',description:'调整消息合并、接话判断、回复与出站检查。',
+    roles:{main:'主回复',interest:'兴趣门控',mention:'提及分析',outbound:'出站检查',personality:'人格更新'},
+    tools:['reply_mention','confirm_lookup'],settings:['timing'],related:['interest','兴趣阈值']},
+  images:{name:'图片与绘图',icon:'image',title:'识图、补查与绘图',description:'分别选择图片摘要、原图核对和绘图使用的服务。',
+    roles:{vision:'图片摘要',detail:'原图补查',draw:'普通绘图'},tasks:['image','detail'],
+    tools:['inspect_image','draw','reply_sticker'],settings:['drawing','comfy','originals'],related:['draw','绘图授权']},
+  speech:{name:'语音',icon:'mic',title:'语音收发',description:'收到语音时转写为文字。发送语音时由本机合成服务朗读回复。',
+    roles:{stt:'听语音 · STT',main:'回复决策'},tasks:['audio'],tools:['reply_voice'],settings:['voice']},
+  web:{name:'联网与卡片',icon:'globe',title:'搜索、网页与分享链接',description:'主模型决定何时搜索。联网模型负责查找和归纳。',
+    roles:{web:'联网检索'},tasks:['card'],tools:['web_research','parse_share_card'],settings:['search']},
+  files:{name:'文档',icon:'layers',title:'附件读取与文件生成',description:'只有当前会话中本人提供的文件可以读取。生成的文件仅能发回原会话。',
+    roles:{main:'文档问答与生成'},tasks:['document'],tools:['document_read','document_create','document_send']},
+  memory:{name:'记忆与检索',icon:'search',title:'记忆与群消息检索',description:'管理画像更新、历史查找、关联分析和上下文压缩。',
+    roles:{memory:'画像与记忆',rag:'检索排序',compact:'门控压缩',mainCompact:'主回复压缩'},
+    tools:['history_exact','history_fuzzy','recall_memory','profile_lookup','profile_read'],settings:['history'],related:['sessions','成员画像']},
+  tasks:{name:'定时任务',icon:'clock',title:'定时任务',description:'群友只能管理本人在当前会话创建的任务。已创建的任务按原计划执行。',
+    roles:{main:'任务编排与执行'},tools:['schedule_create','schedule_list','schedule_update','schedule_cancel','schedule_result'],related:['tasks','任务列表']},
+};
+const port=['本机端口',1,65535];
+const editors={
+  voice:['发送语音 · TTS','服务须运行在 127.0.0.1。修改默认协议后，工具供应方选择“默认”即可跟随。',{
+    enabled:['启用本机语音合成','check'],provider:['默认协议',['qwen3-tts','openai-compatible']],port,
+    voice:['音色 ID','text'],model:['兼容接口模型','text'],timeoutSeconds:['合成超时（秒）',1,180],
+  }],
+  search:['SearXNG','启用后可在工具的执行服务中选择 SearXNG。本机服务需要开启 JSON 输出。',{
+    enabled:['启用本机搜索','check'],port,
+  }],
+  comfy:['ComfyUI 服务','更改本机服务连接与渲染参数，现有模型和工作流保留。',{
+    port,timeoutSeconds:['超时（秒）',10,3600],baseScale:['起始倍率',0.01,1,0.01],
+    refineScale:['精修倍率',1,2,0.01],refineDenoise:['精修降噪',0,1,0.01],upscale:['放大倍率',1,4,0.01],
+  }],
+  originals:['原图存储','存储达到容量后优先淘汰最久未使用的原图。保留时间从入库起算。',{
+    maxMiB:['容量（MiB）',32,4096],hours:['最长保留（小时）',1,168],
+  }],
+  drawing:['绘图队列','等待队列与发起绘图的冷却时间。',{
+    maxWaiting:['最大等待数',0,100],cooldownSeconds:['冷却（秒）',0,3600],
+  }],
+  timing:['消息窗口与重试','更改应用于后续的消息窗口和模型请求。',{
+    directWindowMs:['同人补充窗口（毫秒）',0,60000],maxDirectWaitMs:['补充最长等待（毫秒）',1,60000],
+    windowMs:['群消息静默时间（毫秒）',1,60000],maxWaitMs:['群消息最长等待（毫秒）',1,300000],
+    maxBatch:['每批消息数',1,64],timeoutMs:['模型超时（毫秒）',1,300000],
+    gateOutputRetries:['门控校验重试',0,3],outputRetries:['其他输出重试',0,3],connectionRetries:['连接重试',0,3],
+  }],
+  history:['历史窗口','按角色限制每次请求携带的历史大小，单位为 KiB。',{
+    main:['主回复',0,4096],interest:['兴趣门控',0,4096],mention:['提及分析',0,4096],
+  }],
+};
+
+function editor(id,act) {
+  const [title,hint,schema]=editors[id];
+  const form=element('form','','card featureForm');
+  const head=element('div','','cardTitle'),status=element('span','','chip end');
+  head.append(element('h2',title),status);
+  const fields=element('div','','featureFields'),controls={};
+  for(const [key,[label,type,max,step]] of Object.entries(schema)) {
+    const line=element('label',label);
+    const input=element(Array.isArray(type)?'select':'input','');
+    input.id='setting-'+id+'-'+key;
+    if(Array.isArray(type)) {
+      for(const value of type) input.append(element('option',value));
+    } else if (type==='check') input.type='checkbox';
+    else if (type==='text') {input.type='text';input.maxLength=key==='voice'?64:128;input.autocomplete='off';}
+    else {
+      input.type='number';input.required=true;input.min=String(type);input.max=String(max);input.step=String(step??1);
+    }
+    line.append(input);
+    fields.append(line);
+    controls[key]=input;
+  }
+  const actions=element('div','','actions'),save=element('button','保存','primary'),reset=element('button','还原','outline');
+  save.type='submit';reset.type='button';actions.append(save,reset);
+  form.append(head,element('p',hint,'hint'),fields,actions);
+  $('featureEditors').append(form);
+  let current,signature,dirty=false;
+  function show(){
+    dirty=false;
+    signature=current.version;
+    fields.hidden=actions.hidden=!!current.invalid;
+    status.textContent=current.invalid?'本机配置无效':current.pending?'等待重启':current.restart?'重启后生效':'即时生效';
+    save.disabled=reset.disabled=true;
+    if(current.invalid) return;
+    for(const [name,input] of Object.entries(controls)) {
+      if(input.type==='checkbox') input.checked=current.values[name];
+      else input.value=String(current.values[name]??'');
+    }
+    if (id==='voice') {
+      controls.model.disabled=controls.provider.value==='qwen3-tts';
+      controls.provider.onchange=()=>{
+        const saved=current.profiles?.[controls.provider.value];
+        controls.port.value=String(saved?.port ?? (controls.provider.value==='qwen3-tts'?8091:8000));
+        controls.voice.value=saved?.voice??'';
+        controls.model.value=saved?.model??'';
+      };
+    }
+  }
+  reset.onclick=show;
+  form.oninput=form.onchange=()=>{
+    if (id==='voice') controls.model.disabled=controls.provider.value==='qwen3-tts';
+    dirty=true;
+    reset.disabled=false;
+    save.disabled=current.version!==signature;
+    status.textContent=save.disabled?'设置已变更，请还原':'未保存';
+  };
+  form.onsubmit=async e=>{
+    e.preventDefault();
+    if (save.disabled) return;
+    const values=Object.fromEntries(Object.entries(controls).map(([key,input])=>[key,
+      input.type==='checkbox'?input.checked:input.type==='number'?Number(input.value):input.value.trim()]));
+    save.disabled=true;
+    if (await act('feature-settings',{key:id,version:signature,values},current.restart?'已保存，下次重启生效':'已保存并生效')) show();
+    else save.disabled=current.version!==signature;
+  };
+  return (data,visible)=>{
+    current=data?.[id];
+    form.hidden=!current||!visible;
+    if (!current || signature===current.version && !current.invalid) return;
+    if (!dirty) show();
+    else { status.textContent='设置已变更，请还原';save.disabled=true; }
+  };
+}
+
+export function featurePage(client,pi,tools,content) {
+  let active='images',latest,modelKey;
+  const forms=Object.entries(editors).map(([name])=>[name,editor(name,client.act)]);
+  const dialog=$('featureEditor');
+  function finish() {
+    if (!pi.leaveRoles()) return;
+    $('roleHome').append($('roleCard'));
+    dialog.close();
+  }
+  $('finishRole').onclick=finish;
+  dialog.oncancel=e=>{e.preventDefault();finish();};
+  function adjust(role) {
+    dialog.append($('roleCard'));
+    dialog.showModal();
+    pi.editRole(role);
+  }
+  const switches=Object.entries(features).map(([id,item])=>{
+    const btn=element('button',item.name);
+    btn.type='button';
+    btn.onclick=()=>{
+      if (!latest || id===active || client.busy) return;
+      if (content.dirty() || tools.dirty()) {
+        if (!confirm('放弃尚未保存的解析或工具设置并切换功能？')) return;
+        content.reset();
+        tools.reset();
+      }
+      active=id;
+      render(latest);
+    };
+    $('featureTabs').append(btn);
+    return [id,btn];
+  });
+  function render(data) {
+    if (!data?.toolSettings) return;
+    latest=data;
+    const feature=features[active],tasks=feature.tasks??[];
+    tools(data);content(data,tasks);
+    for (const [id,button] of switches) button.setAttribute('aria-pressed',String(id===active));
+    $('featureTitle').textContent=feature.title;
+    $('featureDescription').textContent=feature.description;
+    $('relatedSettings').hidden=!feature.related;
+    if(feature.related){
+      $('relatedSettings').href='#/'+feature.related[0];
+      $('relatedSettings').textContent=feature.related[1]+' →';
+    }
+    $('contentPanel').hidden=!tasks.length || !data.contentSettings;
+    const filter=(parent,attr,list)=>{
+      for (const child of $(parent).children) child.hidden=!child.getAttribute('data-'+attr)?.split(',').some(k=>list.includes(k));
+    };
+    filter('contentResolvers','task',tasks);
+    filter('cacheFields','task',tasks);
+    filter('contentServices','tasks',tasks);
+    const cached=tasks.some(k=>['image','detail','audio'].includes(k));
+    $('cacheBox').hidden=!cached;
+    $('pluginGrid').classList.toggle('single',!cached);
+    for(const id of ['originalStats','serviceAdd','pluginHint']) $(id).hidden=active!=='images';
+    $('audioNotice').hidden=active!=='speech';
+    $('pluginsActive').textContent=tasks.filter(k=>data.contentSettings?.resolvers[k]).length+' / '+tasks.length+' 已开启';
+    const known=new Set(Object.values(features).flatMap(f=>f.tools));
+    const names=data.toolSettings.names.filter(name=>feature.tools.includes(name)||active==='chat'&&!known.has(name));
+    tools.filter(names,active==='chat');
+    for (const [id,update] of forms) update(data.featureSettings,feature.settings?.includes(id));
+    const key=JSON.stringify([active,data.agentModels,data.piWeb]);
+    if (key===modelKey) return;
+    modelKey=key;
+    $('featureRoles').replaceChildren(...Object.entries(feature.roles).map(([role,title])=>{
+      const target=data.agentModels?.[role];
+      const row=element('div','','featureRole');
+      const copy=element('div','');
+      copy.append(element('b',title),element('small',target?target.model+' · '+target.reasoning:'Pi 未分配'));
+      const edit=element('button','调整','outline');
+      edit.disabled=!data.piWeb;
+      edit.onclick=()=>adjust(role);
+      row.append(copy,edit);
+      return row;
+    }));
+  }
+  return render;
+}

@@ -14,11 +14,15 @@ try {
   const packages = readdirSync(join(dir,'bin/node_modules'),{recursive:true,withFileTypes:true});
   assert.ok(!packages.some(entry => basename(entry.parentPath)==='@napi-rs' && /^canvas(?:-|$)/.test(entry.name)),
     'Lite must not include the optional Canvas renderer or its native binaries');
-  const { extractDocument } = await import(pathToFileURL(join(dir,'bin/harness/documents/extract.js')));
+  const {ContentRegistry}=await import(pathToFileURL(join(dir,'bin/harness/content/registry.js')));
+  const registry=new ContentRegistry({ready:false});
+  assert.deepEqual(registry.choices.image,['pi']);
+  assert.equal(typeof registry.get('card'),'function');
+  const extractDocument=registry.get('document');
   const xml = '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">' +
     '<w:body><w:p><w:r><w:t>Pot lite</w:t></w:r></w:p></w:body></w:document>';
   for (const [format,bytes] of [['pdf',pdf('Pot lite')],['docx',zip([['word/document.xml',xml]])]]) {
-    assert.match(await extractDocument(bytes,format,AbortSignal.timeout(10000)),/Pot lite/);
+    assert.match((await extractDocument(bytes,format,AbortSignal.timeout(10000))).text,/Pot lite/);
   }
 } finally {
   rmSync(dir,{recursive:true,force:true});

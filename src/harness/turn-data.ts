@@ -54,6 +54,8 @@ export interface TurnData {
   mentionOptions?:{source:number;mentioned?:true}[];
   stickerEnabled?: boolean;
   documentEnabled?:boolean;
+  documentReadEnabled?:boolean;
+  documentSendEnabled?:boolean;
   documentOptions?:import('../shared/documents.js').DocumentOption[];
   stickerMoods?: string[];
   drawEnabled?: boolean;

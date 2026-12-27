@@ -232,14 +232,15 @@ test('Pi web frame isolates its login steps, lists native providers and persists
   assert.deepEqual(routes.defaultModel,selected);
   assert.deepEqual(routes.agents,assignments);
   assert.deepEqual(routes.inheritFrom,{compact:'interest',mainCompact:'main',detail:'vision',draw:'main',web:'main',mention:'interest',personality:'main',outbound:'interest'});
-  assert.equal(routes.roles.length,13);
-  assert.ok(routes.roles.includes('outbound'));
-  assert.ok(routes.roles.includes('personality'));
-  assert.ok(routes.roles.includes('mention'));
-  assert.ok(routes.roles.includes('web'));
+  assert.deepEqual([...routes.roles].sort(),[
+    'main','interest','memory','rag','vision','detail','compact','mainCompact','draw','web',
+    'mention','personality','outbound','stt',
+  ].sort());
+  assert.deepEqual(routes.sttDefault,{provider:'openai-codex',model:'gpt-6.3-astra',thinkingLevel:'low'});
+  assert.ok(routes.providers.find(p=>p.id==='deepseek').models.every(m=>m.stt===false));
   assert.ok(routes.providers.find(p=>p.id==='deepseek').models.some(m=>m.images && m.id===selected.model));
   assert.deepEqual(routes.providers.find(p=>p.id==='deepseek').models.find(m=>m.id===selected.model).levels,flash.levels);
-  for(const agents of [{draw:selected},{vision:assignments.interest},{detail:assignments.interest},
+  for(const agents of [{stt:selected},{draw:selected},{vision:assignments.interest},{detail:assignments.interest},
     {interest:assignments.interest,compact:{thinkingLevel:'low'}},
     {main:{thinkingLevel:'medium'}},{interest:{...selected,thinkingLevel:'auto'}},
     {interest:{thinkingLevel:'xhigh'}},{main:{model:selected.model,thinkingLevel:'low'}},

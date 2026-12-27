@@ -8,7 +8,7 @@ const stage = mkdtempSync('tmp/host-');
 try {
   for (const path of [
     'start.sh',
-    'bin/admin', 'bin/harness', 'bin/plugin/onebot11', 'bin/plugin/qq', 'bin/plugin/comfyui', 'bin/bridge/protocol.js', 'bin/bridge/image-file.js',
+    'bin/admin', 'bin/harness', 'bin/plugin/onebot11', 'bin/plugin/qq', 'bin/plugin/comfyui', 'bin/plugin/content', 'bin/bridge/protocol.js', 'bin/bridge/image-file.js',
     'bin/network', 'bin/shared', 'config/harness.defaults.json',
   ]) {
     cpSync(path, stage + '/' + path, { recursive: true });

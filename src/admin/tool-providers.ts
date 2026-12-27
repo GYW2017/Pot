@@ -42,9 +42,23 @@ export function searxng(file:string):Search | undefined {
 
 // Provider IDs live only in operator configuration. Neither prompts nor
 // model arguments can name an endpoint, change its port or select credentials.
-export function toolProviders(root:string, config:Config, router:ModelRouter, enableSearch:boolean) {
-  const voice=localVoice(join(root,'voice.local.json'),()=>config.tools.providers.reply_voice);
-  const localSearch=searxng(join(root,'search.local.json'));
+export function toolProviders(root:string, config:Config, router:ModelRouter, enableSearch:boolean,
+    content?:import('../harness/content/registry.js').ContentRegistry) {
+  const loadVoice=()=>localVoice(join(root,'voice.local.json'),()=>config.tools.providers.reply_voice);
+  const loadSearch=()=>searxng(join(root,'search.local.json'));
+  let speech=loadVoice(),localSearch=loadSearch();
+  const voice={
+    get providerIds(){return speech?.providerIds??[];},
+    available:()=>!!speech && speech.available?.()!==false,
+    async synthesize(text:string,signal:AbortSignal){
+      if (!speech) throw new BridgeError('VOICE_SERVICE','Speech is disabled.');
+      return speech.synthesize(text,signal);
+    },
+  };
+  const reload=(kind:'voice'|'search')=>{
+    if(kind==='voice') speech=loadVoice();
+    else localSearch=loadSearch();
+  };
   const selectedSearch=()=>config.tools.providers.web_research ?? 'pi';
   const searchIds=()=>{
     const tools=router.researchTools('availability');
@@ -59,7 +73,7 @@ export function toolProviders(root:string, config:Config, router:ModelRouter, en
       .register('searxng',()=>localSearch);
     return {...tools,search:search.resolve(selectedSearch())};
   },searchIds,direct=>direct ? !!router.researchTools('availability')?.fetch
-    : searchIds().includes(selectedSearch())) : undefined;
+    : searchIds().includes(selectedSearch()),content) : undefined;
 
   const comfy=comfyProviders(join(root,'comfyui.json'));
   const providers=new Providers<DrawingProvider>().register('pi',()=>router.drawingProvider());
@@ -69,5 +83,5 @@ export function toolProviders(root:string, config:Config, router:ModelRouter, en
     named:new Map([...comfy.endpoints.keys()].map(name=>[name,'comfyui.'+name])),
     memory:comfy.memory,
   };
-  return {voice,webAgent,drawings};
+  return {voice,webAgent,drawings,reload};
 }

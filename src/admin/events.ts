@@ -120,7 +120,7 @@ export class AdminEvents {
   usage(event: UsageEvent) {
     const stages:Record<string,string>={
       outbound:'出站检查',personality:'人格更新',mention:'@ 关联抽取',interest:'门控',main:'主回复',web:'WebFetch',
-      vision:'原图识别',detail:'原图补查',memory:'记忆',rag:'检索',compact:'门控压缩',mainCompact:'主回复压缩',draw:'普通绘图',
+      stt:'语音转写',vision:'原图识别',detail:'原图补查',memory:'记忆',rag:'检索',compact:'门控压缩',mainCompact:'主回复压缩',draw:'普通绘图',
     };
     const code=safeFailureCode(event.failureCode);
     const retryCode=safeFailureCode(event.retryCause);

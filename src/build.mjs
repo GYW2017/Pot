@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, cpSync, readdirSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 process.chdir(fileURLToPath(new URL('../', import.meta.url)));
@@ -48,7 +48,13 @@ const check = process.argv.includes('--typecheck');
 prepare(stage, true);
 rmSync(stage + '/src', { force: true, recursive: true });
 for (const part of ['bridge', 'harness', 'admin', 'network', 'shared']) cpSync('src/' + part, stage + '/src/' + part, { recursive: true });
-for (const name of ['onebot11', 'qq', 'comfyui']) cpSync('plugin/' + name, stage + '/src/plugin/' + name, { recursive: true });
+for (const name of ['onebot11', 'qq', 'comfyui', 'content']) cpSync('plugin/' + name, stage + '/src/plugin/' + name, { recursive: true });
+// Discover only trusted, compiled plugins. Runtime config cannot import a module.
+const plugins=readdirSync('plugin/content').sort().filter(id=>
+  /^[a-z][a-z0-9-]*$/.test(id) && existsSync('plugin/content/'+id+'/index.ts'));
+writeFileSync(stage+'/src/plugin/content/catalog.ts',
+  plugins.map((id,i)=>"import p"+i+" from './"+id+"/index.js';").join('\n')+
+  '\nexport const catalog=['+plugins.map((_,i)=>'p'+i).join(',')+'];\n');
 copyFileSync('config/tsconfig.json', stage + '/tsconfig.json');
 run(process.execPath, [stage + '/node_modules/typescript/bin/tsc', '-p', stage, ...(check ? ['--noEmit'] : [])]);
 if (!check) {

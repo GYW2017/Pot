@@ -1,3 +1,4 @@
+import { IdleCache, hour } from '../../shared/idle-cache.js';
 import { randomUUID } from 'node:crypto';
 import { connectionDelay } from './failures.js';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -97,26 +98,22 @@ export class ModelExecutor {
   get bindings() { return this.current; }
   private readonly observers = new Set<(event: UsageEvent) => void>();
   // Roles without a timeline can still reuse routing. Only the opaque UUID
-  // goes to Pi. Bound the index for installations with many member profiles.
-  private readonly sessions = new Map<string, string>();
-  private readonly seen = new Set<string>();
+  // goes to Pi. Drop inactive entries after one day.
+  private readonly sessions = new IdleCache<string,string>(24*hour);
+  private readonly seen = new IdleCache<string,true>(24*hour);
 
   routing(target: ModelTarget, id?: string) {
     if (!id || target.provider !== 'openai-codex') return;
-    const mode = this.seen.has(id) ? ('reused' as const) : ('first' as const);
-    this.seen.delete(id);
-    this.seen.add(id);
-    if (this.seen.size > 1024) this.seen.delete(this.seen.values().next().value!);
+    const mode = this.seen.peek(id) ? ('reused' as const) : ('first' as const);
+    this.seen.set(id,true);
     return mode;
   }
 
   session(role: AgentRole | 'drawText', scope?: string, member?: string) {
     if (!scope) return undefined;
     const key = JSON.stringify([role, scope, member]);
-    const id = this.sessions.get(key) ?? this.persistentSession?.(key) ?? randomUUID();
-    this.sessions.delete(key);
-    this.sessions.set(key, id);
-    if (this.sessions.size > 512) this.sessions.delete(this.sessions.keys().next().value!);
+    const id = this.sessions.peek(key) ?? this.persistentSession?.(key) ?? randomUUID();
+    this.sessions.set(key,id);
     return id;
   }
 
@@ -207,7 +204,7 @@ export class ModelExecutor {
               !original.webSearch && outputErrors.has(err.code) && outputRetries < retryLimit;
             if (correctOutput) retryDelayMs=0;
             else if (!usage) retryDelayMs=connectionDelay(err, original, connectionRetries, this.config.connectionRetries ?? 2);
-            if (retryDelayMs===undefined && role!=='outbound') {
+            if (retryDelayMs===undefined && role!=='outbound' && role!=='stt') {
               bindings.noteFailure(target.provider, err.code, err.transport, role);
             }
           }

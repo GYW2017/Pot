@@ -15,6 +15,8 @@ export interface ControllerOptions {
   initialUrl: string;
   privateOnly?: boolean;
   images?: ImageCache;
+  content?:import('./content-settings.js').ContentSettings;
+  features?:import('./feature-settings.js').FeatureSettings;
   voice?: VoiceProvider;
   tools?: import('../harness/main-tools.js').MainToolRegistry;
   perPeer?: boolean;

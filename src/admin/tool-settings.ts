@@ -9,6 +9,7 @@ import { InputError } from './transport/lifecycle.js';
 const change=z.strictObject({
   version:z.string().length(64),
   group:z.string().length(64).optional(),
+  model:z.string().length(64).optional(),
   outboundReview:z.boolean().optional(),
   disabled:z.array(toolName).max(maxRegisteredTools),
   providers:z.record(toolName,z.string().max(160)).optional(),
@@ -17,15 +18,19 @@ type Room={key:string;groupId:string};
 
 export class ToolSettings {
   constructor(private readonly policy:ToolPolicy,private readonly file:string|undefined,
-      private readonly rooms:()=>Room[],private readonly choices:()=>Record<string,string[]>,private readonly tools=mainTools) {}
+      private readonly rooms:()=>Room[],private readonly choices:()=>Record<string,string[]>,private readonly tools=mainTools,
+      private readonly modelKey?:()=>string) {}
 
   snapshot() {
     const {disabled,byGroup,providers}=this.policy;
     const choices=this.choices();
+    const current=this.modelKey?.();
+    const models=[...new Set([...(current?[current]:[]),...Object.keys(this.policy.byModel)])];
     return {
       outboundReview:!!this.policy.outboundReview,
       editable:!!this.file,version:hash(JSON.stringify(toolPolicy.parse(this.policy))),names:this.tools.names(),titles:this.tools.titles(),disabled,choices,
       providers:Object.fromEntries(Object.keys(choices).map(name=>[name,providers[name] ?? ''])),
+      models:Object.fromEntries(models.map(name=>[hash(name),{name,current:name===current,rule:this.policy.byModel[name]??{}}])),
       groups:Object.fromEntries(this.rooms().map(r=>[r.key,byGroup[r.groupId] ?? {}])),
     };
   }
@@ -36,7 +41,12 @@ export class ToolSettings {
     if (data.disabled.some(name=>!state.names.includes(name))) throw new InputError('工具不存在。');
     const next=structuredClone(this.policy);
     const preserve=(old:string[]=[])=>[...new Set([...data.disabled,...old.filter(name=>!state.names.includes(name))])];
-    if (data.group) {
+    if (data.model) {
+      const model=state.models[data.model];
+      if (!model || data.group || data.providers || data.outboundReview!==undefined) throw new InputError('请选择有效模型。');
+      const rule=next.byModel[model.name] ?? {};
+      next.byModel[model.name]={...rule,deny:preserve(rule.deny)};
+    } else if (data.group) {
       const room=this.rooms().find(r=>r.key===data.group);
       if (!room || data.providers || data.outboundReview!==undefined) throw new InputError('请选择有效会话。');
       const rule=next.byGroup[room.groupId] ?? {};

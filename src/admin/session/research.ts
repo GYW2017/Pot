@@ -19,9 +19,10 @@ export class Research {
   forSession(
     official: boolean,
     canReply: (group: string) => boolean,
-  ): Pick<HarnessPorts, 'web' | 'readCard' | 'research' | 'researchInChat' | 'researchAvailable'> {
+  ): Pick<HarnessPorts, 'web' | 'cardAvailable' | 'readCard' | 'research' | 'researchInChat' | 'researchAvailable'> {
     return {
       researchInChat: official,
+      cardAvailable:()=>this.webAgent?.cardAvailable!==false,
       readCard: official && this.webAgent ? async (group,url,signal) => {
         if (signal.aborted || !canReply(group)) throw new BridgeError('QQ_DENIED','Card access revoked.');
         return this.webAgent!.readCard(group,url,signal,()=>canReply(group),search=>{

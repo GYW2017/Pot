@@ -4,7 +4,7 @@ import { BridgeError } from '../../shared/errors.js';
 import { channelFor,type Message } from '../../shared/channel.js';
 import { inputBytes,validDocument,type DocumentOption,type DocumentSegment,type DocumentSource } from '../../shared/documents.js';
 import { boundedText } from '../gate-summary.js';
-import { extractDocumentText } from './extract.js';
+import { ContentRegistry } from '../content/registry.js';
 
 type Loader=(source:DocumentSource,signal:AbortSignal)=>Promise<Buffer>;
 type Entry={
@@ -27,7 +27,10 @@ export class SessionDocuments {
   private readonly grants=new WeakMap<Message,string[]>();
   private readonly deliveries=new WeakMap<DocumentSegment,Entry>();
   private timer?:NodeJS.Timeout;
-  constructor(private readonly load:Loader,private readonly now=Date.now) {}
+  constructor(private readonly load:Loader,private readonly now=Date.now,
+      private readonly content=new ContentRegistry()) {}
+
+  get canRead() { return !!this.content.get('document'); }
 
   private prune() {
     const now=this.now();
@@ -37,9 +40,12 @@ export class SessionDocuments {
 
   private add(item:Entry) {
     this.prune();
-    const own=[...this.entries.values()].filter(x=>x.group===item.group && x.owner===item.owner);
-    if (own.length>=12) this.entries.delete(own[0]!.option.id);
-    if (this.entries.size>=256) this.entries.delete(this.entries.keys().next().value!);
+    // Grant expiry is fixed. Never evict a live handle just because another user uploaded a file.
+    if (item.file) {
+      let bytes=item.file.data.length;
+      for (const entry of this.entries.values()) bytes+=entry.file?.data.length ?? 0;
+      if (bytes>8*1024*1024) throw new BridgeError('TOO_LARGE','Temporary document storage full.');
+    }
     this.entries.set(item.option.id,item);
     this.timer??=setInterval(()=>this.prune(),60000).unref();
   }
@@ -76,7 +82,7 @@ export class SessionDocuments {
     }
     return (this.grants.get(m)??[]).flatMap(id=>{
       const e=this.entries.get(id);
-      if (!e || e.group!==m.groupId || e.owner!==m.userId) return [];
+      if (!e || (!e.file && !this.canRead) || e.group!==m.groupId || e.owner!==m.userId) return [];
       const source=triggers.findIndex(input=>e.sourceIds.includes(input.id));
       if (attached && source<0) return [];
       return [{...e.option,...(source>=0 && {source})}];
@@ -95,9 +101,13 @@ export class SessionDocuments {
   async read(m:Message,id:string,query:string|undefined,signal:AbortSignal,page?:number) {
     const item=this.entry(m,id);
     signal.throwIfAborted();
+    const extract=this.content.get('document');
+    if (!extract) throw new BridgeError('DISABLED','Document resolver disabled.');
     const bytes=item.file?.data ?? await this.load(item.original!,signal);
+    signal.throwIfAborted();
     this.check(m,id);
-    const {text,truncated}=await extractDocumentText(bytes,item.option.format,signal,page);
+    const {text,truncated}=await extract(bytes,item.option.format,signal,page);
+    signal.throwIfAborted();
     this.check(m,id);
     if (!text) return {status:'no_text',truncated};
     const hit=query ? text.toLowerCase().indexOf(query.toLowerCase()) : 0;

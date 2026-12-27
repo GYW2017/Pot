@@ -1,3 +1,4 @@
+import { IdleCache,hour } from '../shared/idle-cache.js';
 import type { Message } from '../harness/contracts.js';
 import type { SenderInfo } from '../shared/channel.js';
 import { userText } from '../shared/content.js';
@@ -11,14 +12,13 @@ type Selection = {key:string;mentioned:boolean} | {status:'ambiguous'|'unknown'}
 // Keep only scoped digests for the lifetime of pending turns. Only QQ's
 // outer mention metadata can authorize the special "mentioned" selector.
 export class ProfileTargets {
-  private readonly mentions=new Map<string,string|null>();
+  private readonly mentions=new IdleCache<string,string|null>(hour);
 
   observe(m:Message,sender?:SenderInfo) {
     if (!isGroup(m.groupId) || (!sender?.targets?.length && !sender?.ambiguousTarget)) return;
     const ids=sender.targets;
     const key=ids?.length===1 && !sender.ambiguousTarget ? memberKey(m.groupId,ids[0]!) : null;
     this.mentions.set(sourceKey(m.groupId,m.id),key);
-    if (this.mentions.size>4096) this.mentions.delete(this.mentions.keys().next().value!);
   }
 
   withdraw(group:string,id:string) {this.mentions.delete(sourceKey(group,id));}
@@ -27,7 +27,7 @@ export class ProfileTargets {
   private candidates(messages:readonly Message[]) {
     const last=messages.at(-1)!;
     const own=messages.filter(m=>m.userId===last.userId && m.groupId===last.groupId && !m.isSelf);
-    const keys=new Set(own.map(m=>this.mentions.get(sourceKey(m.groupId,m.id))).filter(k=>k!==undefined));
+    const keys=new Set(own.map(m=>this.mentions.peek(sourceKey(m.groupId,m.id))).filter(k=>k!==undefined));
     return {own,keys};
   }
 

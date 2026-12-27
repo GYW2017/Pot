@@ -113,7 +113,7 @@ export class MessageIngress {
       const digest = active && policy.official ? media.quotes.route(message, sender?.refs) ?? archivedImage() : undefined;
       const views: ImageView[] = [];
       if (active) {
-        const prepare = policy.official ? media.prepare(host, message, sources, observing, views) : undefined;
+        const prepare = policy.official ? media.prepare(host, message, sources, observing, views,sender?.audio) : undefined;
         const access =
           policy.official && policy.allowedReply(message.groupId)
             ? drawings.regularAvailable

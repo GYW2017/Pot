@@ -13,8 +13,11 @@ Socket.prototype.connect = () => { throw Error('Offline test'); };
 globalThis.fetch = async (url, init) => {
   const request = new Request(url, init);
   if (!request.url.endsWith('/codex/responses')) throw Error('Unexpected test request');
-  const {input, tools, instructions, prompt_cache_key:id} = request.headers.get('content-encoding') === 'zstd'
+  const {input, tools, instructions, prompt_cache_key:id,model,reasoning} = request.headers.get('content-encoding') === 'zstd'
     ? JSON.parse(zstdDecompressSync(await request.arrayBuffer())) : await request.json();
+  const recording=input.flatMap(row=>Array.isArray(row.content)?row.content:[]).find(part=>part.type==='input_audio');
+  const speech=recording ? {model,level:reasoning?.effort,
+    wave:recording.audio_url?.startsWith('data:audio/wav;base64,UklGR'),bytes:Buffer.from(recording.audio_url.split(',')[1],'base64').length} : undefined;
   const messages = input.filter(item => item.role === 'user')
     .map(item => typeof item.content === 'string' ? item.content : item.content[0].text);
   const names = [...(tools ?? []), ...input.filter(item=>item.type==='additional_tools').flatMap(item=>item.tools)]
@@ -28,7 +31,7 @@ globalThis.fetch = async (url, init) => {
   const lastHistory=input.findLastIndex((item,index)=>item.role==='user' && index<input.length-1);
   const toolAt=input.findIndex(item=>item.type==='additional_tools');
   const historyHead=fingerprint([instructions,tools,input.slice(0,lastHistory+1)]);
-  appendFileSync(join(process.env.PI_CODING_AGENT_DIR,'requests.jsonl'),JSON.stringify({messages,voice,id,tools:names,system,declarations,
+  appendFileSync(join(process.env.PI_CODING_AGENT_DIR,'requests.jsonl'),JSON.stringify({messages,voice,id,tools:names,system,declarations,speech,
     historyHead,tailTools:toolAt>lastHistory && toolAt<input.length-1 && !tools?.length})+'\n');
   const last = messages.at(-1);
   if (last.includes('pot-codex-first-429') && !rejected.has('429')) {
@@ -41,7 +44,7 @@ globalThis.fetch = async (url, init) => {
   const item = voice
     ? {type:'function_call',id:'fc_1',call_id:'call_1',name:'reply_voice',arguments:'{"text":"晚上好"}',status:'completed'}
     : {type:'message',id:'msg_1',role:'assistant',status:'completed',
-      content:[{type:'output_text',text:'{"text":"ok"}',annotations:[]}]};
+      content:[{type:'output_text',text:speech?'转写测试结果':'{"text":"ok"}',annotations:[]}]};
   const output=names.includes('reply_sticker') && !voice && last.includes('mixed-sticker-fixture')
     ? [{...item,id:'msg_0',phase:'commentary',content:[{type:'output_text',text:'正在选择工具',annotations:[]}]},
       {...item,phase:'final_answer',content:[{type:'output_text',text:'真的服了🤦‍♂️',annotations:[]}]},

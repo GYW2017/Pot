@@ -319,7 +319,7 @@ test('a monitored image is described before the gate, never sent, and repeated b
   assert.equal(await panel.readImage(fingerprint(png)),undefined);
 });
 
-test('local cache evicts old files by limit, and cancelled, failed or oversized downloads never call vision',async t=>{
+test('legacy maxFiles no longer evicts live originals, and failed or cancelled downloads never call vision',async t=>{
   const dir=workspace(t);
   const second=Buffer.concat([png,Buffer.of(0)]);
   const cache=new ImageCache(dir,{...config.imageCache,maxFiles:1},{ready:true,async describeImage(){return {summary:'photo',samples:1};}},
@@ -329,8 +329,8 @@ test('local cache evicts old files by limit, and cancelled, failed or oversized 
   const run=(url,signal=new AbortController().signal)=>cache.enrich({groupId:'test',attachments:[{id:'x'}]},[{id:'x',url}],signal,undefined,x=>views.push(x));
   await run('first');
   await run('second');
-  assert.equal(cache.snapshot().files,1);
-  await assert.rejects(cache.read(fingerprint(png)));
+  assert.equal(cache.snapshot().files,2);
+  assert.deepEqual((await cache.read(fingerprint(png))).bytes,png);
   await run('bad');
   assert.doesNotMatch(views.at(-1).summary,/sensitive/);
   assert.equal(cache.snapshot().failed,1);
@@ -732,8 +732,7 @@ test('SnapRef resolves only the quoted QQ original, including a pending image an
   assert.doesNotMatch(JSON.stringify(panel.snapshot()),/private-test-parameter|rkey=|base64,/);
 });
 
-test('switching vision models invalidates warm results and isolates a late previous completion',async t=>{
-  const entered=Promise.withResolvers(), release=Promise.withResolvers();
+test('switching vision models preserves a compatible result and routes new content to the current model',async t=>{
   let version='v1';
   const calls=[];
   const models={
@@ -741,11 +740,11 @@ test('switching vision models invalidates warm results and isolates a late previ
     async describeImage(){
       const current=version;
       calls.push(current);
-      if(current==='v2'){entered.resolve();await release.promise;}
       return {summary:current,samples:1};
     },
   };
-  const cache=new ImageCache(workspace(t),config.imageCache,models,async()=>png);
+  let bytes=png;
+  const cache=new ImageCache(workspace(t),config.imageCache,models,async()=>bytes);
   t.after(()=>cache.close());
   const run=async()=>{
     const message={groupId:'room',attachments:[{id:'x'}]};
@@ -754,13 +753,9 @@ test('switching vision models invalidates warm results and isolates a late previ
   };
   assert.equal(await run(),'v1');
   version='v2';
-  const late=run();
-  await entered.promise;
-  version='v3';
-  assert.equal(await run(),'v3');
-  release.resolve();
-  assert.equal(await late,undefined);
-  assert.equal(await run(),'v3');
-  assert.deepEqual(calls,['v1','v2','v3']);
-  assert.equal(cache.snapshot().files,1);
+  assert.equal(await run(),'v1');
+  bytes=Buffer.concat([png,Buffer.of(1)]);
+  assert.equal(await run(),'v2');
+  assert.deepEqual(calls,['v1','v2']);
+  assert.equal(cache.snapshot().files,2);
 });

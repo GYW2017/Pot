@@ -1,3 +1,4 @@
+import { IdleCache,hour } from '../../shared/idle-cache.js';
 import { createHash } from 'node:crypto';
 import type { Message } from '../../shared/channel.js';
 
@@ -13,17 +14,18 @@ export function references(ext: string[], quote?: string): QQReferences | undefi
   return current || parent ? {current,parent} : undefined;
 }
 
+const cacheTime=7*24*hour;
+type Reference={id:string;sourceId?:string;imageDigest?:string} | null;
 export class QuoteIndex {
-  private readonly groups = new Map<string,Map<string,{id:string; sourceId?:string; imageDigest?:string} | null>>();
+  private readonly groups=new IdleCache<string,IdleCache<string,Reference>>(cacheTime,(_,index)=>index.clear());
 
   remember(groupId:string, reference:string, id:string, sourceId?:string,imageDigest?:string) {
     let index = this.groups.get(groupId);
-    if (!index) this.groups.set(groupId,index=new Map());
+    if (!index) this.groups.set(groupId,index=new IdleCache(cacheTime));
     const previous = index.get(reference);
     // A conflicting index stays unusable until it ages out of the window.
     const conflict = previous !== undefined && (previous?.id !== id || previous?.sourceId !== sourceId);
     index.set(reference,conflict ? null : {id,sourceId,imageDigest});
-    if (index.size>256) index.delete(index.keys().next().value!);
   }
 
   route(message:Message, refs?:QQReferences) {
@@ -42,6 +44,9 @@ export class QuoteIndex {
   }
   forget(groupId?:string) {
     if(groupId) this.groups.delete(groupId);
-    else this.groups.clear();
+    else {
+      for (const [,index] of this.groups.values()) index.clear();
+      this.groups.clear();
+    }
   }
 }

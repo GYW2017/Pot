@@ -315,6 +315,7 @@ export class QQGateway implements OutputAdapter {
     clearInterval(this.heartbeat);
     this.abort.abort();
     this.targets.clear();
+    this.materials.clear();
     this.socket?.terminate();
     this.token = '';
   }

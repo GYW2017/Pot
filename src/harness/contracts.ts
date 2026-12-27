@@ -72,8 +72,8 @@ export const configSchema = personaSchema.extend({
   }).default({maxWaiting:5,cooldownSeconds:60}),
   imageCache: z.strictObject({
     maxMiB: z.int().min(32).max(4096), hours: z.int().min(1).max(720).transform(h => Math.min(h, mediaMaxHours)),
-    maxFiles: z.int().min(1).max(10000),
-  }).default({ maxMiB: 256, hours: mediaMaxHours, maxFiles: 2048 }),
+    maxFiles: z.int().optional(), // Accepted for old local files. Retention no longer depends on count.
+  }).default({ maxMiB: 256, hours: mediaMaxHours }),
   // Soft request windows, independent of the full timeline's token ceiling.
   historyWindowKiB: z.strictObject({
     interest: z.int().min(0).max(4096).default(48),
@@ -96,13 +96,14 @@ export const configSchema = personaSchema.extend({
 export type Config = z.infer<typeof configSchema>;
 
 export interface ModelRequest {
-  role: Role | 'vision' | 'detail' | 'compact' | 'mainCompact' | 'web' | 'mention' | 'personality' | 'outbound';
+  role: Role | 'vision' | 'detail' | 'compact' | 'mainCompact' | 'web' | 'mention' | 'personality' | 'outbound' | 'stt';
   webSearch?: true;
   tools?:import('../shared/tool-contract.js').ToolSpec[];
   onProgress?: () => void;
   cacheSessionId?:string;
   // Host-generated boundaries within the serialized, time-scoped messages.
   historyLayout?: { past: number; linked: number };
+  audioPcm?:Buffer;
   imageSha256?: string | string[];
   // Transient generated image, never serialized into a bridge frame.
   drawing?:Buffer;

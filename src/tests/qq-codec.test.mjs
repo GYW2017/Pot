@@ -170,3 +170,28 @@ test('material upload rejects unsafe destinations, bad receipts, partial uploads
     assert.equal(posts,failure==='ambiguous'?1:0);
   }
 });
+
+test('material URLs slide for one idle day, remain scoped and survive over a hundred other uploads',async t=>{
+  const {Materials}=await import('../../bin/plugin/qq/codec/materials.js');
+  t.mock.timers.enable({apis:['Date','setTimeout'],now:Date.now()});
+  const materials=new Materials(),day=24*3600000;
+  t.after(()=>materials.clear());
+  let uploads=0;
+  const io={signal:new AbortController().signal,check(){},
+    async post(path){
+      if (path.endsWith('prepare')) return {upload_id:'id',presigned_url:'https://bucket.cos.test.myqcloud.com/img'};
+      return {url:'qqbot-media://image/v1/ref'+(++uploads)};
+    },
+    async put(_,data){return createHash('md5').update(data).digest('hex');}};
+  const render=group=>materials.render(group,[png],io);
+  const first=await render('A');
+  for(let i=0;i<101;i++) await render('G'+i);
+  t.mock.timers.tick(day-1);
+  assert.deepEqual(await render('A'),first);
+  t.mock.timers.tick(1);
+  assert.deepEqual(await render('A'),first);
+  assert.equal(uploads,102);
+  t.mock.timers.tick(day);
+  assert.notDeepEqual(await render('A'),first);
+  assert.equal(uploads,103);
+});

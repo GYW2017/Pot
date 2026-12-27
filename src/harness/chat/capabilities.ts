@@ -13,7 +13,7 @@ import { researchMode } from './page-targets.js';
 export function gateCapabilities(
   triggers:Message[], replying:boolean, policy:ToolPolicy,
   ports:Pick<HarnessPorts,'models'|'profiles'|'archive'|'profileEnabled'|'search'|'schedules'|
-    'inspect'|'researchInChat'|'research'|'researchAvailable'|'web'|'canDraw'>,
+    'detailReady'|'inspect'|'researchInChat'|'research'|'researchAvailable'|'web'|'canDraw'>,
   drawings:Pick<DrawingQueues,'regularAvailable'>,
 ) {
   const last=triggers.at(-1)!;
@@ -30,7 +30,7 @@ export function gateCapabilities(
   context.scheduleEnabled = replying && !!ports.schedules &&
     (enabled('schedule_create') || enabled('schedule_list'));
   context.detailEnabled = replying && enabled('inspect_image') &&
-    !!ports.inspect && models.roleReady('detail');
+    !!ports.inspect && (ports.detailReady?.() ?? models.roleReady('detail'));
   if (replying && enabled('web_research') && ports.researchInChat !== false && ports.research)
     Object.assign(context,researchMode(triggers,ports.researchAvailable));
   context.webEnabled = replying && enabled('web_research') && !ports.research && !!ports.web;
@@ -42,7 +42,7 @@ export function gateCapabilities(
 }
 
 export function prepareReply(
-  turn:SelectedTurn, ports:Pick<HarnessPorts,'tools'|'readCard'|'researchAvailable'|'voice'>,
+  turn:SelectedTurn, ports:Pick<HarnessPorts,'tools'|'cardAvailable'|'readCard'|'researchAvailable'|'voice'|'canSendMedia'>,
   delegations:Pick<Delegations,'current'>, queues:Pick<DrawingQueues,'defaultModel'|'defaultAcceptsReference'>,
 ) {
   const { context, last } = turn;
@@ -53,8 +53,8 @@ export function prepareReply(
       message.groupId===last.groupId && message.scopeKind==='group' && message.segments && actionSource(message)
         ? [{source,...(message.mentionTarget && {mentioned:true as const})}] : []);
   }
-  context.shareEnabled = !!ports.readCard && ports.researchAvailable?.(true)!==false;
-  context.voiceEnabled = !!ports.voice && ports.voice.available?.() !== false && channelFor(last.groupId).voice;
+  context.shareEnabled = !!ports.readCard && ports.cardAvailable?.()!==false && ports.researchAvailable?.(true)!==false;
+  context.voiceEnabled = ports.canSendMedia?.('audio')!==false && !!ports.voice && ports.voice.available?.() !== false && channelFor(last.groupId).voice;
   context.scheduleEnabled =
     context.scheduleEnabled &&
     context.triggers.every(m => m.userId===userId && actionSource(m));

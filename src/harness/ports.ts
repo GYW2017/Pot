@@ -32,6 +32,7 @@ export interface HarnessPorts {
   notifyModelUnavailable?:(message:Message,signal:AbortSignal,reason?:'gate-output')=>Promise<void>;
   // Optional inbound audio capability. No provider is installed by default.
   audioAnalysis?: import('../shared/audio.js').AudioAnalysisProvider;
+  canSendMedia?:(kind:keyof import('./content/plugin.js').Senders)=>boolean;
   voice?: VoiceProvider;
   stickers?: StickerProvider;
   documents?:import('./documents/store.js').SessionDocuments;
@@ -51,6 +52,7 @@ export interface HarnessPorts {
     signal: AbortSignal,
     progress: (value: WebProgress) => void,
   ) => Promise<WebEvidence>;
+  cardAvailable?:()=>boolean;
   readCard?: (group:string,url:string,signal:AbortSignal)=>ReturnType<import('./web.js').WebAgent['readCard']>;
   researchInChat?: boolean;
   researchAvailable?: (direct?:boolean)=>boolean;
@@ -63,6 +65,7 @@ export interface HarnessPorts {
     cachedDrawing(groupId: string, bytes: Buffer): string | undefined;
     bindDrawing(message: Message, bytes: Buffer): Promise<Prepare | undefined>;
   };
+  detailReady?:()=>boolean;
   inspect?: (current: Message, plan: ImagePlan, signal: AbortSignal) => Promise<Detail | undefined>;
   profileEnabled?: (groupId: string) => boolean;
   profileHint?: (message: Message) => void;

@@ -1062,6 +1062,17 @@ test('a failed initial selection closes the real Pi provider and cannot keep res
   assert.equal(health.runtime.phase,'ready');
   assert.equal(health.modelReady,false);
   assert.equal((await api()).images,undefined);
+  const path=cwd+'/config/content.local.json';
+  const config=JSON.parse(readFileSync(path,'utf8'));
+  config.providers.external={plugin:'http-vision',options:{endpoint:'http://127.0.0.1:8100/vision'}};
+  config.resolvers.image='external';
+  writeFileSync(path,JSON.stringify(config));
+  const next=await api('content-reload',{});
+  assert.equal(next.images.resolver,'external');
+  assert.equal(next.images.ready,true);
+  assert.equal(next.images.detailReady,false);
+  assert.equal(next.modelReady,false);
+  assert.equal(next.instanceId,health.instanceId);
   await delay(1500);
   const pids=readFileSync(cwd+'/starts','utf8').trim().split('\n');
   assert.equal(pids.length,1);
@@ -1301,4 +1312,104 @@ test('a lost first Pi handshake is retried once without restarting the controlle
   assert.equal(pids.length,2);
   assert.notEqual(pids[0],pids[1]);
   assert.equal(h.runtime.events.some(e=>e.text.includes('自动重试')),false);
+});
+
+test('content plugins reload privately and resolver and cache settings persist through real admin IPC',async t=>{
+  const {cwd,api,raw}=await instance(t);
+  const privateView=await (await raw('state',undefined,{'X-Pot-View':'plugins'})).json();
+  assert.equal(privateView.members,undefined);
+  assert.equal(privateView.profileRefresh,undefined);
+  assert.ok(privateView.toolSettings);
+  const first=privateView.contentSettings;
+  assert.equal(first.resolvers.image,'pi');
+  assert.equal(first.cacheHours.image,168);
+  const path=cwd+'/config/content.local.json';
+  const config=JSON.parse(readFileSync(path,'utf8'));
+  delete config.providers.speech;
+  delete config.providers.standard;
+  delete config.providers.compatible;
+  delete config.senders;
+  delete config.cacheHours.audio;
+  config.providers.secondary={plugin:'http-vision',options:{endpoint:'https://private.invalid/image?token=local-only'}};
+  writeFileSync(path,JSON.stringify(config));
+  const data=await api('content-reload',{});
+  assert.doesNotMatch(JSON.stringify(data),/private\.invalid|local-only/);
+  const {version,resolvers,cacheHours,choices}=data.contentSettings;
+  assert.deepEqual(data.contentSettings.senders,{image:'standard',audio:'standard',document:'local'});
+  assert.deepEqual(choices.audio,['speech']);
+  assert.equal(cacheHours.audio,24);
+  assert.deepEqual(choices.image,['pi','secondary']);
+  assert.deepEqual(choices.detail,['pi']);
+  const body={version,cacheHours:{...cacheHours,image:48},resolvers:{...resolvers,image:'secondary',detail:null}};
+  const saved=await api('content-settings',body);
+  assert.equal(saved.contentSettings.resolvers.image,'secondary');
+  assert.equal(saved.contentSettings.cacheHours.image,48);
+  assert.equal(JSON.parse(readFileSync(path)).resolvers.detail,null);
+  assert.equal((await raw('content-settings',body)).status,400);
+  writeFileSync(path,'{}');
+  assert.equal((await raw('content-reload',{})).status,400);
+  assert.equal((await api()).contentSettings.resolvers.image,'secondary');
+});
+
+test('feature settings isolate model permissions and hot reload TTS, search and queue parameters without changing the bot',async t=>{
+  const {api,raw,cwd}=await instance(t);
+  const first=await api();
+  const payload=(key,patch,base=first)=>{
+    const {version,values}=base.featureSettings[key];
+    return {key,version,values:{...values,...patch}};
+  };
+  const change=(key,patch,base)=>api('feature-settings',payload(key,patch,base));
+  const rejected=async body=>assert.equal((await raw('feature-settings',body)).status,400);
+  await rejected(payload('timing',{gateOutputRetries:7}));
+  await rejected(payload('voice',{enabled:true,voice:''}));
+  await rejected(payload('voice',{enabled:true,voice:'abc',port:0}));
+  await rejected(payload('comfy',{models:{}}));
+  const tts=await change('voice',{enabled:true,voice:'demo',port:8098});
+  assert.deepEqual(tts.toolSettings.choices.reply_voice,['qwen3-tts']);
+  await rejected(payload('voice',{port:8099}));
+  const second=await change('voice',{provider:'openai-compatible',port:8123,model:'test',voice:'different'},tts);
+  assert.deepEqual(second.toolSettings.choices.reply_voice,['qwen3-tts','openai-compatible']);
+  assert.equal(second.featureSettings.voice.profiles['qwen3-tts'].port,8098);
+  const original=await change('originals',{hours:96});
+  assert.ok(original.featureSettings.originals.pending);
+  const drawing=await change('drawing',{maxWaiting:8});
+  assert.equal(drawing.featureSettings.drawing.values.maxWaiting,8);
+  const search=await change('search',{enabled:true,port:8400});
+  assert.deepEqual(JSON.parse(readFileSync(cwd+'/config/search.local.json')).searxng,{port:8400});
+  const timing=await change('timing',{gateOutputRetries:2,directWindowMs:1200});
+  assert.equal(timing.aggregation.directWindowMs,1200);
+  const {version,models}=search.toolSettings;
+  const model=Object.keys(models)[0];
+  assert.ok(models[model].current);
+  const updated=await api('tool-settings',{version,model,disabled:['draw']});
+  assert.deepEqual(updated.toolSettings.disabled,[]);
+  assert.deepEqual(updated.toolSettings.models[model].rule.deny,['draw']);
+  const disk=JSON.parse(readFileSync(cwd+'/config/harness.json'));
+  assert.equal(disk.imageCache.hours,96);
+  assert.equal(disk.gateOutputRetries,2);
+  assert.equal(disk.drawing.maxWaiting,8);
+  assert.deepEqual(disk.tools.byModel[models[model].name].deny,['draw']);
+  assert.equal(first.instanceId,updated.instanceId);
+});
+
+test('HTTP plugin CRUD and typed built-in settings reject stale edits, secret disclosure and deleting active services',async t=>{
+  const {api,raw}=await instance(t);
+  let {contentSettings:current}=await api();
+  const create={action:'add',id:'local',version:current.version,endpoint:'http://127.0.0.1:8666/private?key=fixture',
+    tasks:['image','detail'],timeoutSeconds:20};
+  assert.equal((await raw('content-service',create)).status,400);
+  const added=await api('content-service',{...create,id:'processor'});
+  assert.doesNotMatch(JSON.stringify(added),/8666|key=fixture/);
+  const active=(await api('content-settings',{version:added.contentSettings.version,cacheHours:current.cacheHours,
+    resolvers:{...current.resolvers,image:'processor'}})).contentSettings;
+  assert.equal((await raw('content-service',{id:'processor',action:'remove',version:active.version})).status,400);
+  for (const values of [{maxSeconds:61},{endpoint:42}])
+    assert.equal((await raw('content-options',{id:'speech',values,version:active.version})).status,400);
+  const change={id:'speech',values:{maxSeconds:33},version:active.version};
+  const saved=(await api('content-options',change)).contentSettings;
+  assert.equal(saved.services.find(s=>s.id==='speech').controls[0].value,33);
+  assert.equal((await raw('content-options',change)).status,400);
+  const restored=await api('content-settings',{version:saved.version,resolvers:current.resolvers,cacheHours:current.cacheHours});
+  const removed=await api('content-service',{version:restored.contentSettings.version,id:'processor',action:'remove'});
+  assert.equal(removed.contentSettings.choices.image.includes('processor'),false);
 });

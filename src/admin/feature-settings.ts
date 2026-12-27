@@ -1,0 +1,112 @@
+import { lstatSync,readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { z } from 'zod';
+import { settings as comfySettings } from '../plugin/comfyui/workflow.js';
+import { configSchema,type Config } from '../harness/contracts.js';
+import { updateConfig } from '../shared/config-store.js';
+import { InputError } from '../shared/errors.js';
+import { hash } from '../shared/storage.js';
+import { voiceSettings } from './local-voice.js';
+
+const port=z.int().min(1).max(65535);
+const protocol=z.enum(['qwen3-tts','openai-compatible']);
+const speech=z.strictObject({
+  enabled:z.boolean(),provider:protocol,port,voice:z.string().regex(/^[a-zA-Z0-9_-]{0,64}$/),
+  model:z.string().trim().max(128),timeoutSeconds:z.int().min(1).max(180),
+});
+const search=z.strictObject({enabled:z.boolean(),port});
+const comfy=comfySettings.pick({port:true,timeoutSeconds:true,baseScale:true,refineScale:true,refineDenoise:true,upscale:true});
+const drawing=configSchema.shape.drawing.unwrap();
+const timing=configSchema.pick({directWindowMs:true,maxDirectWaitMs:true,windowMs:true,maxWaitMs:true,maxBatch:true,
+  timeoutMs:true,gateOutputRetries:true,outputRetries:true,connectionRetries:true});
+const archive=configSchema.shape.historyWindowKiB.unwrap();
+const originals=z.strictObject({maxMiB:z.int().min(32).max(4096),hours:z.int().min(1).max(168)});
+type Data=Record<string,unknown>;
+const revision=(o:unknown)=>hash(JSON.stringify(o));
+const request=z.strictObject({key:z.string(),version:z.string().length(64),values:z.record(z.string(),z.unknown())});
+
+function read(file:string):Data {
+  const stat=lstatSync(file);
+  if (!stat.isFile() || stat.size>1024*1024) throw Error();
+  return JSON.parse(readFileSync(file,'utf8'));
+}
+
+// Each editor sees a separate projection. Optimistic checks cover only the
+// relevant slice. Unrelated settings and private workflow details stay on disk.
+export class FeatureSettings {
+  private readonly editors=new Map<string,{view:Data;save:(version:string,values:Data)=>void}>();
+
+  constructor(root:string,config:Config,reload:(kind:'voice'|'search')=>void) {
+    const harness=join(root,'harness.json');
+    const add=<T extends Data>(key:string,file:string,schema:z.ZodType<T>,project:(d:Data)=>T,
+        patch:(d:Data,v:T)=>void,apply?:(v:T)=>void)=>{
+      try {
+        let value=project(read(file));
+        const view:Data={values:value,version:revision(value),restart:!apply};
+        const profiles=()=>{
+          if (key!=='voice') return;
+          const v=voiceSettings.parse(read(file));
+          const entries=Object.fromEntries(protocol.options.map(id=>[id,v.profiles[id] ??
+            (id===v.provider?{port:v.port,voice:v.voice,model:v.model}:undefined)]));
+          view.profiles=entries;
+        };
+        profiles();
+        const save=(previous:string,raw:Data)=>{
+          const next=schema.parse(raw);
+          updateConfig(file,{previous,current:revision(value),read:d=>revision(project(d)),
+            patch:d=>patch(d,next),conflict:'该项设置已变更，请刷新后重试。',
+            apply:()=>{
+              apply?.(next);
+              profiles();
+              value=next;
+              Object.assign(view,{values:value,version:revision(value),pending:!apply});
+            }});
+        };
+        this.editors.set(key,{view,save});
+      } catch { this.editors.set(key,{view:{invalid:true},save:()=>{throw new InputError('请先检查本机配置。');}}); }
+    };
+    add('voice',join(root,'voice.local.json'),speech,d=>{
+      const v=voiceSettings.parse(d);
+      const provider=protocol.parse(v.provider);
+      const active=v.profiles[provider] ?? v;
+      return speech.parse({provider,enabled:v.enabled,port:active.port??8091,timeoutSeconds:v.timeoutSeconds,
+        voice:active.voice??'',model:active.model??''});
+    },(d,v)=>{
+      if (v.enabled && !v.voice) throw new InputError('启用语音合成需要指定音色。');
+      const before=voiceSettings.parse(d);
+      const profiles={...before.profiles};
+      if (before.port && before.voice && !profiles[before.provider])
+        profiles[before.provider]={port:before.port,voice:before.voice,model:before.model};
+      const active={port:v.port,voice:v.voice,model:v.model||undefined};
+      profiles[v.provider]=active;
+      Object.assign(d,v,active,{profiles});
+      voiceSettings.parse(d);
+    },()=>reload('voice'));
+    add('search',join(root,'search.local.json'),search,d=>{
+      const value=z.object({searxng:z.object({port}).nullable()}).parse(d).searxng;
+      return {enabled:!!value,port:value?.port??8080};
+    },(d,v)=>{d.searxng=v.enabled?{port:v.port}:null;},()=>reload('search'));
+    add('comfy',join(root,'comfyui.json'),comfy,d=>{
+      const {models,modelsDir,...settings}=comfySettings.parse(d);
+      return settings;
+    },(d,v)=>Object.assign(d,v));
+    add('drawing',harness,drawing,d=>configSchema.shape.drawing.parse(d.drawing),
+      (d,v)=>{d.drawing=v;},v=>Object.assign(config.drawing,v));
+    add('timing',harness,timing,d=>timing.strip().parse(d),
+      (d,v)=>Object.assign(d,v),v=>Object.assign(config,v));
+    add('history',harness,archive,d=>configSchema.shape.historyWindowKiB.parse(d.historyWindowKiB),
+      (d,v)=>{d.historyWindowKiB=v;},v=>Object.assign(config.historyWindowKiB,v));
+    add('originals',harness,originals,d=>{
+      const {maxMiB,hours}=configSchema.shape.imageCache.parse(d.imageCache);
+      return {maxMiB,hours};
+    },(d,v)=>{d.imageCache=v;});
+  }
+
+  snapshot() { return Object.fromEntries([...this.editors].map(([name,item])=>[name,item.view])); }
+  save(raw:unknown) {
+    const {key,version,values}=request.parse(raw);
+    const editor=this.editors.get(key);
+    if (!editor) throw new InputError('未知的功能设置。');
+    editor.save(version,values);
+  }
+}

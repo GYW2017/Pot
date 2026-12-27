@@ -87,7 +87,8 @@ test('agent assignments control the actual request, accounting, cache version an
   const signal=AbortSignal.timeout(2000);
   assert.equal(router.ready,true);
   assert.equal((await router.availableModels(signal)).current,'m-main');
-  assert.match(router.visionCacheVersion,/m-vision/);
+  assert.equal(router.agentModels.vision.model,'m-vision');
+  assert.equal(router.visionCacheVersion,'original/v2');
   for(const role of agentRole.options){
     const budget={...config.profiles.deepseek.main,maxTokens:457};
     await executor.run(budget,{role,signal,timeoutMs:1000,content:'test'},value=>value);

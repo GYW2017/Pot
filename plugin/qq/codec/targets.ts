@@ -1,3 +1,4 @@
+import { IdleCache,hour } from '../../../shared/idle-cache.js';
 import type { Message, Reply, SenderInfo } from '../../../shared/channel.js';
 import { BridgeError } from '../../../shared/errors.js';
 
@@ -5,23 +6,22 @@ import { BridgeError } from '../../../shared/errors.js';
 // No member ID, reference token or cross-room lookup is given to the model.
 type Binding={until:number;sender:string;mentioned?:string;reference?:string};
 export class ReplyTargets {
-  private readonly events=new Map<string,Binding>();
+  private readonly events=new IdleCache<string,Binding>(hour);
 
   observe(message:Message, sender:SenderInfo) {
     const key=JSON.stringify([message.groupId,message.id]);
-    const current=this.events.get(key);
+    const current=this.events.peek(key);
     if (current && current.until>Date.now()) return;
     this.events.set(key,{
       until:Date.now()+3600000,sender:message.userId,
       mentioned:message.mentionTarget ? sender.targets?.[0] : undefined,
       reference:sender.replyIndex,
     });
-    if (this.events.size>2048) this.events.delete(this.events.keys().next().value!);
   }
 
   forReply(reply:Reply) {
     const key=JSON.stringify([reply.groupId,reply.replyToId]);
-    const found=this.events.get(key);
+    const found=this.events.peek(key);
     const entry=!reply.proactive && found && found.until>Date.now() ? found : undefined;
     const reference=reply.proactive || reply.sequence===2 ? undefined :
       reply.reference ?? (reply.groupId.includes(':friend:') ? entry?.reference : undefined);

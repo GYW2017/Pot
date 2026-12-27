@@ -566,6 +566,13 @@ test('opening sessions requests member rows even if the compact poll already saw
   assert.equal(calls[1]['X-Pot-Version'],undefined);
   await client.poll();
   assert.equal(calls[2]['X-Pot-Version'],'12');
+  document.body.dataset.page='plugins';
+  await client.poll();
+  assert.equal(calls[3]['X-Pot-View'],'plugins');
+  assert.equal(calls[3]['X-Pot-Version'],undefined);
+  document.body.dataset.page='sessions';
+  await client.poll();
+  assert.equal(calls[4]['X-Pot-Version'],undefined);
 });
 
 
@@ -1095,4 +1102,87 @@ test('usage panel separates reasoning, local prefix reuse and service failures a
   assert.match($('diagnosticEvents').textContent,/HTTP 429.*2.0 秒后重试/);
   assert.match($('diagnosticEvents').textContent,/调用成功，未返回用量/);
   assert.doesNotMatch($('diagnosticEvents').textContent,/fixture/);
+});
+
+test('content resolver panel selects only available services and preserves edits across polls',async t=>{
+  page(t);
+  const {contentPanel}=await import('../../bin/admin/web/content.js');
+  const actions=[];
+  const state={version:'v1',choices:{image:['pi','custom'],detail:['pi'],document:['local'],card:['share']},
+    resolvers:{image:'pi',detail:'pi',card:'share',document:'local'},cacheHours:{image:168,detail:168},warning:''};
+  const render=contentPanel({act:async(name,body)=>{
+    actions.push([name,body]);
+    if (body.resolvers) Object.assign(state,body,{version:'v2'});
+    render({contentSettings:state});
+    return true;
+  }});
+  render({contentSettings:state});
+  assert.equal($('contentPanel').hidden,false);
+  assert.equal($('resolver-image').value,'pi');
+  assert.equal($('resolver-detail').children.length,2);
+  $('resolver-image').value='custom';
+  $('resolver-detail').value='';
+  $('imageIdle').value='72';
+  $('contentForm').onchange();
+  render({contentSettings:state});
+  assert.equal($('resolver-image').value,'custom');
+  await $('contentForm').onsubmit({preventDefault(){}});
+  assert.deepEqual(actions[0],['content-settings',{version:'v1',resolvers:{image:'custom',detail:null,audio:null,document:'local',card:'share'},
+    cacheHours:{image:72,detail:168,audio:24}}]);
+  assert.equal($('contentSave').disabled,true);
+  $('contentForm').oninput();
+  state.version='v3';
+  render({contentSettings:state});
+  assert.match($('contentNote').textContent,/其他页面/);
+  assert.equal($('contentSave').disabled,true);
+  await $('contentReload').onclick();
+  assert.deepEqual(actions[1],['content-reload',{}]);
+});
+
+test('the functional settings workspace groups models, resolver parameters, cache and tool policy by task',async t=>{
+  page(t);
+  const {featurePage}=await import('../../bin/admin/web/features.js');
+  const {toolPanel}=await import('../../bin/admin/web/tools.js');
+  const {contentPanel}=await import('../../bin/admin/web/content.js');
+  const calls=[];
+  const client={act:async(action,body)=>{calls.push({action,body});return true;}};
+  const render=featurePage(client,{},toolPanel(client,createLabels()),contentPanel(client));
+  const data={dialogues:[],toolSettings:{editable:true,version:'a',names:['draw','reply_voice','web_research'],
+    disabled:[],choices:{draw:['pi'],reply_voice:[]},models:{key:{name:'demo/one',current:true,rule:{}}},groups:{},providers:{}},
+    contentSettings:{version:'b',choices:{image:['pi'],detail:['pi'],audio:['speech'],document:['local'],card:['share']},
+      services:[{id:'speech',plugin:'pi-stt',tasks:['audio'],controls:[
+        {key:'maxSeconds',label:'最长时长',min:1,max:60,value:60}]}],
+      resolvers:{image:'pi',detail:'pi',audio:null,card:'share',document:'local'},
+      cacheHours:{image:168,detail:168,audio:24},warning:''},
+    featureSettings:{voice:{version:'c',values:{provider:'qwen3-tts',enabled:false,voice:'',port:8091,model:'',timeoutSeconds:60}}},
+    agentModels:{stt:{model:'gpt-6.3-astra',reasoning:'low'}}};
+  render(data);
+  const tab=name=>Array.from($('featureTabs').children).find(btn=>btn.textContent===name).onclick();
+  const visible=id=>Array.from($(id).children).filter(row=>!row.hidden);
+  assert.deepEqual(visible('contentResolvers').map(n=>n.getAttribute('data-task')),['image','detail']);
+  tab('语音');
+  assert.match($('featureRoles').textContent,/gpt-6.3-astra · low/);
+  assert.deepEqual(visible('cacheFields').map(n=>n.getAttribute('data-task')),['audio']);
+  assert.deepEqual(visible('toolChoices').map(n=>n.querySelector('input').value),['reply_voice']);
+  $('option-speech-maxSeconds').value='45';
+  const form=$('contentServices').querySelector('form');
+  form.oninput();
+  await form.onsubmit({preventDefault(){}});
+  assert.deepEqual(calls[0],{action:'content-options',body:{version:'b',id:'speech',values:{maxSeconds:45}}});
+  $('toolScope').value='model:key';
+  $('toolScope').onchange();
+  const box=visible('toolChoices')[0].querySelector('input');
+  box.checked=false;
+  $('toolForm').onchange({target:box});
+  await $('toolForm').onsubmit({preventDefault(){}});
+  assert.deepEqual(calls[1].body,{version:'a',model:'key',disabled:['reply_voice']});
+  const voice=visible('featureEditors')[0];
+  $('setting-voice-voice').value='example';
+  voice.oninput();
+  await voice.onsubmit({preventDefault(){}});
+  assert.equal(calls[2].action,'feature-settings');
+  assert.equal(calls[2].body.values.voice,'example');
+  tab('文档');
+  assert.equal($('cacheBox').hidden,true);
+  assert.deepEqual(visible('contentResolvers').map(n=>n.getAttribute('data-task')),['document']);
 });

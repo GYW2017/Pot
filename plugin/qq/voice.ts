@@ -8,7 +8,7 @@ const rates = new Set([8000, 12000, 16000, 24000, 32000, 44100, 48000]);
 const invalid = () => new BridgeError('QQ_VOICE_FORMAT', 'Invalid voice data.');
 
 // Tencent uses the 0x02 prefix, 20 ms packets and no terminal -1 frame.
-function silk(data: Buffer) {
+export function silk(data: Buffer) {
   const start = data[0] === 2 ? 1 : 0;
   if (!data.subarray(start, start + header.length).equals(header)) throw invalid();
   let offset = start + header.length;
@@ -25,7 +25,7 @@ function silk(data: Buffer) {
   return start ? data.subarray(0, offset) : Buffer.concat([Buffer.from([2]),data.subarray(0,offset)]);
 }
 
-function unpack(data: Buffer) {
+export function unpack(data: Buffer) {
   if (data.length < 44 || data.toString('latin1',0,4) !== 'RIFF' ||
       data.toString('latin1',8,12) !== 'WAVE') throw invalid();
   const streaming = data.readUInt32LE(4) === 0xffffffff;

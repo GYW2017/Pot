@@ -53,6 +53,8 @@ export class Controller {
   private readonly config: Config;
   private readonly interest: InterestSettings;
   private readonly tools: ToolSettings;
+  private readonly content?:ControllerOptions['content'];
+  private readonly features?:ControllerOptions['features'];
   private readonly configEditable: boolean;
   private readonly models: ModelRouter;
   private readonly stopWatchingModels:()=>void;
@@ -77,6 +79,8 @@ export class Controller {
       initialUrl,
       privateOnly = false,
       images,
+      content,
+      features,
       perPeer = false,
       voice,
       tools,
@@ -94,6 +98,8 @@ export class Controller {
     this.configEditable = !!configFile;
     this.models = models;
     this.images = images;
+    this.content=content;
+    this.features=features;
     this.contexts = contexts;
     this.access = new ConversationAccess(join(dir, 'qq-bot.local.json'), {
       allowSend,
@@ -131,6 +137,7 @@ export class Controller {
     });
     this.research = new Research(events, models, webAgent, web);
     this.chat = new ChatSession({
+      content:content?.registry,
       config,
       memoryRoot,
       voice,
@@ -167,7 +174,7 @@ export class Controller {
     this.profileDetail = profile.profileDetail;
     const registry=tools ?? mainTools;
     this.tools=new ToolSettings(config.tools,configFile,()=>this.access.dialogues(true),
-      ()=>registry.providerChoices({voice,drawings:this.drawings,webAgent}),registry);
+      ()=>registry.providerChoices({voice,drawings:this.drawings,webAgent}),registry,()=>models.mainModelKey);
     this.archives=new ArchiveControl(config,configFile,this.chat,events,()=>this.closing);
     this.chat.archive.maintain();
     this.stickers=new StickerControl(this.chat.stickers,()=>this.chat.archiveKeys(),()=>this.closing);
@@ -180,6 +187,14 @@ export class Controller {
         ...profile.actions,
         ...this.archives.actions,
         ...this.stickers.actions,
+        ...(features && {'feature-settings':(body:unknown)=>{features.save(body);events.changed();}}),
+        ...(content && {
+          'content-senders':(body:unknown)=>{content.senders(body);events.changed();},
+          'content-options':(body:unknown)=>{content.options(body);events.changed();},
+          'content-service':(body:unknown)=>{content.service(body); events.changed();},
+          'content-settings':(body:unknown)=>{content.save(body); events.changed();},
+          'content-reload':()=>{content.reload(); events.changed();},
+        }),
         ...settingsActions(config,configFile,this.tools,this.interest,events),
       }),
     );
@@ -258,13 +273,13 @@ export class Controller {
     return this.images.read(digest).catch(() => undefined);
   }
 
-  snapshot(includeMembers = true, cursor?:PollCursor) {
+  snapshot(includeMembers = true, cursor?:PollCursor,includePlugins=includeMembers) {
     return projectState({
       events:this.events,config:this.config,connection:this.connection,access:this.access,chat:this.chat,
-      schedules:this.schedules,contexts:this.contexts,interest:this.interest,tools:this.tools,meter:this.meter,
+      schedules:this.schedules,contexts:this.contexts,interest:this.interest,tools:this.tools,content:this.content,features:this.features,meter:this.meter,
       personality:this.personality,configEditable:this.configEditable,onebot:this.onebot,qq:this.qq,models:this.models,
       members:this.members,images:this.images,research:this.research,drawTokens:this.drawTokens,drawings:this.drawings,
-    },includeMembers,cursor);
+    },includeMembers,cursor,includePlugins);
   }
 
   async drain() {

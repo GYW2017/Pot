@@ -4,7 +4,7 @@ import type { DrawingRequest } from './commands.js';
 
 type Owner = Pick<DrawingRequest, 'groupId' | 'userId'>;
 const maxBytes = 32 * 1024 * 1024;
-const maxAge = 60 * 60_000;
+const cacheTime = 60 * 60_000;
 
 export interface DrawingIssue {
   id: string;
@@ -23,7 +23,7 @@ const known = /^(?:QQ_(?:SEND(?:_\d{1,10})?|DENIED|REPLY_EXPIRED|UPLOAD|IMAGE_SI
 // an ambiguous transport failure only the author can request another send.
 export class DrawingResults {
   private entries: {
-    groupId: string; owner: string; named: boolean; image: Buffer; expires: number; id: string;
+    groupId: string; owner: string; named: boolean; image: Buffer; lastUsed: number; id: string;
   }[] = [];
   private cleanup?: NodeJS.Timeout;
 
@@ -35,7 +35,7 @@ export class DrawingResults {
     const retained = !!image && image.length <= maxBytes;
     if (image && retained) {
       this.entries.push({ groupId: request.groupId, owner: owner(request), named: !!request.model,
-        image, expires: Date.now() + maxAge, id });
+        image, lastUsed: Date.now(), id });
       this.prune();
     }
     this.report({id, groupId: request.groupId, stage, code, retained});
@@ -43,13 +43,14 @@ export class DrawingResults {
 
   private prune() {
     clearTimeout(this.cleanup);
+    this.entries=this.entries.filter(e=>e.lastUsed+cacheTime>Date.now());
     let bytes = this.entries.reduce((n,e) => n + e.image.length, 0);
-    while (this.entries.length && (this.entries[0]!.expires <= Date.now() ||
-      bytes > maxBytes || this.entries.length > 32)) {
+    while (this.entries.length && bytes > maxBytes) {
       bytes -= this.entries.shift()!.image.length;
     }
     if (this.entries.length) {
-      this.cleanup = setTimeout(() => this.prune(), this.entries[0]!.expires - Date.now()).unref();
+      const oldest=this.entries.reduce((time,e)=>Math.min(time,e.lastUsed),Infinity);
+      this.cleanup=setTimeout(()=>this.prune(),oldest+cacheTime-Date.now()).unref();
     }
   }
 
@@ -69,6 +70,8 @@ export class DrawingResults {
     const key = owner(request);
     const entry = this.entries.find(e => e.owner === key && (!e.named || registered));
     if (!entry) return false;
+    entry.lastUsed=Date.now();
+    this.prune();
     try {
       await send(entry.image);
     } catch (err) {

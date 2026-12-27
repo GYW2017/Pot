@@ -60,6 +60,7 @@ body.runtime-down .workspace > :not(header):not(#runtimeNotice):not(#offline) {d
 #runtimeEvents {margin-top:14px}
 .warning,#saveWarning,#usageWarning { color:#89501d;background:#fff6e4;border:1px solid #f2dfba;border-radius:10px;margin:10px 0;padding:9px 13px;font-size:13px }
 .skip { position:fixed;left:8px;top:-100px;background:white;padding:10px 20px;z-index:55 }
+.skip:not(:focus) { clip-path:inset(100%);pointer-events:none }
 .skip:focus { top:8px }
 .mobile { display:none }
 #sidebar { position:fixed;inset:0 auto 0 0;width:var(--side);border-right:1px solid var(--line);background:var(--paper);padding:0 16px;display:flex;flex-direction:column;overflow:auto;z-index:30 }

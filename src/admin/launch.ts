@@ -18,8 +18,8 @@ if (!Number.isInteger(port) || port<0 || port>65535) throw new Error('端口必�
 
 if (values['qq-private-send'] && values['onebot-send']) throw new Error('Choose a single send mode.');
 if (values.pi && (values['enable-deepseek'] || values['enable-openai'])) throw new Error('Choose --pi or explicit providers.');
-if (!values.pi && !values['enable-deepseek'] && (values['qq-images'] || values['qq-search']))
-  throw new Error('--qq-images and --qq-search require --enable-deepseek or --pi.');
+if (!values.pi && !values['enable-deepseek'] && values['qq-search'])
+  throw new Error('--qq-search requires --enable-deepseek or --pi.');
 
 // Also run directly from a source checkout before dependencies are installed.
 // Probe only loopback and never forward proxy settings, credentials or redirects.

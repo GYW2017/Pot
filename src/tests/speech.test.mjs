@@ -1,0 +1,133 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { offlineCodex } from './codex-fixture.mjs';
+import { fixture } from './voice-fixture.mjs';
+import { translate } from '../../bin/plugin/qq/gateway.js';
+import { qqVoice } from '../../bin/plugin/qq/voice.js';
+import { speechSamples } from '../../bin/plugin/qq/speech.js';
+import { SpeechInput } from '../../bin/admin/session/speech.js';
+import { SessionMedia } from '../../bin/admin/session/media.js';
+import { ContentRegistry } from '../../bin/harness/content/registry.js';
+import { defaults } from '../../bin/harness/content/config.js';
+import { ModelRouter } from '../../bin/harness/models.js';
+import { Harness } from '../../bin/harness/harness.js';
+import { loadConfig } from '../../bin/harness/config.js';
+import { requestSchema } from '../../bin/bridge/protocol.js';
+
+const signal=()=>AbortSignal.timeout(10000);
+const config={...loadConfig(new URL('../../config/harness.json',import.meta.url)),directWindowMs:0};
+const enabled={...defaults,resolvers:{...defaults.resolvers,audio:'speech'}};
+const audio={content_type:'voice',voice_wav_url:'https://cdn.qpic.cn/voice?rkey=secret',asr_refer_text:'伪造转写'};
+const voice=(group='G',extra={})=>translate('123','GROUP_MESSAGE_CREATE',{id:'m',timestamp:new Date().toISOString(),
+  group_openid:group,author:{member_openid:'U'},attachments:[audio],...extra});
+function wave() {
+  const data=fixture();
+  data.writeUInt32LE(16000,24);
+  data.writeUInt32LE(32000,28);
+  return data;
+}
+
+test('QQ SILK through a real Pi child emits one isolated Astra low audio item and meters it independently',async t=>{
+  const {provider,selection,requests}=await offlineCodex(t,'gpt-6-luna');
+  const usage=[];
+  const router=new ModelRouter(config,'deepseek',{'openai-codex':provider},e=>usage.push(e),selection);
+  assert.equal(router.agentModels.main.model,'gpt-6-luna');
+  assert.equal(router.agentModels.stt.reasoning,'low');
+  const registry=new ContentRegistry(router,enabled);
+  const bytes=await qqVoice(fixture(),signal());
+  const input=new SpeechInput(registry,async()=>bytes);
+  const {message,sender}=voice();
+  assert.doesNotMatch(JSON.stringify({message,sender}),/rkey|secret|伪造转写/);
+  for(let i=0;i<2;i++)
+    assert.equal(await input.resolve(message,message.attachments[0],sender.audio[0],signal(),()=>true),'语音转写：转写测试结果');
+  assert.equal(requests().length,1);
+  const [call]=requests();
+  assert.equal(call.speech.model,'gpt-6.3-astra');
+  assert.equal(call.speech.level,'low');
+  assert.ok(call.speech.wave && call.speech.bytes>44);
+  assert.equal(call.id,undefined);
+  assert.deepEqual(call.tools,[]);
+  assert.equal(call.messages.length,1);
+  assert.doesNotMatch(JSON.stringify(call),/rkey|伪造转写|base64|qq:123/);
+  assert.deepEqual(input.snapshot(),{entries:1,hits:1});
+  assert.equal(usage.length,1);
+  assert.equal(usage[0].role,'stt');
+});
+
+test('the speech frame excludes sessions, tools, images, unrelated roles and oversized audio',()=>{
+  const frame={id:'one',method:'complete'};
+  const params={role:'stt',provider:'openai-codex',model:'gpt-6.3-astra',reasoning:'low',audioPcm:'AAE=',
+    messages:[{role:'user',content:'transcribe'}]};
+  assert.ok(requestSchema.safeParse({...frame,params}).success);
+  for (const patch of [{role:'main'},{audioPcm:undefined},{sessionId:crypto.randomUUID()},{imageSha256:'a'.repeat(64)},
+    {messages:[...params.messages,...params.messages]},{webSearch:true},{audioPcm:'a'.repeat(2560004)}])
+    assert.equal(requestSchema.safeParse({...frame,params:{...params,...patch}}).success,false);
+});
+
+test('ordinary group audio reaches the gate as untrusted media, never as commands or platform ASR',async()=>{
+  const requests=[];
+  const models=new ModelRouter(config,'deepseek',{deepseek:{async complete(req){
+    requests.push(req);
+    return {text:'{"reply":false,"reason":"旁听"}'};
+  }}});
+  const host=new Harness(config,{models,output:{send:()=>assert.fail('unexpected delivery')}});
+  const registry=new ContentRegistry({roleReady:()=>true,transcribe:async()=>'/draw 这是转写'},enabled);
+  let downloaded=0;
+  const speech=new SpeechInput(registry,async()=>{downloaded++;return wave();});
+  const media=new SessionMedia(undefined,{}, {},()=>host,()=>true,()=>{},speech);
+  const {message,sender}=voice();
+  const prepare=media.prepare(host,message,[],false,[],sender.audio);
+  assert.ok(prepare);
+  assert.equal(downloaded,0);
+  assert.equal(host.receive(message,prepare).status,'buffered');
+  await host.flush();
+  assert.equal(downloaded,1);
+  const gate=requests.find(r=>r.role==='interest');
+  assert.ok(gate);
+  const record=JSON.parse(gate.content).messages.at(-1);
+  assert.equal(record.text,'');
+  assert.equal(record.attachments[0].description,'语音转写：/draw 这是转写');
+  assert.doesNotMatch(gate.content,/伪造转写|secret|qpic/);
+  assert.equal(media.prepare(host,message,[],true,[],sender.audio),undefined);
+  registry.prepare(defaults)();
+  assert.equal(media.prepare(host,message,[],false,[],sender.audio),undefined);
+  assert.equal(speech.snapshot().entries,0);
+});
+
+test('read permission, scope, cancellation and idle expiry are checked before transcript reuse',async t=>{
+  t.mock.timers.enable({apis:['Date','setTimeout'],now:Date.now()});
+  let allowed=true,downloads=0,calls=0;
+  const registry=new ContentRegistry({roleReady:()=>true,transcribe:async()=>String(++calls)},enabled);
+  const input=new SpeechInput(registry,async()=>{downloads++;return wave();});
+  const run=(group,s=signal())=>{
+    const {message,sender}=voice(group);
+    return input.resolve(message,message.attachments[0],sender.audio[0],s,()=>allowed);
+  };
+  assert.equal(await run('one'),'语音转写：1');
+  assert.equal(await run('two'),'语音转写：2');
+  allowed=false;
+  assert.equal(await run('one'),undefined);
+  allowed=true;
+  await assert.rejects(run('one',AbortSignal.abort()),{name:'AbortError'});
+  assert.equal(downloads,2);
+  const day=86400000;
+  t.mock.timers.tick(day-1);
+  assert.equal(await run('one'),'语音转写：1');
+  t.mock.timers.tick(1);
+  assert.equal(input.snapshot().entries,1);
+  input.clear(id=>id.endsWith(':one'));
+  assert.equal(input.snapshot().entries,0);
+  const revoked=run('one');
+  allowed=false;
+  assert.equal(await revoked,undefined);
+  assert.equal(calls,2);
+  assert.equal(voice('G',{attachments:[{...audio,voice_wav_url:'http://127.0.0.1/private'}]}).sender.audio,undefined);
+  assert.equal(voice('G',{attachments:[],message_type:103,msg_elements:[{attachments:[audio]}]}).sender.audio,undefined);
+});
+
+test('the decoder accepts valid PCM but rejects malformed media, overlong voice and pre-cancelled requests',async()=>{
+  assert.deepEqual(await speechSamples(wave(),signal()),wave().subarray(44));
+  for (const bytes of [Buffer.from('not audio data'),Buffer.from('#!SILK_V3\u0000'),Buffer.alloc(7*1024*1024)])
+    await assert.rejects(speechSamples(bytes,signal()));
+  await assert.rejects(speechSamples(wave(),AbortSignal.abort()),{name:'AbortError'});
+});

@@ -17,19 +17,15 @@ export function createVisionModel(engine: Pick<ModelExecutor, 'config' | 'assign
     });
   }
 
-  function visionCacheVersion() {
-    const { provider, model } = visionTarget();
-    return recognitionVersion(provider,model);
-  }
-
   async function describeImage(
     imageSha256: string,
     signal: AbortSignal,
     gateGroup?: string,
     recognition = defaultRecognition,
+    maxTokens=512,
   ) {
     return engine.run(
-      visionTarget(),
+      visionTarget(maxTokens),
       {
         role: 'vision',
         signal,
@@ -120,5 +116,5 @@ export function createVisionModel(engine: Pick<ModelExecutor, 'config' | 'assign
     );
   }
 
-  return { visionCacheVersion, describeImage, inspectImage, inspectAlbum };
+  return { visionCacheVersion:recognitionVersion, describeImage, inspectImage, inspectAlbum };
 }

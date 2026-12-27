@@ -8,6 +8,8 @@ import { ModelRouter } from '../../harness/models.js';
 import { PiProvider } from '../../harness/pi-provider.js';
 import { agentRole, piTargetFor, type PiSelection } from '../../shared/model-contract.js';
 import { toolProviders } from '../tool-providers.js';
+import { FeatureSettings } from '../feature-settings.js';
+import { ContentSettings } from '../content-settings.js';
 import { ImageCache } from '../images.js';
 import { WebLookup } from '../../harness/web.js';
 import { Controller } from '../controller.js';
@@ -15,7 +17,7 @@ import { ModelContexts } from '../model-contexts.js';
 import { CleanupStack } from './cleanup.js';
 import { values } from '../launch.js';
 import { initialOneBotUrl } from '../transport/onebot.js';
-import type { Health, PollCursor } from './ipc.js';
+import type { Health, PollCursor, StateView } from './ipc.js';
 
 // This process alone owns the transport, SQLite handles and in-memory chat.
 interface RuntimeHooks {
@@ -100,13 +102,15 @@ async function assembleBot(hooks:RuntimeHooks,resources:CleanupStack) {
   const memoryRoot = resolve(settingsDir, basename(settingsDir) === 'config' ? '..' : '.', 'memory');
   const contexts = new ModelContexts(resolve(memoryRoot, 'model-context'), config.profileRefresh.retentionDays);
   const router = new ModelRouter(config,values.profile,providers,undefined,selection,key=>contexts.session(key));
-  const {voice,webAgent,drawings} = toolProviders(root,config,router,!!(values['qq-search'] && pi));
+  const content=new ContentSettings(root+'content.local.json',router);
+  const {voice,webAgent,drawings,reload} = toolProviders(root,config,router,!!(values['qq-search'] && pi),content.registry);
   // Static repeats compare originals even when the selected Pi models are text-only.
   // Previously downloaded originals still expire while vision or Pi is offline.
-  const managedCache = (imageRoot && pi) || existsSync(cacheFolder)
-    ? new ImageCache(cacheFolder, config.imageCache, router) : undefined;
+  const managedCache = imageRoot || existsSync(cacheFolder)
+    ? new ImageCache(cacheFolder, config.imageCache, content.registry) : undefined;
   if (managedCache) resources.defer(()=>managedCache.close());
-  const cache = imageRoot && pi ? managedCache : undefined;
+  // A resolver can be enabled after startup even if Pi did not start.
+  const cache = imageRoot ? managedCache : undefined;
   const manager = new Controller({
     config,
     configFile: root + 'harness.json',
@@ -116,6 +120,8 @@ async function assembleBot(hooks:RuntimeHooks,resources:CleanupStack) {
     initialUrl: initialOneBotUrl(root + 'onebot.json'),
     privateOnly: values['qq-private-send'],
     images: cache,
+    content,
+    features:new FeatureSettings(root,config,reload),
     voice,
     perPeer: true,
     web: search,
@@ -144,8 +150,8 @@ async function assembleBot(hooks:RuntimeHooks,resources:CleanupStack) {
   return {
     manager,
     health,
-    snapshot: (full:boolean,cursor?:PollCursor) => ({
-      ...manager.snapshot(full,cursor), ...health(), agentModels:router.agentModels,
+    snapshot: (view:StateView,cursor?:PollCursor) => ({
+      ...manager.snapshot(view==='full',cursor,view!=='compact'), ...health(), agentModels:router.agentModels,
     }),
     close: () => resources.close(),
   };

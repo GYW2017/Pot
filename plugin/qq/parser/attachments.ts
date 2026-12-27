@@ -12,6 +12,7 @@ export class Attachments {
   readonly assets:AssetRef[] = [];
   readonly images:ImageSource[] = [];
   readonly documents:DocumentSource[] = [];
+  readonly audio:import('../../../shared/audio.js').AudioSource[]=[];
   private readonly urls = new Map<string, string | undefined>();
   clipped = false;
 
@@ -30,8 +31,16 @@ export class Attachments {
     video: (_, asset) => {
       asset.description='视频不支持解析';
     },
-    voice: (_, asset) => {
+    voice: (raw,asset,origin) => {
       asset.description='语音不支持解析';
+      if (origin!=='author') return;
+      for (const source of [raw.url,raw.voice_wav_url]) {
+        if (!source) continue;
+        try {
+          this.audio.push({id:asset.id,url:imageUrl(source).href,size:source===raw.url ? raw.size:undefined});
+          break;
+        } catch { /* Skip an invalid handle. Never use platform transcripts. */ }
+      }
     },
     file: (raw, asset, origin) => {
       const format=inputFormat(attachmentName(raw.filename,raw.file_name),asset.kind);

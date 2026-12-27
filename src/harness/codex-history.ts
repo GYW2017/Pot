@@ -1,3 +1,4 @@
+import { IdleCache, hour } from '../shared/idle-cache.js';
 import { createHash } from 'node:crypto';
 import type { ModelRequest, ModelResult, ModelTarget } from './contracts.js';
 
@@ -43,7 +44,7 @@ const digest = (s: string) => createHash('sha256').update(s).digest('hex');
 // Keep only short-lived digests in this process, never the prompts or
 // identifiers in usage data. Compare complete leading blocks, not set overlap.
 export class HistoryPrefixes {
-  private readonly previous = new Map<string, { instructions:string; tools:string; headTools:string; blocks:string[] }>();
+  private readonly previous = new IdleCache<string, { instructions:string; tools:string; headTools:string; blocks:string[] }>(24*hour);
 
   compare(session: string, target: ModelTarget, system: string, tools: ModelRequest['tools'],
       parts: {content: string}[], tailTools=false): ModelResult['historyPrefix'] {
@@ -51,10 +52,8 @@ export class HistoryPrefixes {
     const declarations = tools?.length ? digest(JSON.stringify(tools)) : '';
     const headTools = tailTools ? '' : declarations;
     const blocks = parts.slice(0, -1).map(p => digest(p.content));
-    const before = this.previous.get(session);
-    this.previous.delete(session);
+    const before = this.previous.peek(session);
     this.previous.set(session, {instructions, tools:declarations, headTools, blocks});
-    if (this.previous.size > 256) this.previous.delete(this.previous.keys().next().value!);
     const placement=tailTools ? {tailTools:true} : {};
     if (!before) return {blocks:blocks.length,...placement};
     const instructionsChanged = instructions!==before.instructions;

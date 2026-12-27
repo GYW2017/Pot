@@ -5,6 +5,7 @@ export const openid = z.string().regex(/^[A-Za-z0-9_-]{1,80}$/);
 export const attachment = z.object({
   filename:z.string().max(512).optional().catch(undefined),
   file_name:z.string().max(512).optional().catch(undefined),
+  voice_wav_url:z.string().max(8192).optional().catch(undefined),
   content_type: z.string().optional(), url: z.string().max(8192).optional().catch(undefined),
   size: z.int().nonnegative().optional().catch(undefined),
 });

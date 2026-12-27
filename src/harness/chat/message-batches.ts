@@ -1,4 +1,4 @@
-import { hasUserText, unsupportedMediaOnly } from '../../shared/content.js';
+import { hasUserText, unsupportedMediaOnly, mediaType } from '../../shared/content.js';
 import { BridgeError } from '../../shared/errors.js';
 import { isGroup } from '../../shared/channel.js';
 import { Supplements } from './supplements.js';
@@ -11,7 +11,7 @@ import { maxWaiting, type HarnessPorts, type Prepare, type Turn } from '../ports
 import { GroupRepeater, type Pending } from '../repeat.js';
 import { Scheduler, type Outcome } from '../scheduler.js';
 
-type BatchPorts = Pick<HarnessPorts, 'onSkip' | 'onRepeatFailure' | 'onTask' | 'gateOnly' | 'output' | 'inspect' | 'repeatImage' | 'stickers' | 'models'>;
+type BatchPorts = Pick<HarnessPorts, 'onSkip' | 'onRepeatFailure' | 'onTask' | 'gateOnly' | 'output' | 'detailReady' | 'inspect' | 'repeatImage' | 'stickers' | 'models'>;
 type Route = (turn: Turn, signal: AbortSignal) => Promise<Outcome>;
 
 interface Window {
@@ -117,7 +117,7 @@ export class MessageBatches {
     const direct = message.mentionedBot || message.explicit;
     // Already in the conversation and gate history. An opaque recording
     // breaks repeat adjacency but cannot start a turn or reset the timer.
-    if (!direct && isGroup(groupId) && !this.supplements.has(message) && unsupportedMediaOnly(message)) {
+    if (!direct && isGroup(groupId) && !this.supplements.has(message) && !prepare && unsupportedMediaOnly(message)) {
       this.repeater.interrupt(groupId);
       return {status:'observed'};
     }
@@ -347,8 +347,9 @@ export class MessageBatches {
         // allowing later chat and commands through while the image is processed.
         const earlyGate =
           this.ports.inspect &&
-          permitted(this.config.tools,groupId,'inspect_image',this.ports.models.mainModelKey) && this.ports.models.roleReady('detail') &&
+          permitted(this.config.tools,groupId,'inspect_image',this.ports.models.mainModelKey) && (this.ports.detailReady?.() ?? this.ports.models.roleReady('detail')) &&
           this.ports.gateOnly?.(groupId) === undefined &&
+          !messages.some(m=>m.attachments.some(a=>mediaType(a.kind)==='voice')) &&
           messages.some(m=>!m.sticker && hasUserText(m));
         if (!earlyGate) {
           const needed = await this.images.prerequisites(messages, signal);

@@ -1,3 +1,4 @@
+import { mediaType } from '../../shared/content.js';
 import { untilAborted } from '../../shared/abort.js';
 import { maxVisionRequests } from '../../shared/model-contract.js';
 import { BridgeError } from '../../shared/errors.js';
@@ -33,7 +34,7 @@ export class ImagePreparation {
       const parent = this.imageParent(message);
       if (parent && this.preparations.has(parent)) needed.add(parent);
       if (this.preparations.has(message)) {
-        if (message.attachments.some(isImage)) needed.add(message);
+        if (message.attachments.some(a=>isImage(a) || mediaType(a.kind)==='voice')) needed.add(message);
         else await this.prepare(message, signal);
       }
     }

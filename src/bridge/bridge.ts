@@ -90,6 +90,8 @@ async function handle(line: string) {
   if (request.method==='webfetch' && values['draw-worker']) return fail(id,'DISABLED','WebFetch is not available in the draw worker.');
   if(request.method==='draw' && (!values['draw-worker'] || !native || !values['image-cache']))
     return fail(id,'DRAW_DISABLED','Requires an isolated Pi draw worker.');
+  if(request.method==='complete' && request.params.role==='stt' && (values['draw-worker'] || !native))
+    return fail(id,'DISABLED','Speech requires the Pi chat bridge.');
   if(request.method==='complete' && request.params.role==='draw')
     return fail(id,'INVALID_REQUEST','Use the draw method.');
   if(!native && (request.method==='models'||request.method==='complete') && !Object.hasOwn(enabled,request.params.provider))

@@ -49,7 +49,7 @@ export function registerDocuments(tools:MainToolRegistry) {
     name:'document_read',title:'读取本人附件',
     description:'仅在提问者主动要求阅读、总结或查找文档时，从 documents 选本人资源 id。source 与 attachment 均从 0 开始。query 定位短语，PDF 可指定 page（从 1 开始）。TXT、Markdown、CSV、JSON、PDF、DOCX，仅提取文本。禁止读取本机路径或外部链接。',
     schema:z.strictObject({id,query:z.string().trim().min(1).max(80).optional(),page:z.int().min(1).max(120).optional()}),
-    isAvailable:t=>!!t.documentEnabled && !!t.documentOptions?.length,
+    isAvailable:t=>!!t.documentEnabled && t.documentReadEnabled!==false && !!t.documentOptions?.length,
     validate:(a,t)=>!!t.documentOptions?.some(d=>d.id===a.id && (!a.page || d.format==='pdf')),
     timeoutMs:90000,
     execute:({id:key,query,page},ctx)=>{
@@ -79,7 +79,7 @@ export function registerDocuments(tools:MainToolRegistry) {
   tools.register({
     name:'document_create',title:'生成文本文件',
     description:'仅在提问者明确要求制作文件时生成 TXT、Markdown、CSV 或 JSON。title 只填简短标题，不含路径或扩展名。content 写完整正文，禁止凭据、隐私或表格公式。默认发回当前会话，仅暂存时填 send:false。',
-    schema:create,isAvailable:t=>!!t.documentEnabled,
+    schema:create,isAvailable:t=>!!t.documentEnabled && t.documentSendEnabled!==false,
     validate:a=>validDocument(asFile(a)),
     execute:async (args,ctx)=>{
       const host=chat(ctx.host),store=host.documents;
@@ -104,7 +104,7 @@ export function registerDocuments(tools:MainToolRegistry) {
     name:'document_send',title:'重发本人生成的文件',
     description:'提问者明确要求发送或重发时，用 documents 中 generated 为 true 的本人文件 id，发回原会话。不能转发上传的附件。',
     schema:z.strictObject({id}),
-    isAvailable:t=>!!t.documentEnabled && !!t.documentOptions?.some(d=>d.generated),
+    isAvailable:t=>!!t.documentEnabled && t.documentSendEnabled!==false && !!t.documentOptions?.some(d=>d.generated),
     validate:(a,t)=>!!t.documentOptions?.some(d=>d.id===a.id && d.generated),
     execute:({id},ctx)=>send(chat(ctx.host),id,ctx.signal),
   });

@@ -1,4 +1,4 @@
-import { parseShareCard } from './share-card.js';
+import { ContentRegistry } from './content/registry.js';
 import type { PageFetch } from '../shared/web-contract.js';
 import { BridgeError } from '../shared/errors.js';
 import { publicPage, webQuery, webResults, type WebResult, type WebLink, type WebFetchResult } from '../shared/web-contract.js';
@@ -58,7 +58,10 @@ function webDeadline(parent:AbortSignal,ms:number) {
 export class WebAgent {
   readonly stats={calls:0,searches:0,fetches:0,found:0,partial:0,empty:0,failed:0,blocked:0,cancelled:0};
   constructor(private readonly tools:(scope:string)=>ResearchTools|undefined,
-      readonly providerIds:()=>string[]=()=>[],readonly available:(direct?:boolean)=>boolean=()=>true) {}
+      readonly providerIds:()=>string[]=()=>[],readonly available:(direct?:boolean)=>boolean=()=>true,
+      private readonly content=new ContentRegistry()) {}
+
+  get cardAvailable() { return !!this.content.get('card'); }
 
   async readCard(scope:string,url:string,signal:AbortSignal,allowed:()=>boolean=()=>true,
       report:(event:SearchLog)=>void=()=>{}) {
@@ -76,7 +79,9 @@ export class WebAgent {
     try {
       const tools=this.tools(scope);
       if (!tools) throw new BridgeError('SEARCH_DISABLED','Page fetcher unavailable.');
-      const result=await task.wait(parseShareCard(url,async (target,abort,options)=>{
+      const parse=this.content.get('card');
+      if (!parse) throw new BridgeError('SEARCH_DISABLED','No card resolver.');
+      const result=await task.wait(parse(url,async (target,abort,options)=>{
         check();
         abort.throwIfAborted();
         this.stats.fetches++;

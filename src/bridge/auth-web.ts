@@ -6,8 +6,8 @@ import { z } from 'zod';
 import { LoginFlow } from './auth-flow.js';
 import { configurePiNetwork } from './pi-network.js';
 import { isLoginTarget,openLoginBrowser,windowsBrowser } from './login-browser.js';
-import { agentAssignments,agentRole,inheritFrom,modelSchema,thinkingLevel } from './protocol.js';
-import { codexImages,defaultModel,readAssignments,saveAssignments,thinkingOptions,searchBackend } from './agent-models.js';
+import { sttDefault,agentAssignments,agentRole,inheritFrom,modelSchema,thinkingLevel } from './protocol.js';
+import { codexSpeech,codexImages,defaultModel,readAssignments,saveAssignments,thinkingOptions,searchBackend } from './agent-models.js';
 
 // Ephemeral, loopback-only Pi service. The parent can open/close the frame but
 // never handles the API key, browser redirect, OAuth credential or device code.
@@ -113,10 +113,10 @@ const server=createServer({requestTimeout:10000,headersTimeout:8000},async(req,r
         const choices=runtime.getAvailableSnapshot();
         const models=providers().flatMap(p=>{
           const available=choices.filter(m=>m.provider===p.id && modelSchema.shape.model.safeParse(m.id).success)
-            .map(m=>({id:m.id,images:m.input.includes('image'),draw:codexImages(m),search:searchBackend(m),...thinkingOptions(settings,m)}));
+            .map(m=>({id:m.id,images:m.input.includes('image'),draw:codexImages(m),stt:codexSpeech(m),search:searchBackend(m),...thinkingOptions(settings,m)}));
           return available.length?[{id:p.id,name:p.name,models:available}]:[];
         });
-        return json(200,{roles:agentRole.options,inheritFrom,defaultModel:defaultModel(settings),
+        return json(200,{roles:agentRole.options,inheritFrom,sttDefault,defaultModel:defaultModel(settings),
           agents:readAssignments(),providers:models});
       }
       if(path==='/agents/save'){

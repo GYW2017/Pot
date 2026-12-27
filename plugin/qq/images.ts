@@ -1,5 +1,5 @@
 import https from 'node:https';
-import { imageLimit, imageType } from '../../shared/media.js';
+import { imageLimit, imageType, maxVoiceBytes } from '../../shared/media.js';
 import { qqAgent } from '../../network/qq.js';
 import { inputBytes,type DocumentSource } from '../../shared/documents.js';
 
@@ -13,6 +13,10 @@ export async function downloadImage(source: QQImage, signal: AbortSignal) {
   const bytes=await download(source,signal,imageLimit);
   if (!imageType(bytes)) throw new Error('IMAGE_FORMAT');
   return bytes;
+}
+
+export function downloadAudio(source:import('../../shared/audio.js').AudioSource,signal:AbortSignal) {
+  return download(source,signal,maxVoiceBytes);
 }
 
 export function downloadDocument(source:DocumentSource,signal:AbortSignal) {

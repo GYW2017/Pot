@@ -34,6 +34,7 @@ export interface ImageSource { id:string; url:string; size?:number }
 export interface MessageReferences { current?:string; parent?:string }
 export type SenderInfo = {
   documents?:import('./documents.js').DocumentSource[];
+  audio?:import('./audio.js').AudioSource[];
   replyIndex?:string;
   refs?: MessageReferences;
   targets?: string[];

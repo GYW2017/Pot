@@ -1,3 +1,4 @@
+import { IdleCache,hour } from '../shared/idle-cache.js';
 import { MessageLinks, shortId } from './message-links.js';
 import { mediaDeadline } from './media-retention.js';
 import type {
@@ -110,11 +111,9 @@ export class InMemoryKnowledge implements SearchBackend, MemoryWriter {
 
 // Store only handles returned by trusted providers, never model arguments.
 export class GroupAssets {
-  private readonly assets = new Map<string, Map<string, AssetRef>>();
-  get(groupId:string,id:string) { return this.assets.get(groupId)?.get(id); }
+  private readonly assets = new IdleCache<string,AssetRef>(7*24*hour);
+  get(groupId:string,id:string) { return this.assets.get(JSON.stringify([groupId,id])); }
   put(groupId:string,asset:AssetRef) {
-    const assets = this.assets.get(groupId) ?? new Map();
-    assets.set(asset.id, asset);
-    this.assets.set(groupId, assets);
+    this.assets.set(JSON.stringify([groupId,asset.id]),asset);
   }
 }

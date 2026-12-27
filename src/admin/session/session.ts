@@ -26,6 +26,7 @@ import type { PersonalityUpdates } from '../personality.js';
 import { hash } from '../../shared/storage.js';
 import { ProfileManager } from '../profiles.js';
 import type { Research } from './research.js';
+import { SpeechInput } from './speech.js';
 import { SessionMedia } from './media.js';
 
 interface SessionOptions {
@@ -36,6 +37,7 @@ interface SessionOptions {
   access: ConversationAccess;
   connection: Connection;
   images?: ImageCache;
+  content?:import('../../harness/content/registry.js').ContentRegistry;
   voice?: VoiceProvider;
   tools?: import('../../harness/main-tools.js').MainToolRegistry;
   contexts?: ModelContexts;
@@ -79,6 +81,7 @@ export class ChatSession {
         this.host===host && access.allowedReply(message.groupId) &&
         permitted(config.tools,message.groupId,'reply_sticker',models.mainModelKey) &&
         !this.archive.recalled(message.groupId,message.id)),
+      options.content && new SpeechInput(options.content),
     );
     this.profiles = new ProfileManager(memoryRoot, config.profileRefresh, models, {
       host: () => this.host,
@@ -121,8 +124,10 @@ export class ChatSession {
     }));
   }
 
+  get audioStats() { return this.media.speech?.snapshot(); }
+
   get voiceEnabled() {
-    return this.options.access.official && !!this.options.voice && this.options.voice.available?.() !== false;
+    return this.options.access.official && (!this.options.content || !!this.options.content.sender('audio')) && !!this.options.voice && this.options.voice.available?.() !== false;
   }
 
   get live() {
@@ -189,6 +194,7 @@ export class ChatSession {
     const canReply = (id: string): boolean =>
       this.host === host && connection.phase==='online' && access.replyGranted(id);
     const output = sessionDelivery({
+      content:this.options.content,
       adapter:()=>this.host===host ? this.adapter : undefined,
       canReply,archive:this.archive,media:this.media,events,official,managed,
     });
@@ -207,8 +213,9 @@ export class ChatSession {
       drawings,
       tools:this.options.tools,
       voice: official ? this.options.voice : undefined,
+      canSendMedia:kind=>!this.options.content || !!this.options.content.sender(kind),
       stickers:this.stickers,
-      documents:new SessionDocuments(downloadDocument),
+      documents:new SessionDocuments(downloadDocument,Date.now,this.options.content),
       onVoiceFallback: (group,reason) => events.record('log','note',
         gateLabel(group) + ' · 语音转文字回复 · ' + reason),
       drawingImages: images,
@@ -236,19 +243,21 @@ export class ChatSession {
       personality: (message) => personality?.permit(message),
       gateOnly: (group) => (access.gateOnly(group) ? gateLabel(group) : undefined),
       canReply,
-      canDraw: canReply,
+      canDraw:group=>canReply(group) && (!this.options.content || !!this.options.content.sender('image')),
       ...research.forSession(official, canReply),
       repeatImage:
         official && images
           ? async (message, signal) => {
-              if (canReply(message.groupId)) return this.media.repeat(message, signal);
+              if (canReply(message.groupId) && (!this.options.content || this.options.content.sender('image')))
+                return this.media.repeat(message, signal);
             }
           : undefined,
+      detailReady:()=>!!images?.detailReady(),
       inspect:
         official && images
           ? async (current, plan, signal) => {
               if (!canReply(current.groupId)) return { status: 'unavailable', basis: '会话不允许回复' };
-              if (!models.roleReady('detail')) return { status: 'unavailable', basis: '原图模型未就绪' };
+              if (!images.detailReady()) return { status: 'unavailable', basis: '原图解析器未就绪' };
               return this.media.inspect(current, plan, signal);
             }
           : undefined,
@@ -286,6 +295,7 @@ export class ChatSession {
   }
 
   cancelGroups(matches: (group: string) => boolean) {
+    this.media.speech?.clear(matches);
     (this.host ?? this.paused)?.cancelGroups(matches);
   }
 
@@ -294,6 +304,7 @@ export class ChatSession {
     this.forgetSchedules(groupId);
     this.options.contexts?.forget(groupId);
     (this.host ?? this.paused)?.forget(groupId);
+    this.media.speech?.clear(group=>group===groupId);
     this.media.quotes.forget(groupId);
   }
 
@@ -302,7 +313,10 @@ export class ChatSession {
     this.profiles.stop();
     this.archive.close();
     this.options.drawTokens.close();
-    if (!reconnecting) this.media.quotes.forget();
+    if (!reconnecting) {
+      this.media.speech?.clear();
+      this.media.quotes.forget();
+    }
     const host = this.host ?? this.paused;
     this.adapter = undefined;
     this.host = undefined;

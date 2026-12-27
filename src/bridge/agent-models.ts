@@ -4,9 +4,14 @@ import { join } from 'node:path';
 import { getAgentDir, type ModelRuntime, type SettingsManager } from '@earendil-works/pi-coding-agent';
 import { getSupportedThinkingLevels } from '@earendil-works/pi-ai/models';
 import type { Model,ModelThinkingLevel } from '@earendil-works/pi-ai';
-import { agentAssignments,agentRole,inheritFrom,type AgentRole,type AgentAssignments } from './protocol.js';
+import { sttDefault,agentAssignments,agentRole,inheritFrom,type AgentRole,type AgentAssignments } from './protocol.js';
 
 type Assignment={provider:string;model:string;thinkingLevel?:ModelThinkingLevel};
+
+export function codexSpeech(model:Model<string>) {
+  return model.provider===sttDefault.provider && model.id===sttDefault.model &&
+    model.api==='openai-codex-responses' && model.baseUrl==='https://chatgpt.com/backend-api';
+}
 
 export function codexImages(model:Model<string>){
   return model.provider==='openai-codex' && model.api==='openai-codex-responses' &&
@@ -28,7 +33,7 @@ export function resolveAssignment(agents:AgentAssignments,role:AgentRole,default
   const entry=agents[role];
   if(entry && 'provider' in entry)return entry;
   const parent=inheritFrom[role];
-  const base=parent?resolveAssignment(agents,parent,defaults):defaults;
+  const base=role==='stt'?sttDefault:parent?resolveAssignment(agents,parent,defaults):defaults;
   return entry?{...base,thinkingLevel:entry.thinkingLevel}:base;
 }
 
@@ -61,6 +66,7 @@ export async function saveAssignments(runtime:ModelRuntime,settings:SettingsMana
     const model=available.get(entry.provider)?.find(m=>m.id===entry.model);
     if(!model || ((role==='vision'||role==='detail') && !model.input.includes('image')))return false;
     if(role==='draw' && !codexImages(model))return false;
+    if(role==='stt' && !codexSpeech(model))return false;
     if(entry.thinkingLevel && !getSupportedThinkingLevels(model).includes(entry.thinkingLevel))return false;
   }
   const dir=getAgentDir();
