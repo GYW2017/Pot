@@ -609,7 +609,7 @@ export class GroupArchive {
     }
     const stored=this.write({
       group:reply.groupId, id:confirmed.id, at:Date.now(), sender:null, text:text.join(''),
-      reply:reply.replyToId, reference:confirmed.reference, media,
+      reply:reply.replyToId??reply.taskOrigin, reference:confirmed.reference, media,
     });
     return stored===true ? confirmed : {...confirmed,modelHidden:true as const};
   }

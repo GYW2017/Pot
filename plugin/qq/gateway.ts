@@ -285,6 +285,13 @@ export class QQGateway implements OutputAdapter {
       checkReply();
       active.throwIfAborted();
       recheck?.();
+      // Review, upload or token renewal can outlast the original window.
+      // Decide before the single /messages POST. Never retry a posted result.
+      if (path===base+'/messages' && reply.passiveDeadline && Date.now()>=reply.passiveDeadline) {
+        delete payload.msg_id;
+        delete payload.msg_seq;
+        delete payload.message_reference;
+      }
       return this.transport.api(path,token,payload,active);
     };
     try {

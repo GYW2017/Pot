@@ -11,6 +11,7 @@ export interface MessageStore {
   forget?(groupId:string):void;
   matchingSources?(groupId:string,sources:ReadonlySet<string>):string[];
   withdraw?(groupId:string,messageId:string,links?:MessageLinks):string[];
+  withdrawLinked?(groupId:string,roots:ReadonlySet<string>,links:MessageLinks):string[];
   append(message: Message): boolean;
   get(groupId: string, id: string): Message | undefined;
   recent(groupId: string, throughId: string, limit: number): Message[];
@@ -47,10 +48,20 @@ export class InMemoryMessages implements MessageStore {
   matchingSources(groupId:string,sources:ReadonlySet<string>) {
     const group=this.groups.get(groupId);
     if (!group) return [];
-    return [...group.index.keys()].filter(id=>sources.has(sourceKey(groupId,id)));
+    const candidates=new Set(group.index.keys());
+    for (const row of group.rows) {
+      if (!group.index.has(row.id)) continue;
+      if (row.replyToId) candidates.add(row.replyToId);
+      if (row.quoteSourceId) candidates.add(row.quoteSourceId);
+    }
+    return [...candidates].filter(id=>sources.has(sourceKey(groupId,id)));
   }
 
   withdraw(groupId:string,messageId:string,links=new MessageLinks()) {
+    return this.withdrawLinked(groupId,new Set([shortId(messageId,groupId)]),links);
+  }
+
+  withdrawLinked(groupId:string,roots:ReadonlySet<string>,links:MessageLinks) {
     const group=this.groups.get(groupId);
     const removed:string[]=[];
     if (!group) return removed;
@@ -58,7 +69,7 @@ export class InMemoryMessages implements MessageStore {
     for (const m of group.rows) {
       links.add(ref(m.id),m.replyToId && ref(m.replyToId),m.quoteSourceId && ref(m.quoteSourceId));
     }
-    const related=links.descendants([ref(messageId)]);
+    const related=links.descendants(roots);
     for (const m of group.rows) {
       if (!group.index.has(m.id) || !related.has(ref(m.id))) continue;
       removed.push(m.id);

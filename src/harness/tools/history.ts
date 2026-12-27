@@ -29,14 +29,14 @@ function search(host:LookupHost,request:HistoryRequest):ToolOutcome {
 export function registerHistory(tools:MainToolRegistry) {
   tools.register({
     title:'群记录 · 时间和成员',
-    name:'history_exact',description:'本群原话，北京时间[from,to)，当天 HH:mm。默认本人，bot/quoted(被引者)/userId。',
+    agent:{reuse:true},name:'history_exact',description:'本群原话，北京时间[from,to)，当天 HH:mm。默认本人，bot/quoted(被引者)/userId。',
     schema:exactArgs,phases:['initial','followUp'],
     isAvailable:turn=>!!turn.historyEnabled,
     execute:(args,ctx)=>search(lookup(ctx.host),{name:'history_exact',args}),
   });
   tools.register({
     title:'群记录 · 模糊检索',
-    name:'history_fuzzy',description:'按话题检索本群原文。query 写问题，terms 可填关键词、简称或同义词。勿汇总个人隐私。',
+    agent:{reuse:true},name:'history_fuzzy',description:'按话题检索本群原文。query 写问题，terms 可填关键词、简称或同义词。勿汇总个人隐私。',
     schema:fuzzyArgs,phases:['initial','followUp'],
     isAvailable:turn=>!!turn.historyEnabled && !!turn.fuzzyEnabled,
     execute:(args,ctx)=>search(lookup(ctx.host),{name:'history_fuzzy',args}),

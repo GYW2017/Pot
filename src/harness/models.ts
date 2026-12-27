@@ -64,6 +64,18 @@ export class ModelRouter {
     return this.engine.onAvailability(observer);
   }
   get pauses() { return this.engine.bindings.pauses; }
+  get taskModelKey() {
+    const {provider,model}=this.engine.assigned('task',this.engine.routes.main);
+    return provider+'/'+model;
+  }
+
+  taskStep(input:Pick<import('./contracts.js').ModelRequest,'signal'|'cacheSessionId'|'system'|'content'|'taskSteps'|'tools'>,
+      check:()=>void) {
+    return this.engine.run({...this.engine.routes.main,maxTokens:1536},
+      {...input,role:'task',timeoutMs:this.engine.config.timeoutMs},r=>r,
+      {beforeAttempt:check,outputRetries:0});
+  }
+
   get mainModelKey() {
     const {provider,model}=this.engine.assigned('main',this.engine.routes.main);
     return provider+'/'+model;

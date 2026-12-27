@@ -24,6 +24,7 @@ export type DrawBundle={
 export interface ServicePlugin {
   id:string;
   voice?:Synthesizer;
+  tasks?:import('./tasks/api.js').TaskFactory;
   defaultFor?:readonly ('draw'|'search')[];
   localSearch?:{defaultPort:number};
   search?:(root:string,request:LocalRequest,models:Pick<ModelRouter,'agentModels'>)=>SearchSource;

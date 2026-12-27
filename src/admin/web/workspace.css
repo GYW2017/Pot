@@ -283,3 +283,11 @@ body[data-page=interest] .homeGrid { grid-template-columns:repeat(2,minmax(0,1fr
   .pluginOptions label {display:grid}
   .pluginOptions input {margin:0}
 }
+
+#agentReuse,#taskCatalog {margin:16px 0;padding:14px 16px;border:1px solid var(--line);border-radius:12px;background:#f7faf9}
+#agentReuse h3,#taskCatalog h3 {margin:0 0 8px;font-size:15px}
+#agentReuseFields {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr));gap:8px}
+#agentReuseFields label {display:flex;align-items:center;gap:8px;padding:10px;background:white;border:1px solid var(--line);border-radius:10px;cursor:pointer;overflow-wrap:anywhere}
+#agentReuseFields input {accent-color:var(--brand)}
+.taskType {display:grid;gap:4px;padding:10px 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+.taskType small {color:var(--dim)}

@@ -17,10 +17,10 @@ const config = loadConfig(new URL('../../config/harness.json',import.meta.url));
 const png = Buffer.from('89504e470d0a1a0a00000000','hex');
 const task = {groupId,userId,messageId:'request',prompt:'private-prompt'};
 
-test('long QQ drawings are collected only by the same user in the same group, without regenerating', async t=>{
+test('long QQ drawings try proactive delivery once and on refusal can be collected only by the same user in the same group, without regenerating', async t=>{
   t.mock.timers.enable({apis:['Date'],now:1800000000000});
   const events=new AdminEvents(), sent=[];
-  let jobs=0, fail=false;
+  let jobs=0, fail=false, proactive=0;
   const drawings=new DrawingQueues(config.drawing,{codex:{async generate(){
     ++jobs;
     t.mock.timers.tick(300000);
@@ -36,6 +36,12 @@ test('long QQ drawings are collected only by the same user in the same group, wi
       assert.equal(image,png);
     },
   },output:{async send(r){
+    if(r.proactive) {
+      proactive++;
+      assert.equal(r.replyToId,undefined);
+      assert.equal(r.reference,undefined);
+      throw new BridgeError('QQ_SEND_40034105','denied');
+    }
     if(fail)throw new BridgeError('QQ_SEND_502','server secret');
     sent.push(r);
     return {id:r.replyToId==='mine'?'returned':'msg'+sent.length};
@@ -47,7 +53,8 @@ test('long QQ drawings are collected only by the same user in the same group, wi
   await send('first','/draw private-prompt');
   assert.equal(sent.length,1);
   assert.equal(sent[0].sequence,1);
-  assert.match(events.entries.log.at(-1).text,/QQ_REPLY_EXPIRED/);
+  assert.equal(proactive,1);
+  assert.match(events.entries.log.at(-1).text,/QQ_SEND_40034105/);
   assert.doesNotMatch(JSON.stringify(events.entries),/private-prompt|alice|qq:123/);
   await send('other',undefined,{userId:'bob'});
   await send('elsewhere',undefined,{groupId:'qq:123:group:other'});

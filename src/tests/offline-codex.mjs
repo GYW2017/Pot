@@ -23,6 +23,8 @@ globalThis.fetch = async (url, init) => {
   const names = [...(tools ?? []), ...input.filter(item=>item.type==='additional_tools').flatMap(item=>item.tools)]
     .map(tool=>tool.name);
   const voice = names.includes('reply_voice');
+  const taskTrace=messages.at(-1)==='task-loop-fixture'
+    ? input.filter(i=>i.type==='function_call'||i.type==='function_call_output').map(i=>i.type) : undefined;
   // Compare actual SDK payloads without storing system prompts or tool instructions.
   const fingerprint = value=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
   const prompt=[instructions,...input.filter(item=>['developer','system'].includes(item.role) && item.type!=='additional_tools')];
@@ -31,7 +33,7 @@ globalThis.fetch = async (url, init) => {
   const lastHistory=input.findLastIndex((item,index)=>item.role==='user' && index<input.length-1);
   const toolAt=input.findIndex(item=>item.type==='additional_tools');
   const historyHead=fingerprint([instructions,tools,input.slice(0,lastHistory+1)]);
-  appendFileSync(join(process.env.PI_CODING_AGENT_DIR,'requests.jsonl'),JSON.stringify({messages,voice,id,tools:names,system,declarations,speech,
+  appendFileSync(join(process.env.PI_CODING_AGENT_DIR,'requests.jsonl'),JSON.stringify({messages,voice,id,taskTrace,tools:names,system,declarations,speech,
     historyHead,tailTools:toolAt>lastHistory && toolAt<input.length-1 && !tools?.length})+'\n');
   const last = messages.at(-1);
   if (last.includes('pot-codex-first-429') && !rejected.has('429')) {
@@ -41,7 +43,9 @@ globalThis.fetch = async (url, init) => {
   }
   if (last === 'stall') return new Promise(()=>{});
   if (last === 'peer') await delay(1200);
-  const item = voice
+  const item = taskTrace?.length===0
+    ? {type:'function_call',id:'fc_1',call_id:'call_1',name:'op_0',arguments:'{"q":"data"}',status:'completed'}
+    : voice
     ? {type:'function_call',id:'fc_1',call_id:'call_1',name:'reply_voice',arguments:'{"text":"晚上好"}',status:'completed'}
     : {type:'message',id:'msg_1',role:'assistant',status:'completed',
       content:[{type:'output_text',text:speech?'转写测试结果':'{"text":"ok"}',annotations:[]}]};

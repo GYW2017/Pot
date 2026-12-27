@@ -7,7 +7,7 @@ import { lookup, type MainToolRegistry } from './host.js';
 
 export function registerProfile(tools:MainToolRegistry) {
   tools.register({
-    name:'profile_read',title:'画像 · 更新并重读指定成员',
+    agent:{reuse:true},name:'profile_read',title:'画像 · 更新并重读指定成员',
     description:'本群任何人可请求查看或重读一名成员的画像，先更新再读。target 填 me（本人）、mentioned（有 profileTarget 的真实 @）或提问中明确写出的群名片、昵称、成员短 ID。只作交流参考，不公开画像。',
     schema:z.strictObject({target:z.string().min(1).max(96).refine(validInlineText).trim()}),
     phases:['initial','followUp'],

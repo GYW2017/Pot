@@ -172,6 +172,7 @@ export class GateHistory {
       const reply=typeof data.replyToId==='string' ? data.replyToId : undefined;
       const positions=late.get(this.seq);
       const row:Row = { seq: ++this.seq, id:data.id as string, json, self, reply, source, expires, bytes, wire };
+      if (data.withdrawn===true) this.redacted.add(row);
       if (positions) row.late=lateCaptions(json,positions);
       this.wire += row.wire;
       this.rows.push(row);
@@ -347,9 +348,15 @@ export class GateHistory {
 
   // Long message IDs are already abbreviated in saved timelines. Both
   // representations derive from the same room-scoped digest.
-  collectHidden(group:string,keys:ReadonlySet<string>,ids:Set<string>) {
+  collectHidden(group:string,keys:ReadonlySet<string>,roots:Map<string,string>) {
     for (const row of this.rows) {
-      if (!this.redacted.has(row) && row.id.length<=12 && keys.has(sourceKey(group,row.id))) ids.add(row.id);
+      // A skipped parent can survive only on an edge, including the
+      // host-only quote source that is never part of the model payload.
+      for (const id of [row.id,row.reply,row.source]) {
+        if (!id || id.length>12) continue;
+        const key=sourceKey(group,id);
+        if (keys.has(key)) roots.set(key,id);
+      }
     }
   }
 
@@ -360,10 +367,15 @@ export class GateHistory {
       this.collectLinks(links);
       related=links.descendants([id]);
     }
-    let found=false,changed=false;
+    return this.withdrawLinked(new Set([id]),related);
+  }
+
+  withdrawLinked(roots:ReadonlySet<string>,related:ReadonlySet<string>) {
+    const missing=new Set(roots);
+    let changed=false;
     for (const row of this.rows) {
+      missing.delete(row.id);
       if (!related.has(row.id) || this.redacted.has(row)) continue;
-      if (row.id===id) found=true;
       changed=true;
       this.redacted.add(row);
       row.json=JSON.stringify({id:row.id,text:'〔消息已撤回〕',clipped:true,withdrawn:true});
@@ -376,9 +388,11 @@ export class GateHistory {
       row.wire=escapedBytes(row.json)+1;
     }
     // A compacted digest cannot reliably separate one speaker's contribution.
-    if (!changed && !this.summary) return false;
+    // A retained row, including a tombstone from an earlier attempt,
+    // cannot also belong to the older compacted prefix.
+    if (!changed && (!this.summary || !missing.size)) return false;
     this.contentRevision++;
-    if (!found) this.summary=undefined;
+    if (missing.size) this.summary=undefined;
     this.wire=this.rows.reduce((sum,row)=>sum+row.wire,0);
     this.checkpoint=undefined;
     this.cacheSessionId=randomUUID();

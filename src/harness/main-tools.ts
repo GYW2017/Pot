@@ -1,3 +1,4 @@
+import { registerTask } from './tools/task.js';
 import { registerContext } from './tools/context.js';
 import { ToolRegistry } from './tools.js';
 import type { ToolHost } from './tools/host.js';
@@ -27,6 +28,7 @@ export function createMainTools() {
   registerResearch(tools);
   registerDocuments(tools);
   registerContext(tools);
+  registerTask(tools);
   return tools;
 }
 

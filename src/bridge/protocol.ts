@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { webQuery, webFetchTask } from '../shared/web-contract.js';
-import { toolSpecs } from '../shared/tool-contract.js';
+import { toolSpecs,taskStep } from '../shared/tool-contract.js';
 import { agentRole, maxFrameBytes, maxImageBatch, modelSchema, provider } from '../shared/model-contract.js';
 export * from '../shared/model-contract.js';
 export { mediaMaxAge, mediaMaxHours, maxVoiceBytes } from '../shared/media.js';
@@ -21,6 +21,7 @@ const completion = modelSchema.extend({
   role:agentRole.optional(),
   webSearch:z.literal(true).optional(),
   tools: toolSpecs.optional(),
+  taskSteps:z.array(taskStep).max(24).optional(),
   sessionId:z.uuidv4().optional(),
   jsonObject: z.boolean().optional(),
   imagePlugin:z.string().regex(/^[a-z][a-z0-9-]{0,63}$/).optional(),
@@ -35,7 +36,10 @@ const completion = modelSchema.extend({
     content: z.string().min(1).max(maxFrameBytes),
   })).min(1).max(128),
   timeoutMs: z.int().min(1).max(300000).default(30000),
-}).refine(p=>!p.imagePlugin || !!p.imageSha256).refine(p=>p.role==='stt' ? !!p.audioPlugin && !!p.audioPcm && !p.imageSha256 && !p.captionId && !p.tools &&
+}).refine(p=>p.role==='task' ?
+  !p.imageSha256 && !p.webSearch && !p.captionId && !p.jsonObject && p.messages.length===1 &&
+  p.messages[0]?.role==='user' && new Set(p.taskSteps?.map(s=>s.id)).size===(p.taskSteps?.length??0)
+  : !p.taskSteps).refine(p=>!p.imagePlugin || !!p.imageSha256).refine(p=>p.role==='stt' ? !!p.audioPlugin && !!p.audioPcm && !p.imageSha256 && !p.captionId && !p.tools &&
   !p.sessionId && !p.jsonObject && !p.webSearch && p.messages.length===1 && p.messages[0]?.role==='user'
   : p.audioPcm===undefined && p.audioPlugin===undefined);
 

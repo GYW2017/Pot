@@ -18,7 +18,17 @@ export function setFeedback(context: ContextInput, name: string, value: unknown)
 export async function backgroundTool(
   tool: Invocation<ToolHost>, context: ContextInput, signal: AbortSignal,
   allowed: () => boolean, host: ToolHost, progress: Progress = () => {},
+  agents?:import('../tasks/agent.js').TaskAgents,
 ): Promise<PreparedReply | undefined> {
+  const run=(abort:AbortSignal)=>executeInWorker(tool,context,abort,allowed,host,progress);
+  if (agents && !context.scheduled) return agents.run(tool.name,context.triggers.at(-1)!,signal,run);
+  return run(signal);
+}
+
+async function executeInWorker(
+  tool:Invocation<ToolHost>,context:ContextInput,signal:AbortSignal,
+  allowed:()=>boolean,host:ToolHost,progress:Progress,
+):Promise<PreparedReply|undefined> {
   const result=await tool.invoke({
     groupId:context.triggers[0]!.groupId,triggers:context.triggers,signal,allowed,host,
   });

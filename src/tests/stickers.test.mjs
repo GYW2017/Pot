@@ -1063,3 +1063,44 @@ test('an invalid picture is silent and genuine file errors stay observable after
   }
   assert.equal(warnings.length,2);
 });
+
+test('a pending archive recall removes learned stickers on restart without the live ring and retries a failed unlink',async t=>{
+  const {GroupArchive}=await import('../../bin/harness/group-archive.js');
+  const {Controller}=await import('../../bin/admin/controller.js');
+  const root=mkdtempSync(join(tmpdir(),'pot-sticker-replay-'));
+  const memoryRoot=join(root,'memory');
+  const library=new StickerLibrary(memoryRoot,()=>{},()=>assert.fail('library setup failed'));
+  const bytes=await png();
+  library.learn(message('lost'),bytes,approved('惊讶'),yes);
+  library.learn(message('lost',other),bytes,approved('惊讶'),yes);
+  library.learn(message('only'),await png('#cdbb23'),approved('捂脸'),yes);
+  await library.close();
+  const log=new GroupArchive(memoryRoot,yes,()=>assert.fail('archive error'));
+  for (const id of ['lost','only']) {
+    log.receive(message(id));
+    log.withdraw(group,id,'user');
+  }
+  log.close();
+  const {personaFile,...defaults}=JSON.parse(readFileSync(new URL('../../config/harness.defaults.json',import.meta.url)));
+  const config=configSchema.parse({...defaults,persona:'offline'});
+  const models=new ModelRouter(config,'deepseek',{deepseek:{complete:()=>assert.fail('unexpected inference')}});
+  t.mock.method(QQGateway.prototype,'start',async function(){this.hooks.online('offline');});
+  const panel=new Controller(config,join(root,'admin.local.json'),models,true,'ws://127.0.0.1:6700');
+  t.after(async()=>{await panel.shutdown();rmSync(root,{recursive:true,force:true});});
+  const {stickers,archive}=panel.chat;
+  await stickers.idle();
+  assert.equal(stickers.list(hash(group)).items.length,2);
+  const remove=t.mock.method(stickers.files,'remove',()=>{throw Error('temporary disk error');});
+  await panel.action('qq-connect',{appId:'123',appSecret:'local-test-only'});
+  await panel.action('qq-access',{groups:['G'],friends:[],gateGroups:[]});
+  assert.equal(archive.replay(group),false);
+  assert.ok(remove.mock.callCount()>0);
+  assert.equal(stickers.available(group),false);
+  assert.equal(stickers.available(other),true);
+  remove.mock.restore();
+  assert.equal(archive.replay(group),true);
+  assert.deepEqual(stickers.list(hash(group)).items,[]);
+  assert.equal(stickers.list(hash(other)).items.length,1);
+  assert.equal(readdirSync(join(memoryRoot,'stickers')).length,1);
+  assert.equal(archive.replay(group),true);
+});

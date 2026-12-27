@@ -16,6 +16,8 @@ const features={
   memory:{name:'记忆与检索',icon:'search',title:'记忆与群消息检索',description:'管理画像更新、历史查找、近期原话和上下文压缩。',
     roles:{memory:'画像与记忆',rag:'检索排序',compact:'门控压缩',mainCompact:'主回复压缩'},
     tools:['history_exact','history_fuzzy','recall_memory','profile_lookup','profile_read'],settings:['history'],related:['sessions','成员画像']},
+  workers:{name:'后台任务',icon:'layers',title:'后台任务与 MCP',description:'主回复只选择任务类型。工具目录、参数和中间结果仅在后台使用。',
+    roles:{task:'任务执行与工具选择'},tools:['delegate_task','task_control']},
   tasks:{name:'定时任务',icon:'clock',title:'定时任务',description:'群友只能管理本人在当前会话创建的任务。已创建的任务按原计划执行。',
     roles:{main:'任务编排与执行'},tools:['schedule_create','schedule_list','schedule_update','schedule_cancel','schedule_result'],related:['tasks','任务列表']},
 };
@@ -188,8 +190,32 @@ export function featurePage(client,pi,tools,content) {
     if (data.contentSettings?.canAddImageService===false) $('serviceAdd').hidden=true;
     $('audioNotice').hidden=active!=='speech';
     $('pluginsActive').textContent=tasks.filter(k=>data.contentSettings?.resolvers[k]).length+' / '+tasks.length+' 已开启';
+    $('workerPanel').hidden=active!=='workers';
+    if (active==='workers') {
+      const rows=data.background??[];
+      $('workerCount').textContent=rows.length+' 项';
+      $('workerRows').replaceChildren(...rows.map(job=>{
+        const row=element('div','','featureRole'),copy=element('div','');
+        copy.append(element('b',job.name+' · '+job.group),element('small',job.stage+' · 已用 '+
+          Math.max(0,Math.floor((Date.now()-job.started)/1000))+' 秒'+(job.steps?' · 第 '+job.steps+' 轮':'')));
+        row.append(copy);
+        if (job.cancellable) {
+          const cancel=element('button','取消','outline');
+          cancel.type='button';
+          cancel.onclick=async()=>{
+            if (!confirm('确认停止这项后台任务？')) return;
+            cancel.disabled=true;
+            if (!await client.act('background-cancel',{id:job.ticket},'已取消任务')) cancel.disabled=false;
+          };
+          row.append(cancel);
+        }
+        return row;
+      }));
+      if (!rows.length) $('workerRows').append(element('p','目前没有进行中的任务。','hint'));
+    }
     const known=new Set(Object.values(features).flatMap(f=>f.tools));
-    const names=data.toolSettings.names.filter(name=>feature.tools.includes(name)||active==='chat'&&!known.has(name));
+    const names=data.toolSettings.names.filter(name=>name.startsWith('task.') ? active==='workers' :
+      feature.tools.includes(name)||active==='chat'&&!known.has(name));
     tools.filter(names,active==='chat');
     for (const [id,update] of forms) update(data.featureSettings,feature.settings?.includes(id));
     const key=JSON.stringify([active,data.agentModels,data.piWeb]);

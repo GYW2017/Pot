@@ -29,6 +29,7 @@ export class StickerLibrary implements StickerProvider {
   private readonly writes=new Set<Promise<void>>();
   private readonly confirmations=new Map<string,string|symbol>();
   private readonly cancelled=new Set<string>();
+  private readonly failedWithdrawals=new Map<string,Set<string>>();
   private readonly recent=new Map<string,string[]>();
   readonly stats={offered:0,selected:0,matched:0,delivered:0};
   private timer?:NodeJS.Timeout;
@@ -178,13 +179,27 @@ export class StickerLibrary implements StickerProvider {
   }
 
   withdraw(group:string,id:string) {
-    if (this.closed) return;
-    const source=sourceKey(group,id);
-    if (this.jobs.has(source)) this.cancelled.add(source);
+    return this.withdrawSources(group,[sourceKey(group,id)]);
+  }
+
+  withdrawSources(group:string,sources:readonly string[]) {
+    if (this.closed) return false;
+    const pending=this.failedWithdrawals.get(group)??new Set<string>();
+    for (const source of sources) {
+      if (this.jobs.has(source)) this.cancelled.add(source);
+      pending.add(source);
+    }
+    const scope=hash(group);
     try {
-      const row=this.index.withdraw(source);
-      if (row) this.remove(row);
-    } catch {this.warn();}
+      const changed=this.index.withdrawSources(scope,[...pending],(digest,format)=>this.files.remove(digest,format));
+      if (this.failedWithdrawals.delete(group) || changed) this.notify(scope);
+      return true;
+    } catch {
+      // A pending retry must also invalidate choices awaiting delivery.
+      this.failedWithdrawals.set(group,pending);
+      this.warn();
+      return false;
+    }
   }
 
   private remove(row:Pick<StickerRow,'scope'|'digest'|'format'>) {
@@ -307,13 +322,13 @@ export class StickerLibrary implements StickerProvider {
   }
 
   available(group:string) {
-    if (this.closed) return false;
+    if (this.closed || this.failedWithdrawals.has(group)) return false;
     try { return this.index.available(hash(group),this.now()); }
     catch {this.warn();return false;}
   }
 
   moods(group:string) {
-    if (this.closed) return [];
+    if (this.closed || this.failedWithdrawals.has(group)) return [];
     try {return this.index.moods(hash(group),this.now());}
     catch {this.warn();return [];}
   }

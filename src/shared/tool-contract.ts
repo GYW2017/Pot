@@ -17,3 +17,11 @@ export const toolCallSchema = z.strictObject({
 });
 export type ToolSpec = z.infer<typeof toolSpecSchema>;
 export type ToolCall = z.infer<typeof toolCallSchema>;
+
+// Only the isolated TaskAgent may replay completed call/result pairs.
+// They are not chat messages and are never written to a group timeline.
+export const taskStep=z.strictObject({
+  id:z.string().min(1).max(512),name:toolName,arguments:z.record(z.string(),z.json()),
+  text:z.string().max(8192),isError:z.boolean(),
+});
+export type TaskStep=z.infer<typeof taskStep>;

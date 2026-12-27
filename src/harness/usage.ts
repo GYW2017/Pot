@@ -92,7 +92,7 @@ function breakdown(rows:Row[]) {
   const dialogue=rows.filter(r=>!auxiliary(r));
   return {...report(rows),interest:selected('interest'),main:report(dialogue.filter(r=>r.role==='main')),
     chat:report(dialogue.filter(r=>r.role==='interest'||r.role==='main')),drawingText:report(rows.filter(auxiliary)),
-    stt:selected('stt'),vision:selected('vision'),detail:selected('detail'),draw:selected('draw'),memory:selected('memory'),
+    task:selected('task'),stt:selected('stt'),vision:selected('vision'),detail:selected('detail'),draw:selected('draw'),memory:selected('memory'),
     outbound:selected('outbound'),personality:selected('personality'),mention:selected('mention'),rag:selected('rag'),web:selected('web'),compact:selected('compact'),mainCompact:selected('mainCompact')};
 }
 

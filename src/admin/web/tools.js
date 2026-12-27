@@ -17,10 +17,10 @@ function option(value,title) {
 export function toolPanel({act},{scopeTitle}) {
   const form=$('toolForm'),scope=$('toolScope'),save=$('toolSave');
   let latest,version,signature,dirty=false,saving=false;
-  const keyFor=data=>JSON.stringify([data.toolSettings.version,data.toolSettings.choices,data.toolSettings.models,data.dialogues.map(d=>[d.key,d.name])]);
-  let switches=[],providers=[],visible,chat=true;
+  const keyFor=data=>JSON.stringify([data.toolSettings.version,data.toolSettings.choices,data.toolSettings.reuse,data.toolSettings.taskTypes,data.toolSettings.models,data.dialogues.map(d=>[d.key,d.name])]);
+  let switches=[],providers=[],reuse=[],visible,chat=true;
   const hints={
-    inspect_image:'按需检查本轮图片中的细节',reply_voice:'将回复合成为 QQ 语音',reply_mention:'在当前群中提及发言人',
+    delegate_task:'按类型委派，回执确认后才连接服务',inspect_image:'按需检查本轮图片中的细节',reply_voice:'将回复合成为 QQ 语音',reply_mention:'在当前群中提及发言人',
     reply_sticker:'收集并发送适合当前语境的表情',draw:'生成图片或编辑引用图',web_research:'搜索网页并整理来源',
     parse_share_card:'提取 B 站、X 分享链接的信息',document_read:'读取本人上传的附件',
     document_create:'生成文本、表格及 Markdown 文件',document_send:'重发本会话中本人生成的文件',
@@ -38,6 +38,9 @@ export function toolPanel({act},{scopeTitle}) {
     }
     for (const c of providers) c.label.hidden=!!names&&!names.includes(c.name);
     $('toolProviders').hidden=providers.every(c=>c.label.hidden);
+    for (const c of reuse) c.label.hidden=!!names&&!names.includes(c.name);
+    $('agentReuse').hidden=!!scope.value || reuse.every(c=>c.label.hidden);
+    $('taskCatalog').hidden=!names?.includes('delegate_task');
     $('toolCount').textContent=selected.filter(c=>c.input.checked).length+' / '+selected.length+' 已允许';
     $('outboundSettings').hidden=!chat || !!scope.value;
   }
@@ -55,6 +58,24 @@ export function toolPanel({act},{scopeTitle}) {
     signature=keyFor(latest);
     dirty=false;
     save.disabled=true;
+    const types=s.taskTypes??[];
+    $('taskCatalog').replaceChildren(element('h3','已配置的外部任务类型'),
+      ...types.map(t=>{
+        const row=element('div','','taskType');
+        row.append(element('b',s.titles[t.name]+' · '+t.provider),element('span',t.description),
+          element('small',t.steps+' 步 · 最长 '+t.timeoutSeconds+' 秒 · 空闲 '+t.idleMinutes+' 分钟释放'));
+        return row;
+      }),element('p',types.length?'服务连接在任务开始时建立，当前列表不代表已在线。':
+        '暂无已启用的类型。在本机 config/task-agents.local.json 中配置服务与授权工具，重启机器人后生效。','hint'));
+    reuse=rule ? [] : Object.entries(s.reuse??{}).map(([name,enabled])=>{
+      const label=element('label',''),input=element('input','');
+      input.type='checkbox';
+      input.checked=enabled;
+      input.value=name;
+      label.append(input,element('span',s.titles?.[name]??titles[name]??name));
+      return {name,label,input};
+    });
+    $('agentReuseFields').replaceChildren(...reuse.map(r=>r.label));
     switches=s.names.map(name=>{
       const label=element('label','');
       const input=element('input','');
@@ -106,6 +127,8 @@ export function toolPanel({act},{scopeTitle}) {
     const disabled=switches.filter(c=>c.input.disabled ? rule?.deny?.includes(c.name) : !c.input.checked).map(c=>c.name);
     const body=scope.value.startsWith('model:') ? {model:scope.value.slice(6)} : scope.value ? {group:scope.value} :
       {providers:Object.fromEntries(providers.map(p=>[p.name,p.select.value]))};
+    const changed=reuse.filter(r=>r.input.checked!==latest.toolSettings.reuse?.[r.name]);
+    if (changed.length) body.reuse=Object.fromEntries(changed.map(r=>[r.name,r.input.checked]));
     if (!rule && $('outboundReview').checked!==!!latest.toolSettings.outboundReview)
       body.outboundReview=$('outboundReview').checked;
     saving=true;

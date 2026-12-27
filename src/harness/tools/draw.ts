@@ -11,7 +11,7 @@ const drawArgs = z.strictObject({
 
 export function registerDraw(tools:MainToolRegistry) {
   tools.register({
-    title:'绘图',
+    title:'绘图',agent:{reuse:true},
     name:'draw',description:'按本批明确请求绘制或修改一张图。acknowledgement 是先行发送的接单回复。'+
       '只有本批外层用户明确要求实际画图或改图时才调用 draw。source 是 drawOptions 中的零基下标。'+
       '没有参考图用 generate，current 或 quote 用 edit，missing 或 multiple 时请对方补单张图。'+

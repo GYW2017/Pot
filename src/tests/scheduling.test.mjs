@@ -254,3 +254,124 @@ test('recall walks wrapped and cyclic links, scrubs all timelines and retains ho
     loop.append(message(group,id,{replyToId}));
   assert.deepEqual(new Set(loop.withdraw(group,'a')),new Set(['a','b','c']));
 });
+
+test('live recall and duplicate archive delivery preserve the older digest, unrelated work and file grants',async t=>{
+  const {sourceKey}=await import('../../bin/shared/storage.js');
+  const room='ob11:1:group:10';
+  const base=new GateHistory();
+  const snapshot={...base.snapshot(),summary:{covered:10,text:'older, unrelated digest'}};
+  const gateHistory=new GateHistory('interest',snapshot);
+  const main=new GateHistory('main',{...snapshot,mode:'main'});
+  const clear=[],files=[];
+  const {host}=fixture({},{
+    gateHistories:new Map([[room,gateHistory]]),mainHistories:new Map([[room,main]]),
+    documents:{clear:()=>clear.push('all'),withdraw:(_,id)=>files.push(id)},
+  });
+  const started=Promise.withResolvers(),finish=Promise.withResolvers();
+  t.after(async()=>{finish.resolve();await host.stop();});
+  const add=(id,extra={})=>{
+    const m=message(room,id,{timestamp:Date.now(),attachments:[],...extra});
+    host.conversations.append(m);
+    main.append(m);
+  };
+  add('1');
+  const work=host.background.schedule('direct',room,['1'],async signal=>{
+    started.resolve(signal);
+    await finish.promise;
+    return 'observed';
+  });
+  const signal=await started.promise;
+  add('2');
+  add('3',{replyToId:'2'});
+  const sources=['2','3'].map(id=>sourceKey(room,id));
+  host.purgeSources(room,sources);
+  const after=gateHistory.cacheSessionId;
+  host.withdraw(room,'2','member');
+  host.purgeSources(room,sources);
+  assert.equal(signal.aborted,false);
+  assert.deepEqual(clear,[]);
+  assert.ok(files.includes('2') && files.includes('3'));
+  for (const timeline of [gateHistory,main]) {
+    const saved=timeline.snapshot();
+    assert.equal(saved.summary?.text,snapshot.summary.text);
+    assert.deepEqual(saved.rows.map(row=>!!JSON.parse(row).withdrawn),[false,true,true]);
+  }
+  assert.equal(gateHistory.cacheSessionId,after);
+  finish.resolve();
+  await work.done;
+});
+
+test('archive replay finds short parent IDs present only as reply or host-only links after restart',async t=>{
+  const {sourceKey}=await import('../../bin/shared/storage.js');
+  const room='ob11:1:group:10';
+  for (const field of ['replyToId','quoteSourceId']) {
+    const main=new GateHistory('main');
+    const gateHistory=new GateHistory();
+    const add=(h,id,extra)=>h.append(message(room,id,{timestamp:Date.now(),attachments:[],...extra}));
+    add(main,'11',{[field]:'-10'});
+    add(gateHistory,'12',{quoteSourceId:'11'});
+    add(main,'13',{replyToId:'12'});
+    add(main,'14',{replyToId:'-100'});
+    const a=new GateHistory('interest',gateHistory.snapshot());
+    const b=new GateHistory('main',main.snapshot());
+    const {host}=fixture({},{gateHistories:new Map([[room,a]]),mainHistories:new Map([[room,b]])});
+    t.after(()=>host.stop());
+    host.purgeSources(room,[sourceKey(room,'-10')]);
+    assert.deepEqual(b.snapshot().rows.map(row=>!!JSON.parse(row).withdrawn),[true,true,false],field);
+    assert.ok(JSON.parse(a.snapshot().rows[0]).withdrawn);
+  }
+});
+
+test('a replayed root outside the ring redacts surviving live grandchildren through a restored link',async t=>{
+  const {sourceKey}=await import('../../bin/shared/storage.js');
+  const group='ob11:1:group:10';
+  for (const root of ['10','long-root-outside-memory']) {
+    const history=new GateHistory('main');
+    const store=new InMemoryMessages(2);
+    for (const [id,extra] of [['11',{quoteSourceId:root}],['12',{replyToId:'11'}],['13',{}]]) {
+      const m=message(group,id,{timestamp:Date.now(),attachments:[],...extra});
+      store.append(m);
+      history.append(m);
+    }
+    const main=new GateHistory('main',history.snapshot());
+    const {host}=fixture({},{messages:store,mainHistories:new Map([[group,main]])});
+    t.after(()=>host.stop());
+    assert.equal(store.get(group,'11'),undefined);
+    host.purgeSources(group,[sourceKey(group,root)]);
+    assert.equal(store.get(group,'12'),undefined);
+    assert.ok(store.get(group,'13'));
+    assert.equal(host.receive(message(group,'12')).status,'duplicate');
+  }
+});
+
+test('an already redacted row survives a restart without invalidating the restored digest twice',async t=>{
+  const {sourceKey}=await import('../../bin/shared/storage.js');
+  const room='ob11:1:group:10';
+  const original=new GateHistory('main');
+  original.append(message(room,'7',{timestamp:Date.now(),attachments:[]}));
+  original.withdraw(room,'7');
+  const snapshot={...original.snapshot(),summary:{covered:42,text:'before this message'}};
+  const restored=new GateHistory('main',snapshot);
+  const {host}=fixture({},{mainHistories:new Map([[room,restored]])});
+  t.after(()=>host.stop());
+  host.purgeSources(room,[sourceKey(room,'7')]);
+  assert.equal(restored.cacheSessionId,snapshot.session);
+  assert.deepEqual(restored.snapshot().summary,snapshot.summary);
+});
+
+test('a skipped live gate turn leaves Main untouched, but a genuinely compacted source invalidates its digest',async t=>{
+  const {sourceKey}=await import('../../bin/shared/storage.js');
+  const room='ob11:1:group:10';
+  const snapshot={...new GateHistory('main').snapshot(),summary:{covered:4,text:'old sensitive summary'}};
+  const main=new GateHistory('main',snapshot);
+  const {host}=fixture({},{mainHistories:new Map([[room,main]])});
+  t.after(()=>host.stop());
+  host.conversations.append(message(room,'5',{timestamp:Date.now(),attachments:[]}));
+  host.purgeSources(room,[sourceKey(room,'5')]);
+  host.withdraw(room,'5','member');
+  assert.deepEqual(main.snapshot().summary,snapshot.summary);
+  assert.equal(main.cacheSessionId,snapshot.session);
+  host.purgeSources(room,[sourceKey(room,'2')]);
+  assert.equal(main.snapshot().summary,undefined);
+  assert.notEqual(main.cacheSessionId,snapshot.session);
+});

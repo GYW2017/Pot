@@ -1,3 +1,5 @@
+import { join } from 'node:path';
+import { TaskLedger } from '../../harness/tasks/ledger.js';
 import { sourceKey } from '../../shared/storage.js';
 import { ModelNotices } from './model-notices.js';
 import { SessionDocuments } from '../../harness/documents/store.js';
@@ -39,6 +41,7 @@ interface SessionOptions {
   images?: ImageCache;
   content?:import('../../harness/content/registry.js').ContentRegistry;
   voice?: VoiceProvider;
+  taskTypes:readonly import('../../harness/tasks/api.js').TaskType[];
   tools?: import('../../harness/main-tools.js').MainToolRegistry;
   contexts?: ModelContexts;
   schedules: ScheduledTasks;
@@ -62,10 +65,13 @@ export class ChatSession {
   readonly profiles: ProfileManager;
   readonly archive: GroupArchive;
   readonly stickers: StickerLibrary;
+  readonly ledger:TaskLedger;
 
   constructor(private readonly options: SessionOptions) {
     const { access, events, models, drawTokens, images, config, memoryRoot, members, drawings, personality } =
       options;
+    this.ledger=new TaskLedger(join(memoryRoot,'background-tasks.sqlite'),options.contexts,
+      ()=>events.record('log','error','后台任务状态未写入，请检查本机存储。'));
     this.archive = new GroupArchive(memoryRoot, group => this.readableGroup(group), () =>
       events.record('log', 'error', '群消息记录写入失败，请检查本机存储。聊天仍可继续。'), config.groupArchive.retentionDays);
     if (images) images.onOriginal = (m, id, digest) => this.archive.image(m, id, digest);
@@ -94,11 +100,12 @@ export class ChatSession {
     this.archive.onReplayBlocked=(group,blocked)=>options.schedules.holdForRecall(group,blocked);
     this.archive.onHidden=(group,sources,owner)=>{
       const live=this.host?.purgeSources(group,sources)??[];
-      for (const id of live) this.stickers.withdraw(group,id);
+      const journal=this.ledger.revoke(group,sources);
+      const stickers=this.stickers.withdrawSources(group,sources);
       const timers=options.schedules.withdrawLinked(group,sources,live,owner);
       const profiles=access.managed || !access.official ? this.profiles.withdrawSources(group,sources) : undefined;
       options.contexts?.invalidateSaved(group);
-      return timers!==false && profiles!==false;
+      return journal && stickers && timers!==false && profiles!==false;
     };
     this.inbox = new MessageIngress({
       access,
@@ -165,10 +172,11 @@ export class ChatSession {
     if (!this.host || !(access.official ? access.canRead(group) : this.destinations.includes(group))) return;
     const archived=this.archive.withdraw(group,id,user);
     const removed=this.host.withdraw(group,id,user);
-    for (const source of removed) this.stickers.withdraw(group,source);
-    if (access.managed || !access.official) {
-      const unarchived=[...removed].map(message=>sourceKey(group,message)).filter(key=>!archived?.has(key));
-      this.profiles.withdrawSources(group,unarchived);
+    const unarchived=[...removed].map(message=>sourceKey(group,message)).filter(key=>!archived?.has(key));
+    if (unarchived.length) {
+      this.stickers.withdrawSources(group,unarchived);
+      this.ledger.revoke(group,unarchived);
+      if (access.managed || !access.official) this.profiles.withdrawSources(group,unarchived);
     }
     void contexts?.flush();
     events.record('log','note',gateLabel(group)+' · 收到撤回通知，已停止关联任务。');
@@ -224,7 +232,7 @@ export class ChatSession {
       mainHistories: history?.mainHistories,
       models,
       drawings,
-      tools:this.options.tools,
+      ledger:this.ledger,tools:this.options.tools,taskTypes:this.options.taskTypes,
       voice: this.options.voice,
       canSendMedia:kind=>!this.options.content || !!this.options.content.sender(kind),
       stickers:this.stickers,
@@ -305,6 +313,7 @@ export class ChatSession {
 
   forget(groupId: string) {
     this.archive.close(groupId);
+    this.ledger.revoke(groupId);
     this.forgetSchedules(groupId);
     this.options.contexts?.forget(groupId);
     (this.host ?? this.paused)?.forget(groupId);

@@ -1,3 +1,4 @@
+import { taskSession,type TaskAgents } from '../tasks/agent.js';
 import { userText } from '../../shared/content.js';
 import { backgroundTool, deliveredText } from './tool-results.js';
 import type { MainAnswer } from '../models/output.js';
@@ -24,6 +25,7 @@ export class ScheduledReplies {
     private readonly ports: SchedulePorts,
     private readonly background: Scheduler,
     private readonly history: Pick<Conversations, 'mainFor' | 'delivered'>,
+    private readonly agents:TaskAgents,
   ) {}
   // A management request gets exactly one scoped lookup and at most one
   // mutation. No tool arguments or internal keys are appended to chat history.
@@ -133,6 +135,7 @@ export class ScheduledReplies {
       text: job.prompt ?? job.text,
     });
     const mainHistory = new GateHistory('main');
+    mainHistory.cacheSessionId=taskSession('scheduled')??mainHistory.cacheSessionId;
     mainHistory.append(message);
     const context: ContextInput = {
       kind: 'direct',
@@ -181,7 +184,10 @@ export class ScheduledReplies {
     if (job.kind === 'agent') {
       const work = this.background.schedule('direct', groupId, [], async (abort) => {
         check();
-        reply = await this.timedAnswer(job, AbortSignal.any([signal, abort]),beginEffect);
+        // Timers are scoped by their persisted job ID, never an artificial
+        // shared chat user, even when recurring executions opt into reuse.
+        reply=await this.agents.run('schedule_create',{groupId,userId:job.id},AbortSignal.any([signal,abort]),
+          active=>this.timedAnswer(job,active,beginEffect));
         return 'observed';
       });
       const stop = () => this.background.cancel(work.id);

@@ -415,3 +415,25 @@ test('observation is independent from sending, even for mentions, positive gates
   assert.equal(next.snapshot().monitoring,false);
   assert.equal(next.snapshot().usage.all.rows.find(r=>r.gateGroup===label).totalTokens,22);
 });
+
+test('QQ secondary delivery keeps a valid quote, switches before the only POST when the token wait exhausts the window',async t=>{
+  t.mock.timers.enable({apis:['Date'],now:1800000000000});
+  const requests=[];
+  const gateway=new QQGateway(login,{allowReply:()=>true},{async api(path,token,body){
+    if (path==='/app/getAppAccessToken') {
+      t.mock.timers.tick(200);
+      return {access_token:'fixture',expires_in:100};
+    }
+    requests.push(body);
+    return {id:'receipt'};
+  }});
+  t.after(()=>gateway.close());
+  const reply={groupId:'qq:123:group:G1',replyToId:'source',sequence:2,sourceIds:['source'],
+    reference:'index_demo',segments:[{type:'text',text:'done'}]};
+  const signal=AbortSignal.timeout(3000);
+  await gateway.send({...reply,passiveDeadline:Date.now()+100},signal);
+  await gateway.send({...reply,passiveDeadline:Date.now()+1000},signal);
+  assert.equal(requests.length,2);
+  assert.deepEqual(requests[0],{msg_type:0,content:'done'});
+  assert.deepEqual(requests[1],{msg_type:0,content:'done',msg_id:'source',msg_seq:2,message_reference:{message_id:'index_demo'}});
+});

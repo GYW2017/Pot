@@ -1241,3 +1241,37 @@ test('plugin numeric drafts survive a sibling save and a remote poll until an ex
   assert.equal(edit().value,'512');
   assert.equal(render.dirty(),false);
 });
+
+test('each feature shows its own reuse options, task types stay separate and active work can be cancelled',async t=>{
+  page(t);
+  const {featurePage}=await import('../../bin/admin/web/features.js');
+  const {toolPanel}=await import('../../bin/admin/web/tools.js');
+  const {contentPanel}=await import('../../bin/admin/web/content.js');
+  const calls=[];
+  const client={act:async(action,body)=>{calls.push({action,body});return true;}};
+  const render=featurePage(client,{},toolPanel(client,createLabels()),contentPanel(client));
+  const data={dialogues:[],toolSettings:{editable:true,version:'a',names:['delegate_task','task.weather','web_research'],
+    titles:{'task.weather':'weather'},disabled:[],choices:{},models:{},groups:{},providers:{},
+    reuse:{'task.weather':false,web_research:true},
+    taskTypes:[{name:'task.weather',description:'<b>天气查询</b>',provider:'mcp',steps:4,idleMinutes:10,timeoutSeconds:60}]},
+    agentModels:{task:{model:'worker-model',reasoning:'low'}},background:[
+      {group:'group',name:'后台任务',stage:'加载任务工具',ticket:'aabbccddeeff',started:Date.now(),cancellable:true},
+    ]};
+  render(data);
+  const tab=name=>Array.from($('featureTabs').children).find(btn=>btn.textContent===name).onclick();
+  const visible=()=>Array.from($('agentReuseFields').children).filter(row=>!row.hidden).map(row=>row.querySelector('input'));
+  tab('联网与卡片');
+  assert.deepEqual(visible().map(c=>[c.value,c.checked]),[['web_research',true]]);
+  tab('后台任务');
+  assert.match($('featureRoles').textContent,/worker-model/);
+  assert.ok(!$('workerPanel').hidden);
+  assert.match($('taskCatalog').textContent,/<b>天气查询<\/b>/);
+  assert.deepEqual(visible().map(c=>[c.value,c.checked]),[['task.weather',false]]);
+  const input=visible()[0];
+  input.checked=true;
+  $('toolForm').onchange({target:input});
+  await $('toolForm').onsubmit({preventDefault(){}});
+  assert.deepEqual(calls[0].body.reuse,{'task.weather':true});
+  await $('workerRows').querySelector('button').onclick();
+  assert.deepEqual(calls[1],{action:'background-cancel',body:{id:'aabbccddeeff'}});
+});

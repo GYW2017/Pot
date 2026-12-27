@@ -112,20 +112,24 @@ export class Conversations {
       this.main.get(groupId) ?? this.storage.openHistory?.(groupId,'main'),
     ];
     const links=new MessageLinks();
-    const ids=new Set([...keys].map(key=>'#'+Buffer.from(key,'hex').toString('base64url').slice(0,12)));
+    const roots=new Map<string,string>();
     for (const history of histories) {
       history?.collectLinks(links);
-      history?.collectHidden(groupId,keys,ids);
+      history?.collectHidden(groupId,keys,roots);
     }
+    const ids=new Set([...keys].map(key=>roots.get(key)??'#'+Buffer.from(key,'hex').toString('base64url').slice(0,12)));
+    // A surviving grandchild can be present in the ring even when its
+    // only link to the root lives in a previously saved model timeline.
+    const removed=this.messages.withdrawLinked?.(groupId,ids,links)??[];
     const related=links.descendants(ids);
-    let affected=false;
+    let affected=removed.length>0;
     for (const history of histories) {
-      if (history?.withdraw(groupId,'',related)) affected=true;
+      if (history?.withdrawLinked(ids,related)) affected=true;
     }
-    return affected;
+    return {affected,removed};
   }
 
-  withdraw(groupId:string,messageId:string) {
+  withdraw(groupId:string,messageId:string,replayed=false) {
     const original=this.messages.get(groupId,messageId);
     const position=original && this.order.get(original);
     const histories=[
@@ -137,7 +141,14 @@ export class Conversations {
     const ids=new Set([messageId,...(this.messages.withdraw?.(groupId,messageId,links) ?? [])]);
     const related=links.descendants(Array.from(ids,id=>shortId(id,groupId)));
     let affected=!!original || ids.size>1;
-    for (const history of histories) if (history?.withdraw(groupId,messageId,related)) affected=true;
+    for (const history of histories) {
+      if (!history) continue;
+      // Main does not admit every live gate message. A known skipped turn
+      // cannot be in its compacted prefix. Still redact any quoted children.
+      const absent=replayed || (original && position!==undefined && !history.contains(original));
+      const roots=absent ? new Set<string>() : new Set([shortId(messageId,groupId)]);
+      if (history.withdrawLinked(roots,related)) affected=true;
+    }
     // Earlier turns could not have seen a later message. If a source
     // has already left the ring buffer, conservatively discard stale work.
     const mayContain=(trigger:string)=>{

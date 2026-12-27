@@ -407,6 +407,11 @@
           </form>
         </dialog>
       </div>
+      <section class="card" id="workerPanel" hidden>
+        <div class="cardTitle"><h2>正在处理</h2><span id="workerCount" class="chip end"></span></div>
+        <div id="workerRows"></div>
+        <p class="hint">原消息有效时优先引用，过期后尝试主动发送。发送未确认时不自动重发。取消会停止本地等待，外部服务可能继续执行。</p>
+      </section>
       <section class="card pluginTools" id="toolPanel" hidden>
         <div class="cardTitle"><h2>工具权限与执行服务</h2><span id="toolCount" class="chip end"></span></div>
         <form id="toolForm">
@@ -414,6 +419,12 @@
           <p class="hint">模型与会话可进一步限制全局权限。执行时还会检查会话权限和服务状态。</p>
           <div class="actions" id="toolChoices"></div>
           <div id="toolProviders" class="actions"></div>
+          <div id="agentReuse" hidden>
+            <h3>后台 Agent 复用</h3>
+            <p class="hint">关闭后，每次任务使用独立会话。内置工具保留各自的历史规则。外部类型开启后，仅限同会话、同一请求人复用连接和上次任务摘要。</p>
+            <div id="agentReuseFields"></div>
+          </div>
+          <div id="taskCatalog" hidden></div>
           <div id="outboundSettings">
             <label><input type="checkbox" id="outboundReview"> 启用出站消息检查</label>
             <p class="hint">发送前由独立 Agent 检查文字、配文和语音台词。发现风险时拦截，检查不可用时放行。可在「模型设置」中单独调整出站检查模型，每次检查会产生模型用量。</p>

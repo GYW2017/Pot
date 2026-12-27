@@ -119,6 +119,10 @@ export type Segment =
 export type Reply = {
   groupId: string;
   repeat?: true;
+  /** Host-only origin for delayed results. A proactive notification must
+   * keep its archive recall link without emitting an expired QQ msg_id. */
+  taskOrigin?:string;
+  passiveDeadline?:number;
   sourceIds: string[];
   segments: Segment[];
 } & ({proactive?:false;replyToId:string;sequence?:1|2;reference?:string} |

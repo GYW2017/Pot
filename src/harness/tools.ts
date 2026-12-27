@@ -23,7 +23,7 @@ export interface PreparedReply {
 export type ToolOutcome =
   | ({kind:'deliver'} & PreparedReply)
   | {kind:'feedback'; data:unknown}
-  | {kind:'defer'; name:string; acknowledgement:string; acceptUpdates?:boolean; run:(signal:AbortSignal,progress:Progress)=>Promise<Segment[]>}
+  | {kind:'defer'; agentKey?:string;valid?:()=>boolean; name:string; acknowledgement:string; acceptUpdates?:boolean; run:(signal:AbortSignal,progress:Progress)=>Promise<Segment[]>}
   | {kind:'handled'; outcome:Outcome};
 
 export interface ToolExecutionContext<A = object> {
@@ -43,6 +43,7 @@ export interface ProviderSources {
 export interface ToolDefinition<T,A = object> {
   providerIds?: (sources:ProviderSources)=>readonly string[];
   title?: string;
+  agent?:{reuse:boolean};
   name: string;
   description: string;
   schema: z.ZodType<T>;
@@ -67,6 +68,7 @@ export interface Invocation<A = object> {
 type Registered<A> = {
   spec: ToolSpec;
   title?:string;
+  agent?:{reuse:boolean};
   providers?: (sources:ProviderSources)=>readonly string[];
   hint?: string;
   internal: boolean;
@@ -92,7 +94,7 @@ export class ToolRegistry<A = object> {
     const spec = toolSpecSchema.parse({name,description,parameters});
     const backend=definition.execute;
     this.entries.set(name,{
-      spec, title:definition.title, providers:definition.providerIds ??
+      spec, agent:definition.agent,title:definition.title, providers:definition.providerIds ??
         (backend instanceof Providers ? ()=>backend.ids() : undefined), hint:promptHint,internal:!!definition.internal, available: (input,provider)=>{
         if (definition.execute instanceof Providers && !definition.execute.has(provider ?? 'default')) return false;
         if (definition.internal) return definition.isAvailable?.(input) ?? true;
@@ -161,6 +163,10 @@ export class ToolRegistry<A = object> {
     return [...this.entries.values()]
       .filter(entry=>!entry.internal && permitted(policy,group,entry.spec.name,model))
       .map(({spec,title})=>({name:spec.name,title:title??spec.name}));
+  }
+
+  agentDefaults():Record<string,boolean> {
+    return Object.fromEntries([...this.entries].flatMap(([key,entry])=>entry.agent ? [[key,entry.agent.reuse]] : []));
   }
 
   titles() {

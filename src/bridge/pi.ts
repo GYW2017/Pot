@@ -107,9 +107,24 @@ export function createPi(enabled: { deepseek: boolean; openai: boolean }, imageC
     const vision = request.imageSha256 && request.role === 'vision';
     let context = contextFor(request,model);
     let tailTools = false;
+    if (request.taskSteps?.length) {
+      if (request.role!=='task') throw new BridgeError('DISABLED','Task replay is isolated.');
+      for (const step of request.taskSteps) {
+        const timestamp=Date.now();
+        context.messages.push({
+          role:'assistant',api:model.api,provider:model.provider,model:model.id,timestamp,stopReason:'toolUse',
+          content:[{type:'toolCall',id:step.id,name:step.name,arguments:step.arguments}],
+          usage:{input:0,output:0,cacheRead:0,cacheWrite:0,totalTokens:0,
+            cost:{input:0,output:0,cacheRead:0,cacheWrite:0,total:0}},
+        },{
+          role:'toolResult',toolCallId:step.id,toolName:step.name,isError:step.isError,
+          content:[{type:'text',text:step.text}],timestamp,
+        });
+      }
+    }
     if (request.tools) {
-      if (request.role !== 'main' || request.imageSha256 || request.jsonObject || request.webSearch)
-        throw new BridgeError('DISABLED','Tools require an eligible Main chat turn.');
+      if ((request.role !== 'main' && request.role !== 'task') || request.imageSha256 || request.jsonObject || request.webSearch)
+        throw new BridgeError('DISABLED','Tools require an eligible Main or TaskAgent turn.');
       const tools = request.tools.map(tool => ({...tool, constrainedSampling:false as const}));
       // Segmented Codex turns replay only user history. Declare the *current*
       // whitelist after those immutable blocks, just before the live question.
@@ -208,7 +223,7 @@ export function createPi(enabled: { deepseek: boolean; openai: boolean }, imageC
           .map(block=>block.text).join('').trim();
         if (companion && companion.length<=256) parsed.data.accompanyingText=companion;
         return {provider,model:model.id,reasoning:levelName(level),stopReason:'toolUse',
-          toolCall:parsed.data,usage,declaredTools,...(tailTools && {tailTools}),durationMs:Math.round(performance.now()-started)};
+          toolCall:parsed.data,...(request.role==='task' && {callId:call!.id}),usage,declaredTools,...(tailTools && {tailTools}),durationMs:Math.round(performance.now()-started)};
       }
     }
     if (response.stopReason !== 'stop' && response.stopReason !== 'length') {

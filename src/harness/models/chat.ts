@@ -45,6 +45,8 @@ export function createChatModel(
       (item.generated && tools.has('document_send')));
     if (tools) input = {
       ...input,toolHints:tools.hints,
+      taskRecords:tools.has('task_control') ? input.taskRecords : undefined,
+      taskTypes:tools.has('delegate_task') ? input.taskTypes : undefined,
       imageOptions:tools.has('inspect_image')?input.imageOptions:undefined,
       recentTopics:tools.has('recall_memory')?input.recentTopics:undefined,
       mentionOptions:tools.has('reply_mention') ? input.mentionOptions : undefined,

@@ -41,6 +41,9 @@ export type LookupRequest={
 
 export type ChatHost = LookupHost & {
   phase:'initial';
+  agents:import('../tasks/agent.js').TaskAgents;
+  records:readonly import('../tasks/ledger.js').Ticket[];
+  jobs:Delegations;
   sourceIds:string[];
   history:GateHistory;
   live:GateHistory;

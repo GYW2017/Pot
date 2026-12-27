@@ -1,3 +1,4 @@
+import { resultTarget } from '../qq-reply.js';
 import { prepareReply } from './capabilities.js';
 import { LookupUpdates } from './lookup-updates.js';
 import { deliveredText, setFeedback } from './tool-results.js';
@@ -20,7 +21,6 @@ import { addressed, notifyUnavailable } from './model-failure.js';
 // QQ's passive reply ID and visible quotation index are different. Only
 // resolve an index from a message that survived this turn's gate selection.
 function quoteFor(turn:SelectedTurn, selectedId?:string, sequence?:1|2) {
-  if (sequence===2) return;
   const {last, context:{triggers,kind}, decision, access}=turn;
   const target=selectedId ? triggers.find(m=>m.id===selectedId) : last;
   if (!target || target.isSelf || target.groupId!==last.groupId) return;
@@ -29,7 +29,7 @@ function quoteFor(turn:SelectedTurn, selectedId?:string, sequence?:1|2) {
   if (scope==='unknown') return sequence===1 ? access.get(target)?.reference : undefined;
   const directed=selectedId || target.mentionedBot || target.explicit || target.replyToId || target.unresolvedQuote ||
     decision.focus?.length || decision.continueFrom || ['直接请求','被点名','延续对话','群聊问句'].includes(decision.reason ?? '');
-  if (!directed && kind!=='direct' && sequence!==1) return;
+  if (!directed && kind!=='direct' && !sequence) return;
   if (!selectedId && kind==='direct') {
     // A quick supplement can follow the actual @ or quoted question.
     const candidates=triggers.filter((m,i)=>m.userId===target.userId && !m.isSelf &&
@@ -62,6 +62,11 @@ export class ChatReplies {
     prepareReply(turn,this.ports,this.delegations,this.drawing.queues);
     const sourceIds = context.triggers.map((m) => m.id);
     const updates=new LookupUpdates(context.triggers);
+    const types=this.delegations.agents!.available(groupId);
+    if (types.length) context.taskTypes=types;
+    const records=this.delegations.ledger?.list(last).filter(t=>
+      !t.tool.startsWith('task.') || this.delegations.agents!.allowed(groupId,t.tool.slice(5)))??[];
+    if (records.length) context.taskRecords=records.map(({id,...record},index)=>({index,...record}));
     if (this.ports.documents && (context.triggers.some(m=>m.explicit || m.mentionedBot) || context.interest?.mode==='direct') &&
         context.triggers.every(m=>m.userId===last.userId && this.ports.documents!.accepts(m)) &&
         context.triggers.some(hasUserText)) {
@@ -75,14 +80,14 @@ export class ChatReplies {
       if (!allowed()) throw new BridgeError('QQ_DENIED', 'Reply no longer permitted.');
       const replyToId=selectedId ?? last.id;
       const reference=quoteFor(turn,selectedId,sequence);
+      const target=sequence===2 || segments[0]?.type==='voice'
+        ? resultTarget(groupId,replyToId,last.timestamp,reference,sequence===2?2:1) :
+        {replyToId,...(sequence && {sequence}),...(reference && {reference})};
       const receipt = await output.send(
         {
-          groupId,
-          replyToId,
+          groupId,...target,
           sourceIds: replyToId === last.id ? [...sourceIds,...updates.ids] : [replyToId],
           segments,
-          ...(sequence && {sequence}),
-          ...(reference && {reference}),
         },
         abort,beforeDelivery,
       );
@@ -167,8 +172,10 @@ export class ChatReplies {
     }
     const active=()=>allowed() && invocation.active();
     const host: ChatHost = {
-      phase:'initial',...lookupHost(()=>history.fork(context.triggers)),
-      sourceIds,history,live,send,active,eligible,delegate,lookup:request=>lookup(request,active),
+      phase:'initial',agents:this.delegations.agents!,jobs:this.delegations,records,...lookupHost(()=>history.fork(context.triggers)),
+      sourceIds,history,live,send,active,eligible,
+      delegate:(name,ack,web)=>delegate(invocation.name,name,ack,web),
+      lookup:request=>lookup(invocation.name,request,active),
       stickers:this.ports.stickers,
       documents:this.ports.documents,
       canSendDocument:()=>context.documentSendEnabled!==false && this.ports.canSendMedia?.('document')!==false,
@@ -180,7 +187,8 @@ export class ChatReplies {
     const result=await invocation.invoke({groupId,triggers:context.triggers,allowed,signal,host});
     if (result.kind==='handled') return result.outcome;
     if (result.kind==='defer') return this.delegations.submit({
-      ...assignment,...result,allowed:active,updates:result.acceptUpdates ? updates : undefined,
+      ...assignment,...result,agentKey:result.agentKey??invocation.name,
+      allowed:()=>active() && (result.valid?.()??true),updates:result.acceptUpdates ? updates : undefined,
     },signal);
     if (result.kind==='feedback') {
       setFeedback(context,invocation.name,result.data);

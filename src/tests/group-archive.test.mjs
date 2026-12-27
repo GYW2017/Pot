@@ -342,3 +342,17 @@ test('late replies inherit recall visibility across receipts, reference indexes,
     assert.deepEqual(upgraded.prepare('SELECT body FROM model_messages').all().map(row=>row.body),['keep']);
   } finally {upgraded.close();}
 });
+
+test('an expired proactive result keeps an internal recall link without reusing the QQ wire id',async t=>{
+  const {resultTarget}=await import('../../bin/harness/qq-reply.js');
+  const archive=open(t,folder(t));
+  const original=message('orig','查一下');
+  archive.receive(original);
+  const target=resultTarget(group,'orig',Date.now()-360000,'ref');
+  assert.equal(target.proactive,true);
+  assert.equal(target.replyToId,undefined);
+  archive.sent({groupId:group,...target,segments:[{type:'text',text:'recovered'}],sourceIds:['orig']},{id:'result'});
+  assert.equal(archive.page(group).items[0].reply,sourceKey(group,'orig'));
+  archive.withdraw(group,'orig');
+  assert.equal(archive.quote(message('ask','what',{replyToId:'result'})),undefined);
+});

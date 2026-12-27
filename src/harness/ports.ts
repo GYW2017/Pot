@@ -22,7 +22,9 @@ import type { DrawingQueues, DrawingProviders } from './drawings.js';
 // Integrations supplied at the composition boundary. Each handler depends
 // on a projection of this interface, never on the Harness itself.
 export interface HarnessPorts {
-  models: Pick<ModelRouter, 'mainModelKey' | 'ready' | 'availableModels' | 'roleReady' | 'ask' | 'drawingText' | 'refreshGroup' | 'rankHistory' | 'reviseSearch' | 'checkOutbound'>;
+  ledger?:import('./tasks/ledger.js').TaskLedger;
+  taskTypes?:readonly import('./tasks/api.js').TaskType[];
+  models: Pick<ModelRouter, 'taskStep'|'taskModelKey'|'mainModelKey' | 'ready' | 'availableModels' | 'roleReady' | 'ask' | 'drawingText' | 'refreshGroup' | 'rankHistory' | 'reviseSearch' | 'checkOutbound'>;
   onReview?: (code:Exclude<import('./models/outbound.js').ReviewVerdict,'allow'>|'unavailable') => void;
   schedules?: ScheduledTasks;
   onlineSince?: () => number;

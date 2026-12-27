@@ -387,7 +387,7 @@ test('rejected document bytes are unavailable during review and absent from late
   assert.ok(!next.tools.some(t=>['document_send','document_read'].includes(t.name)));
 });
 
-test('same-author @ and file supplement keep the outer request, first quote and checked attachment',async t=>{
+test('same-author @ and file supplement keep the outer request, both references and checked attachment',async t=>{
   const cfg={...config(),directWindowMs:3000};
   const sent=[],seen=[];
   const models=new ModelRouter(cfg,'deepseek',{deepseek:{async complete(req){
@@ -406,7 +406,7 @@ test('same-author @ and file supplement keep the outer request, first quote and 
   await host.flush();
   assert.equal(seen[0].documents[0].source,1);
   assert.deepEqual(sent.map(r=>[r.replyToId,r.sequence,r.reference]),
-    [['attachment',1,'question'],['attachment',2,undefined]]);
+    [['attachment',1,'question'],['attachment',2,'question']]);
 });
 
 test('CSV validates whole cells including quoted numbers and multiline data',()=>{

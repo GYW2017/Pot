@@ -14,7 +14,7 @@ export const maxBackgroundRequests = 2;
 export const maxVisionRequests = 2;
 export const maxBridgeRequests = maxParallelRequests + maxBackgroundRequests + maxVisionRequests + 2;
 // The bridge publishes model metadata only. Credentials and OAuth never cross JSONL.
-export const agentRole=z.enum(['main','interest','memory','rag','vision','detail','compact','mainCompact','draw','web','personality','outbound','stt']);
+export const agentRole=z.enum(['main','interest','memory','rag','vision','detail','compact','mainCompact','draw','web','personality','outbound','stt','task']);
 export type AgentRole=z.infer<typeof agentRole>;
 export const thinkingLevel=z.enum(['off','minimal','low','medium','high','xhigh','max']);
 // A level-only assignment follows changes to the inherited model.
@@ -24,7 +24,7 @@ export const agentAssignments=z.partialRecord(agentRole,z.union([
 ]));
 export type AgentAssignments=z.infer<typeof agentAssignments>;
 export const inheritFrom:Partial<Record<AgentRole,AgentRole>>={
-  compact:'interest',mainCompact:'main',detail:'vision',draw:'main',web:'main',personality:'main',outbound:'interest',
+  compact:'interest',mainCompact:'main',detail:'vision',draw:'main',web:'main',task:'main',personality:'main',outbound:'interest',
 };
 const piTarget = modelSchema.omit({maxTokens:true}).extend({
   reasoning:modelSchema.shape.reasoning.unwrap(),ready:z.boolean(),images:z.boolean(),search:z.boolean(),

@@ -234,10 +234,10 @@ test('Pi web frame isolates its login steps, lists native providers and persists
   const routes=await call('agents');
   assert.deepEqual(routes.defaultModel,selected);
   assert.deepEqual(routes.agents,assignments);
-  assert.deepEqual(routes.inheritFrom,{compact:'interest',mainCompact:'main',detail:'vision',draw:'main',web:'main',personality:'main',outbound:'interest'});
+  assert.deepEqual(routes.inheritFrom,{compact:'interest',mainCompact:'main',detail:'vision',draw:'main',web:'main',task:'main',personality:'main',outbound:'interest'});
   assert.deepEqual([...routes.roles].sort(),[
     'main','interest','memory','rag','vision','detail','compact','mainCompact','draw','web',
-    'personality','outbound','stt',
+    'personality','outbound','stt','task',
   ].sort());
   assert.deepEqual(routes.sttDefault,{provider:'openai-codex',model:'gpt-6.3-astra',thinkingLevel:'low'});
   assert.ok(routes.providers.find(p=>p.id==='deepseek').models.every(m=>m.stt===false));

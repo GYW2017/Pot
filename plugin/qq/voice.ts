@@ -25,12 +25,14 @@ export function silk(data: Buffer) {
   return start ? data.subarray(0, offset) : Buffer.concat([Buffer.from([2]),data.subarray(0,offset)]);
 }
 
-export function unpack(data: Buffer) {
+// Validate framing and duration before either the fast path or FFmpeg.
+// Only incoming recordings may require channel/bit-depth conversion.
+export function pcmWave(data:Buffer) {
   if (data.length < 44 || data.toString('latin1',0,4) !== 'RIFF' ||
       data.toString('latin1',8,12) !== 'WAVE') throw invalid();
   const streaming = data.readUInt32LE(4) === 0xffffffff;
   if (!streaming && data.readUInt32LE(4) !== data.length-8) throw invalid();
-  let rate = 0;
+  let rate=0,channels=0,bits=0,tag=0;
   let pcm: Buffer | undefined;
   for (let offset = 12; offset < data.length;) {
     if (offset + 8 > data.length) throw invalid();
@@ -41,9 +43,16 @@ export function unpack(data: Buffer) {
     const size = streaming && id === 'data' && declared === 0xffffffff ? data.length - offset : declared;
     if (offset + size + size % 2 > data.length) throw invalid();
     if (id === 'fmt ') {
-      if (rate || size < 16 || data.readUInt16LE(offset) !== 1 || data.readUInt16LE(offset+2) !== 1 ||
-          data.readUInt16LE(offset+14) !== 16) throw invalid();
-      rate = data.readUInt32LE(offset+4);
+      if (channels || size<16) throw invalid();
+      tag=data.readUInt16LE(offset);
+      // WAVE_FORMAT_EXTENSIBLE is common for 24-bit PCM.
+      if (tag!==1 && !(tag===0xfffe && size>=40 && data.readUInt16LE(offset+16)===22 &&
+          data.toString('hex',offset+24,offset+40)==='0100000000001000800000aa00389b71')) throw invalid();
+      channels=data.readUInt16LE(offset+2);
+      rate=data.readUInt32LE(offset+4);
+      bits=data.readUInt16LE(offset+14);
+      if (![1,2].includes(channels) || ![8,16,24,32].includes(bits) ||
+          data.readUInt16LE(offset+12)!==channels*bits/8) throw invalid();
     }
     if (id === 'data') {
       if (pcm) throw invalid();
@@ -51,8 +60,15 @@ export function unpack(data: Buffer) {
     }
     offset += size + size % 2;
   }
-  if (!rates.has(rate) || !pcm || !pcm.length || pcm.length % 2 || pcm.length > rate * seconds * 2) throw invalid();
-  return {pcm: Uint8Array.from(pcm), rate};
+  const frameBytes=channels*bits/8;
+  if (rate<8000 || rate>192000 || !pcm?.length || pcm.length%frameBytes || pcm.length>rate*seconds*frameBytes) throw invalid();
+  return {pcm,rate,channels,bits,tag};
+}
+
+export function unpack(data:Buffer) {
+  const {pcm,rate,channels,bits,tag}=pcmWave(data);
+  if (tag!==1 || channels!==1 || bits!==16 || !rates.has(rate)) throw invalid();
+  return {pcm:Uint8Array.from(pcm),rate};
 }
 
 export async function qqVoice(data: Buffer, signal: AbortSignal) {

@@ -1,3 +1,5 @@
+import { TaskAgents } from './tasks/agent.js';
+import { mainTools } from './main-tools.js';
 import { sourceKey } from '../shared/storage.js';
 import { BridgeError } from '../shared/errors.js';
 import type { DocumentSource } from '../shared/documents.js';
@@ -33,6 +35,7 @@ export class Harness {
   private readonly groupMemory: GroupMemory;
   private readonly batches: MessageBatches;
   private readonly timers: ScheduledReplies;
+  readonly agents:TaskAgents;
   readonly delegations: Delegations;
   readonly drawings: DrawingQueues;
 
@@ -42,11 +45,12 @@ export class Harness {
   ) {
     ports = {...ports,output:reviewedOutput(config.tools,ports)};
     this.conversations = new Conversations(config.botId, ports);
-    this.delegations = new Delegations(ports.onTask, ports.onProgress);
+    this.agents=new TaskAgents(config.tools,ports.models,ports.taskTypes??[],(ports.tools??mainTools).agentDefaults());
+    this.delegations = new Delegations(ports.onTask,ports.onProgress,this.agents,ports.ledger);
     this.drawings = ports.drawings ?? new DrawingQueues(config.drawing, ports.draw);
     this.images = new ImagePreparation(this.conversations, ports.onTask);
-    this.timers = new ScheduledReplies(ports, this.background, this.conversations);
-    const drawing = new DrawingHandler(config, ports, this.drawings, this.conversations, this.images);
+    this.timers = new ScheduledReplies(ports, this.background, this.conversations,this.agents);
+    const drawing = new DrawingHandler(config, ports, this.drawings, this.conversations, this.images,this.agents);
     this.commands = new CommandHandler(ports, drawing, this.delegations,
       (message,access)=>toolStatus(message,config,ports,this.drawings,access));
     const retrieval = new Retrieval(ports, this.images, this.delegations, config.tools);
@@ -98,7 +102,7 @@ export class Harness {
     const message = messageSchema.parse(input);
     const { groupId } = message;
     message.isSelf ||= message.userId === this.config.botId;
-    const key = JSON.stringify([groupId, message.id]);
+    const key=sourceKey(groupId,message.id);
     if (this.withdrawn.has(key) || this.commandIds.has(key)) return { status: 'duplicate' };
     const command = parseCommand(message);
     if (command) {
@@ -154,26 +158,50 @@ export class Harness {
   // A missing link can arrive after its child was admitted. The archive
   // knows scoped digests, while queued work still owns platform IDs.
   purgeSources(groupId:string,sources:readonly string[]) {
-    const keys=new Set(sources);
+    // A root and its descendants may be delivered in different receipt
+    // batches. A live withdrawal already scrubbed both timelines and
+    // cancelled work by arrival order. Never run the broad fallback again.
+    const keys=new Set(sources.filter(key=>!this.withdrawn.has(key)));
+    this.agents.revoke(groupId,keys);
+    if (!keys.size) return [];
     const live=this.messages.matchingSources?.(groupId,keys)??[];
-    for (const id of live) if (this.messages.get(groupId,id)) this.withdraw(groupId,id);
-    if (this.conversations.purgeHistory(groupId,keys)) {
-      // The record left the live ring. An in-flight prompt or detached tool
-      // view may contain it, and there is no reliable arrival cutoff left.
-      this.cancelGroups(group=>group===groupId);
+    for (const id of live) {
+      if (!keys.has(sourceKey(groupId,id))) continue;
+      for (const removed of this.withdraw(groupId,id)) keys.delete(sourceKey(groupId,removed));
+    }
+    if (keys.size) {
+      const {affected,removed}=this.conversations.purgeHistory(groupId,keys);
+      // Only a source genuinely outside the live ring lacks a reliable
+      // arrival cutoff for an in-flight prompt or detached tool view.
+      if (affected) this.cancelGroups(group=>group===groupId);
+      if (removed.length) {
+        this.cancelSources(groupId,new Set(removed),()=>true);
+        live.push(...removed);
+      }
     }
     return live;
   }
 
   withdraw(groupId:string,messageId:string,userId?:string) {
+    this.agents.revoke(groupId,new Set([sourceKey(groupId,messageId)]));
     this.groupMemory.withdraw(groupId);
-    const {ids,mayContain:inMemory}=this.conversations.withdraw(groupId,messageId);
+    const replayed=this.withdrawn.has(sourceKey(groupId,messageId));
+    const {ids,mayContain:inMemory}=this.conversations.withdraw(groupId,messageId,replayed);
     const mayContain=(trigger:string)=>inMemory(trigger) ||
       !!this.ports.archive?.references(groupId,trigger,messageId);
+    this.cancelSources(groupId,ids,mayContain,messageId);
+    if (userId) this.ports.schedules?.withdraw(groupId,messageId,userId);
+    return ids;
+  }
+
+  private cancelSources(groupId:string,ids:ReadonlySet<string>,mayContain:(trigger:string)=>boolean,root?:string) {
+    const keys=new Set([...ids].map(id=>sourceKey(groupId,id)));
+    this.agents.revoke(groupId,keys);
+    this.ports.ledger?.revoke(groupId,[...keys]);
     for (const id of ids) {
       this.delegations.withdraw(groupId,id);
       this.ports.documents?.withdraw(groupId,id);
-      this.withdrawn.add(JSON.stringify([groupId,id]));
+      this.withdrawn.add(sourceKey(groupId,id));
       if (this.withdrawn.size>4096) this.withdrawn.delete(this.withdrawn.values().next().value!);
       this.images.scheduler.cancelSource(groupId,id);
       this.background.cancelSource(groupId,id,mayContain,true);
@@ -181,10 +209,8 @@ export class Harness {
     }
     // Check the entire withdrawal before considering one clean replacement.
     this.batches.withdraw(groupId,ids,mayContain);
-    if (userId) this.ports.schedules?.withdraw(groupId,messageId,userId);
-    const descendants=[...ids].filter(id=>id!==messageId);
+    const descendants=[...ids].filter(id=>id!==root);
     if (descendants.length) this.ports.schedules?.withdrawLinked(groupId,descendants.map(id=>sourceKey(groupId,id)),descendants);
-    return ids;
   }
 
   forget(groupId: string) {
@@ -208,6 +234,7 @@ export class Harness {
   }
 
   cancelGroups(matches: (groupId: string) => boolean, preserveDrawings = false) {
+    this.agents.clear(matches,preserveDrawings?'draw':undefined);
     this.groupMemory.cancel(matches);
     this.ports.documents?.clear(matches);
     this.batches.cancel(matches);
@@ -222,7 +249,7 @@ export class Harness {
     await Promise.all([
       this.scheduler.idle(),
       this.images.scheduler.idle(),
-      this.background.idle(),
+      this.background.idle(),this.agents.closed(),
     ]);
   }
 

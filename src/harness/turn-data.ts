@@ -46,6 +46,8 @@ export interface TurnData {
   scheduleFeedback?: ScheduleFeedback;
   scheduled?: boolean;
   pendingTasks?: string[];
+  taskRecords?:{index:number;tool:string;state:string;delivery:string;available:boolean}[];
+  taskTypes?:{id:string;description:string}[];
   followUp?: boolean;
   textOnly?: boolean;
   web?: WebEvidence;

@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { Worker } from 'node:worker_threads';
 import { maxVoiceBytes } from '../../shared/media.js';
 import { untilAborted } from '../../shared/abort.js';
-import { silk,unpack } from './voice.js';
+import { silk,pcmWave } from './voice.js';
 
 const limit=60*16000*2;
 const invalid=()=>Error('Invalid speech recording.');
@@ -56,8 +56,9 @@ export async function speechSamples(bytes:Buffer,parent:AbortSignal) {
   let pcm:Buffer;
   if (/^\x02?#!SILK_V3/.test(magic)) pcm=await decodeSilk(bytes,signal);
   else if (magic.startsWith('RIFF')) {
-    const wav=unpack(bytes);
-    pcm=wav.rate===16000?Buffer.from(wav.pcm):await decodeStream(bytes,'wav',signal);
+    const wav=pcmWave(bytes);
+    pcm=wav.rate===16000 && wav.channels===1 && wav.bits===16
+      ? Buffer.from(wav.pcm) : await decodeStream(bytes,'wav',signal);
   } else {
     const format=magic.startsWith('#!AMR')?'amr':magic.startsWith('OggS')?'ogg':
       magic.slice(4,8)==='ftyp'?'mov':magic.startsWith('ID3')?'mp3':

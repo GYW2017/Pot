@@ -1,8 +1,10 @@
+import { z } from 'zod';
 import type { TransportContext } from './transport/context.js';
 import { basename, dirname, join } from 'node:path';
 import type { WebSocket } from 'ws';
 import type { Config } from '../harness/contracts.js';
 import { DrawingQueues } from '../harness/drawings.js';
+import { loadTaskTypes } from '../harness/tasks/catalog.js';
 import { mainTools } from '../harness/main-tools.js';
 import type { PollCursor } from './runtime/ipc.js';
 import type { ModelRouter } from '../harness/models.js';
@@ -137,7 +139,9 @@ export class Controller {
       else events.changed();
     });
     this.research = new Research(events, models, webAgent, web);
+    const taskTypes=configFile ? loadTaskTypes(join(dirname(configFile),'task-agents.local.json')) : [];
     this.chat = new ChatSession({
+      taskTypes,
       content:content?.registry,
       config,
       memoryRoot,
@@ -175,7 +179,7 @@ export class Controller {
     this.profileDetail = profile.profileDetail;
     const registry=tools ?? mainTools;
     this.tools=new ToolSettings(config.tools,configFile,()=>this.access.dialogues(true),
-      ()=>registry.providerChoices({voice,drawings:this.drawings,webAgent}),registry,()=>models.mainModelKey);
+      ()=>registry.providerChoices({voice,drawings:this.drawings,webAgent}),registry,()=>models.mainModelKey,taskTypes,()=>models.taskModelKey,()=>this.chat.live?.agents.refresh());
     this.archives=new ArchiveControl(config,configFile,this.chat,events,()=>this.closing);
     this.chat.archive.maintain();
     this.stickers=new StickerControl(this.chat.stickers,()=>this.chat.archiveKeys(),()=>this.closing);
@@ -187,6 +191,11 @@ export class Controller {
         ...personalityActions(this.personality, this.members, connection, this.access, events),
         ...profile.actions,
         ...this.archives.actions,
+        'background-cancel':(body:unknown)=>{
+          const {id}=z.strictObject({id:z.string().regex(/^[a-f0-9]{12}$/)}).parse(body);
+          if (!this.chat.live?.delegations.cancelFromConsole(id)) throw new InputError('任务已完成或已进入发送阶段。');
+          events.record('log','system','已取消后台任务。');
+        },
         ...this.stickers.actions,
         ...(features && {'feature-settings':(body:unknown)=>{features.save(body);events.changed();}}),
         ...(content && {
@@ -298,6 +307,7 @@ export class Controller {
     this.stopWatchingModels();
     this.chat.archive.stopMaintenance();
     await Promise.all([this.disconnect(), ...this.cleanups]);
+    this.chat.ledger.close();
     await this.chat.stickers.close();
     await this.drawings.idle();
     await this.schedules.close();

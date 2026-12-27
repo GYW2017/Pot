@@ -10,6 +10,10 @@
 
 在管理台「功能设置」的对应功能中指定工具供应方。绘图和搜索原有的 `pi` 选项会跟随 Pi 角色。选择具体 Pi 插件时，当前登录和模型必须支持它。模型切换后，已排队任务不会改用另一家服务。语音转写、图片理解和发送编码分别在[内容插件](../content/README.md)中配置。
 
+## 后台任务供应方
+
+`mcp` 实现通用任务接口，支持本机 stdio 和 Streamable HTTP。配置按任务类型绑定服务，只有对应的 TaskAgent 能看到工具目录。详见[后台任务与 MCP](../../src/harness/tasks/README.md)。
+
 ## 扩展供应方
 
 1. 在 `plugin/providers/<名称>/index.ts` 默认导出实现，实现所需的 `voice`、`search` 或 `draw`。本机合成插件通过 `defaultPort` 和 `usesModel` 声明设置，调用宿主传入的受限请求函数。

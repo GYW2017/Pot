@@ -7,7 +7,7 @@ const acknowledgement=z.string().trim().min(1).max(240).optional();
 
 export function registerContext(tools:MainToolRegistry) {
   tools.register({
-    name:'inspect_image',title:'原图补查',
+    agent:{reuse:true},name:'inspect_image',title:'原图补查',
     description:'本轮问题需要识别人物、出处、文字或核对细节，已有描述不足时才查原图。'+
       '从 imageOptions 选择 source，images 填 all 或从 1 开始的图号，最多 8 张。目标不明先询问。'+
       '确实还需要本人记忆且提供了记忆工具时可同时设 withMemory。acknowledgement 简述要核对的内容。',
@@ -24,7 +24,7 @@ export function registerContext(tools:MainToolRegistry) {
     })),
   });
   tools.register({
-    name:'recall_memory',title:'查阅记忆',
+    agent:{reuse:true},name:'recall_memory',title:'查阅记忆',
     description:'当前问题确需回忆时，查询当前提问者在本会话的相关记忆。可从 recentTopics 选最多两个 ref 填入 refs。'+
       '查群内原话用 history_exact 或 history_fuzzy。不要公开个人画像。acknowledgement 简述要核对的内容。',
     schema:z.strictObject({refs:z.array(z.string().regex(/^C\d{2,}$/)).max(2).optional(),acknowledgement}),

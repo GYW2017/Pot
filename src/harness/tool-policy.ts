@@ -7,6 +7,7 @@ const rule = z.strictObject({
 });
 export const toolPolicy = z.strictObject({
   outboundReview: z.boolean().optional(),
+  reuse:z.record(toolName,z.boolean()).default({}),
   providers: z.record(toolName,z.string().min(1).max(160)).default({}),
   disabled: z.array(toolName).default([]),
   byGroup: z.record(z.string().min(1).max(128), rule).default({}),

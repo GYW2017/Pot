@@ -17,6 +17,8 @@
   "dependencies": {
     "@earendil-works/pi-ai": "1.10.0",
     "@earendil-works/pi-coding-agent": "1.10.0",
+    "@earendil-works/pi-mcp": "1.10.0",
+    "@earendil-works/pi-schema": "1.10.0",
     "@mixmark-io/domino": "2.3.0",
     "@tencent-connect/qqbot-connector": "1.2.0",
     "https-proxy-agent": "9.1.0",

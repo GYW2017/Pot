@@ -125,12 +125,12 @@ export class Retrieval {
         },
       };
     };
-    const delegate = (name:string, acknowledgement:string, web?:ResearchTask, request?:LookupRequest,active=allowed) => {
+    const delegate = (agentKey:string,name:string, acknowledgement:string, web?:ResearchTask, request?:LookupRequest,active=allowed) => {
       const provider=this.policy.providers.web_research ?? 'pi';
       const view = history.fork(context.triggers);
       return this.delegations.submit(
         {
-          ...assignment,
+          ...assignment,agentKey,
           allowed:()=>active() && (!request?.image || permittedNow('inspect_image')) &&
             (!request?.memory || permittedNow('recall_memory')) && (!web || permittedNow('web_research')),
           updates,
@@ -190,7 +190,7 @@ export class Retrieval {
                   context.web=await research(task);
                   return 'observed';
                 },
-              },progress);
+              },progress,this.delegations.agents);
               if (reply) return reply;
               progress('writing');
               final = await askMain(view, abort, true);
@@ -204,7 +204,7 @@ export class Retrieval {
       );
     };
 
-    const lookup=(request:LookupRequest,active:()=>boolean)=>delegate(
+    const lookup=(key:string,request:LookupRequest,active:()=>boolean)=>delegate(key,
       request.image ? request.memory?'原图和聊天记录查询':'原图查询' : '聊天记录查询',
       request.acknowledgement,undefined,request,active);
     return { lookup,delegate,eligible,brief,lookupHost };

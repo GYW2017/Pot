@@ -209,7 +209,8 @@ export class PiProvider implements ModelProvider {
     const { system, signal, content, timeoutMs } = request;
     const jsonObject = !request.imageSha256 && !request.tools?.length && target.provider==='deepseek' && ['main','interest','personality','outbound'].includes(request.role) ? true : undefined;
     const parts = this.native && target.provider === 'openai-codex' ? codexHistory(request) : undefined;
-    const params = { ...target, role:this.native||request.tools?.length?request.role:undefined,
+    const params = { ...target, role:this.native || request.tools?.length || request.role==='task' ? request.role : undefined,
+      taskSteps:request.taskSteps,
       system: parts ? system + '\n同一会话按先后分成多段 JSON，依次合并各段 messages。前面各段仅作历史资料，只有最后一段的 triggerIds 指定本轮。linkedHistory 是额外引用的更早记录。' : system,
       jsonObject,
       webSearch:request.webSearch,tools:request.tools,
@@ -230,7 +231,7 @@ export class PiProvider implements ModelProvider {
         const call = toolCallSchema.safeParse(result.toolCall);
         if (!call.success || result.text !== undefined || !request.tools?.some(t => t.name === call.data.name))
           throw new BridgeError('INVALID_MAIN_SCHEMA','Unexpected tool frame.',usage);
-        return {text:'',toolCall:call.data,...diagnostics};
+        return {text:'',toolCall:call.data,...(request.role==='task' && typeof result.callId==='string' && {callId:result.callId}),...diagnostics};
       }
       if (result.toolCall !== undefined) throw new BridgeError('PROTOCOL_ERROR','Unexpected tool frame.');
       if (result.stopReason !== 'stop') throw new BridgeError('INCOMPLETE', 'Model response was truncated.', usage);

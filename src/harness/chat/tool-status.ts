@@ -1,3 +1,4 @@
+import { permitted } from '../tool-policy.js';
 import { channelFor } from '../../shared/channel.js';
 import { mainTools } from '../main-tools.js';
 import { turnCapabilities } from './capabilities.js';
@@ -42,6 +43,15 @@ export function toolStatus(message:Message,config:Config,ports:HarnessPorts,
   for (const {name,title} of tools) {
     let ok:boolean|undefined;
     switch(name) {
+      case 'task_control': if (!ports.ledger) continue;ok=true;break;
+      case 'delegate_task': {
+        const types=ports.taskTypes?.filter(t=>permitted(config.tools,groupId,'task.'+t.id,ports.models.mainModelKey) &&
+          permitted(config.tools,groupId,'task.'+t.id,ports.models.taskModelKey));
+        if (!types?.length) continue;
+        add(ready(chatReady && ports.models.roleReady('task') &&
+          permitted(config.tools,groupId,name,ports.models.taskModelKey)),title+'（'+types.map(t=>t.id).join('、')+'）');
+        continue;
+      }
       case 'inspect_image':
         if (caps.detailEnabled) {add('需图片',title);continue;}
         ok=false;break;

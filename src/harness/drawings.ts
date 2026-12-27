@@ -30,6 +30,7 @@ type Job={
   controller:AbortController;
   finish:(image:Buffer|undefined,signal:AbortSignal)=>Promise<void>;
   loadReference?:(signal:AbortSignal)=>Promise<Buffer|undefined>;
+  run?:(signal:AbortSignal,render:(signal:AbortSignal)=>Promise<void>)=>Promise<void>;
   acknowledged:boolean;
   provider:DrawingProvider;
 };
@@ -150,7 +151,7 @@ export class DrawingQueues {
     return true;
   }
 
-  offer(request:DrawingRequest,active:Job['active'],finish:Job['finish'],loadReference?:Job['loadReference']):Admission {
+  offer(request:DrawingRequest,active:Job['active'],finish:Job['finish'],loadReference?:Job['loadReference'],run?:Job['run']):Admission {
     const provider=this.provider(request);
     if (!provider) return {status:'unavailable'};
     const lane=this.lanes[request.model?'named':'regular'];
@@ -163,7 +164,7 @@ export class DrawingQueues {
       return {status:'full'};
     }
     lane.blocked.clear();
-    const job:Job={request,provider,active,finish,loadReference,controller:new AbortController(),acknowledged:false};
+    const job:Job={request,provider,active,finish,loadReference,run,controller:new AbortController(),acknowledged:false};
     const waiting=lane.queue.length;
     lane.queue.push(job);
     this.changed();
@@ -186,7 +187,11 @@ export class DrawingQueues {
     if(this.paused || (lane===this.lanes.named && this.maintenance))return;
     const job=lane.queue[0];
     if(lane.worker || !job?.acknowledged)return;
-    lane.worker=this.render(job).finally(()=>{
+    const render=(signal:AbortSignal)=>this.render(job,signal);
+    const work=job.run ? job.run(job.controller.signal,render) : render(job.controller.signal);
+    lane.worker=work.catch(error=>{
+      if (!job.controller.signal.aborted && job.active()) this.results.issue(job.request,'render',error);
+    }).finally(()=>{
       lane.queue.shift();
       lane.worker=undefined;
       lane.blocked.clear();
@@ -196,8 +201,7 @@ export class DrawingQueues {
     this.changed();
   }
 
-  private async render(job:Job) {
-    const {signal}=job.controller;
+  private async render(job:Job,signal:AbortSignal) {
     let image:Buffer|undefined;
     let stage: DrawingIssue['stage'] = 'render';
     try {

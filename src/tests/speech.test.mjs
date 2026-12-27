@@ -183,3 +183,43 @@ test('legacy STT instances keep options, require an explicit adapter and cannot 
   assert.equal(new ContentRegistry(models).get('audio'),undefined);
   assert.equal(typeof new ContentRegistry(models).sender('audio'),'function');
 });
+
+test('incoming stereo and 24-bit WAV use bounded FFmpeg conversion while outbound PCM stays strict',async()=>{
+  const {unpack}=await import('../../bin/plugin/qq/voice.js');
+  for (const [channels,bits] of [[2,16],[1,24],[2,24]]) {
+    const width=channels*bits/8;
+    const data=Buffer.alloc(44+16000*width);
+    wave().copy(data,0,0,44);
+    data.writeUInt32LE(data.length-8,4);
+    data.writeUInt16LE(channels,22);
+    data.writeUInt32LE(16000*width,28);
+    data.writeUInt16LE(width,32);
+    data.writeUInt16LE(bits,34);
+    data.writeUInt32LE(data.length-44,40);
+    for(let i=44;i<data.length;i+=bits/8) data[i+bits/8-1]=32;
+    assert.throws(()=>unpack(data),{code:'QQ_VOICE_FORMAT'});
+    const samples=await speechSamples(data,signal());
+    assert.equal(samples.length,32000);
+    assert.ok(samples.readInt16LE(0)>0);
+    await assert.rejects(speechSamples(data.subarray(0,-1),signal()));
+  }
+});
+
+test('extensible 24-bit PCM is resampled, with duration and PCM subtype checked before decoding',async()=>{
+  const wave=(frames,rate)=>{
+    const data=Buffer.alloc(68+frames*6);
+    data.write('RIFF');data.writeUInt32LE(data.length-8,4);data.write('WAVEfmt ',8);
+    data.writeUInt32LE(40,16);data.writeUInt16LE(0xfffe,20);data.writeUInt16LE(2,22);
+    data.writeUInt32LE(rate,24);data.writeUInt32LE(rate*6,28);
+    data.writeUInt16LE(6,32);data.writeUInt16LE(24,34);data.writeUInt16LE(22,36);
+    data.writeUInt16LE(24,38);data.writeUInt32LE(3,40);
+    data.write('0100000000001000800000aa00389b71',44,'hex');
+    data.write('data',60);data.writeUInt32LE(frames*6,64);
+    return data;
+  };
+  const bytes=wave(22050,22050);
+  assert.equal((await speechSamples(bytes,signal())).length,32000);
+  bytes[44]=3;
+  await assert.rejects(speechSamples(bytes,signal()),{code:'QQ_VOICE_FORMAT'});
+  await assert.rejects(speechSamples(wave(61*8000,8000),signal()),{code:'QQ_VOICE_FORMAT'});
+});

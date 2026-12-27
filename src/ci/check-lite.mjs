@@ -19,8 +19,12 @@ try {
   assert.deepEqual(registry.choices.image,['pi']);
   const {services}=await import(pathToFileURL(join(dir,'bin/harness/service-catalog.js')));
   const ids=new Set(services.map(plugin=>plugin.id));
-  for (const id of ['chatgpt-image','chatgpt-search','deepseek-search','qwen3-tts','openai-compatible','searxng','comfyui','pi'])
+  for (const id of ['chatgpt-image','chatgpt-search','deepseek-search','qwen3-tts','openai-compatible','searxng','comfyui','pi','mcp'])
     assert.ok(ids.has(id),id);
+  const mcp=await import(pathToFileURL(join(dir,'bin/node_modules/@earendil-works/pi-mcp/dist/index.js')));
+  assert.equal(typeof mcp.McpClient,'function');
+  const schema=await import(pathToFileURL(join(dir,'bin/node_modules/@earendil-works/pi-schema/dist/index.js')));
+  assert.ok(schema.compile({type:'object'}).check({}));
   assert.equal(registry.config.providers.speech.plugin,'chatgpt-stt');
   assert.equal(registry.get('audio'),undefined);
   assert.equal(typeof registry.sender('audio'),'function');

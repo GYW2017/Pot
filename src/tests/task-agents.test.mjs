@@ -1,0 +1,331 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdtempSync,readFileSync,rmSync,existsSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {loadConfig} from '../../bin/harness/config.js';
+import {ModelRouter} from '../../bin/harness/models.js';
+import {Harness} from '../../bin/harness/harness.js';
+import {taskCatalog} from '../../bin/harness/tasks/catalog.js';
+import {toolLoop} from '../../bin/harness/tasks/tool-loop.js';
+import {requestSchema} from '../../bin/bridge/protocol.js';
+import {answer,gate} from './role-fixtures.mjs';
+import {offlineCodex} from './codex-fixture.mjs';
+import {tool} from './tool-fixtures.mjs';
+
+const groupId='qq:123:group:a';
+const cfg=()=>({...loadConfig(new URL('../../config/harness.json',import.meta.url)),directWindowMs:0});
+const message=(id,userId='alice',group=groupId)=>({groupId:group,id,userId,mentionedBot:true,text:'查一查今天的天气 '+id});
+const taskCall=()=>tool('delegate_task',{type:'weather',goal:'获取天气',acknowledgement:'我去查天气'});
+const ask=(host,id,user,group)=>host.receive(message(id,user,group),undefined,{reference:'ref_'+id});
+const spec={name:'op_0',description:'private',parameters:{type:'object',properties:{q:{type:'string'}}}};
+function local(t,reuse=true) {
+  const dir=mkdtempSync(join(tmpdir(),'pot-mcp-'));
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const file=join(dir,'calls');
+  const events=()=>existsSync(file)?readFileSync(file,'utf8').trim().split('\n').map(s=>JSON.parse(s)):[];
+  const connection={transport:'stdio',command:process.execPath,
+    args:[fileURLToPath(new URL('./task-mcp-fixture.mjs',import.meta.url)),file]};
+  const raw={types:{weather:{enabled:true,provider:'mcp',description:'公开天气',reuse,
+    options:{connection,tools:['lookup','details']}}}};
+  return {events,raw,types:taskCatalog(raw)};
+}
+
+test('Main chooses only a type. A confirmed receipt precedes discovery, two private MCP calls and a quoted final reply',async t=>{
+  const {events,types}=local(t);
+  const config=cfg(),sent=[],main=[],worker=[];
+  const receipt=Promise.withResolvers(),started=Promise.withResolvers();
+  const models=new ModelRouter(config,'deepseek',{deepseek:{async complete(req){
+    if (req.role==='interest') return gate(true,'直接请求',false,10);
+    const data=JSON.parse(req.content);
+    if (req.role==='task') {
+      worker.push(req);
+      return !req.taskSteps.length ? tool('op_0',{q:'first'}) :
+        req.taskSteps.length===1 ? tool('op_1',{q:JSON.parse(req.taskSteps[0].text).answer}) :
+        {text:'天气已核实'};
+    }
+    main.push(req);
+    return data.toolFeedback ? answer('核实过了') : taskCall();
+  }}});
+  const host=new Harness(config,{models,taskTypes:types,output:{async send(reply){
+    sent.push(reply);
+    if (sent.length===1) {started.resolve();await receipt.promise;}
+  }}});
+  t.after(async()=>{receipt.resolve();await host.stop();});
+  process.env.POT_MCP_TEST_PRIVATE='private';
+  t.after(()=>delete process.env.POT_MCP_TEST_PRIVATE);
+  ask(host,'1');
+  await started.promise;
+  assert.deepEqual(events(),[]);
+  assert.equal(worker.length,0);
+  receipt.resolve();
+  await host.flush();
+  assert.deepEqual(sent.map(r=>[r.sequence,r.reference,r.segments[0].text]),
+    [[1,'ref_1','我去查天气'],[2,'ref_1','核实过了']]);
+  assert.deepEqual(events().filter(e=>e.method==='tools/call').map(e=>[e.params.name,e.params.arguments.q]),
+    [['lookup','first'],['details','row-9']]);
+  assert.equal(events()[0].inherited,false);
+  assert.equal(worker.length,3);
+  assert.equal(JSON.parse(worker[0].content).original,message('1').text);
+  assert.deepEqual(worker[0].tools.map(t=>t.name),['op_0','op_1']);
+  assert.doesNotMatch(JSON.stringify(worker),/private_admin|alice|qq:123/);
+  assert.deepEqual(JSON.parse(main[0].content).taskTypes,[{id:'weather',description:'公开天气'}]);
+  assert.match(main[1].content,/天气已核实/);
+  assert.doesNotMatch(JSON.stringify(main),/SCHEMA_ONLY_IN_TASK|private_admin|row-9|op_0|task-mcp-fixture/);
+  assert.equal(main[1].tools,undefined);
+  for (const [id,user,room] of [['2','alice',groupId],['3','bob',groupId],['4','alice','qq:123:group:b']]) {
+    ask(host,id,user,room);await host.flush();
+  }
+  assert.equal(events().filter(e=>e.boot).length,3);
+  assert.equal(events().filter(e=>e.method==='tools/list').length,3);
+  assert.equal(worker[3].cacheSessionId,worker[0].cacheSessionId);
+  assert.equal(JSON.parse(worker[3].content).previous,'天气已核实');
+  assert.equal(JSON.parse(worker[6].content).previous,undefined);
+  assert.equal(JSON.parse(worker[9].content).previous,undefined);
+  config.tools.reuse['task.weather']=false;
+  ask(host,'5');await host.flush();
+  assert.notEqual(worker[12].cacheSessionId,worker[0].cacheSessionId);
+  assert.equal(JSON.parse(worker[12].content).previous,undefined);
+});
+
+test('MCP is optional. Local schema, configuration, and per-room policy stop unsafe dispatch',async t=>{
+  const {raw,types,events}=local(t,false);
+  const connection=raw.types.weather.options.connection;
+  assert.deepEqual(taskCatalog({types:{}}),[]);
+  assert.throws(()=>taskCatalog({types:{a:{...raw.types.weather,provider:'unknown'}}}));
+  connection.command='relative';
+  assert.throws(()=>taskCatalog(raw));
+  const config=cfg(),calls=[];
+  const models=new ModelRouter(config,'deepseek',{deepseek:{async complete(req){
+    if (req.role==='interest') return gate(true,'直接请求',false,9);
+    calls.push(req);
+    if (req.role==='task') return tool('op_0',{q:5});
+    return req.tools?.some(s=>s.name==='delegate_task') ? taskCall() : answer('普通回复');
+  }}});
+  const host=new Harness(config,{models,taskTypes:types,output:{async send(){}}});
+  t.after(()=>host.stop());
+  config.tools.byGroup[groupId]={deny:['task.weather']};
+  ask(host,'denied');await host.flush();
+  assert.doesNotMatch(JSON.stringify(calls),/公开天气|delegate_task/);
+  assert.deepEqual(events(),[]);
+  delete config.tools.byGroup[groupId];
+  ask(host,'invalid');await host.flush();
+  assert.ok(events().some(e=>e.method==='tools/list'));
+  assert.equal(events().filter(e=>e.method==='tools/call').length,0);
+});
+
+test('an external catalog can be replaced without changing the Main tool. Large catalogs load only selected schemas',async()=>{
+  const entries=Array.from({length:50},(_,i)=>({
+    spec:{...spec,name:'op_'+i},accepts:()=>true,async invoke(){return {data:'answer'};},
+  }));
+  const [type]=taskCatalog({types:{a:{enabled:true,provider:'example',description:'other',options:{}}}},
+    [{id:'example',tasks:()=>({open:async()=>({discover:async()=>entries,close:async()=>{}})})}]);
+  const offers=[];
+  const result=await toolLoop({taskStep:async r=>{
+    offers.push(r.tools?.map(s=>s.name));
+    return offers.length===1 ? tool('select_tools',{names:['op_35']}) :
+      offers.length===2 ? tool('op_35',{q:'x'}) : {text:'done'};
+  }},'id',{goal:'query',type:type.id,original:'request'},undefined,entries,2,AbortSignal.timeout(1000),()=>{},()=>{});
+  assert.equal(result,'done');
+  assert.deepEqual(offers,[['select_tools'],['select_tools','op_35'],undefined]);
+});
+
+test('the real Pi bridge replays a native tool call and result only in an isolated task role',async t=>{
+  const {provider,selection,requests}=await offlineCodex(t);
+  const router=new ModelRouter(cfg(),'deepseek',{'openai-codex':provider},undefined,selection);
+  const task={signal:AbortSignal.timeout(10000),system:'fixture',content:'task-loop-fixture',tools:[spec]};
+  const initial=await router.taskStep(task,()=>{});
+  assert.equal(initial.toolCall.name,'op_0');
+  const step={...initial.toolCall,id:initial.callId,text:'controlled result',isError:false};
+  const final=await router.taskStep({...task,taskSteps:[step]},()=>{});
+  assert.match(final.text,/ok/);
+  assert.deepEqual(requests().at(-1).taskTrace,['function_call','function_call_output']);
+  assert.equal(requestSchema.safeParse({id:'1',method:'complete',params:{
+    provider:'deepseek',model:'x',role:'main',messages:[{role:'user',content:'x'}],taskSteps:[step]}}).success,false);
+});
+
+test('Streamable HTTP discovers only approved tools, validates structured output and never follows redirects',async t=>{
+  const {createServer}=await import('node:http');
+  const {once}=await import('node:events');
+  let redirect=false,wrong=false;
+  const paths=[];
+  const server=createServer(async (req,res)=>{
+    paths.push(req.url);
+    if (redirect) { res.writeHead(302,{location:'/elsewhere'});res.end();return; }
+    if (req.method!=='POST') {res.writeHead(405);res.end();return;}
+    let body='';
+    for await (const chunk of req) body+=chunk;
+    const {method,id,params}=JSON.parse(body);
+    if (id===undefined) {res.writeHead(202);res.end();return;}
+    const result=method==='initialize'?{protocolVersion:params.protocolVersion,capabilities:{tools:{}},serverInfo:{name:'local',version:'1'}}:
+      method==='tools/list'?{tools:[{name:'one',inputSchema:{type:'object'},
+        outputSchema:{type:'object',required:['answer'],properties:{answer:{type:'number'}}}}]}:
+        {content:[],structuredContent:{answer:wrong?'x':42}};
+    res.writeHead(200,{'content-type':'application/json'});
+    res.end(JSON.stringify({jsonrpc:'2.0',id,result}));
+  });
+  server.listen(0,'127.0.0.1');await once(server,'listening');
+  t.after(()=>{server.closeAllConnections();server.close();});
+  const connection={transport:'http',url:'http://127.0.0.1:'+server.address().port+'/mcp'};
+  const [type]=taskCatalog({types:{local:{description:'local',provider:'mcp',enabled:true,options:{connection,tools:['one']}}}});
+  const signal=AbortSignal.timeout(5000);
+  const client=await type.source.open(signal);
+  const [first]=await client.discover(signal);
+  assert.deepEqual(await first.invoke({},signal,()=>{}),{data:{answer:42}});
+  wrong=true;
+  await assert.rejects(first.invoke({},signal,()=>{}),{code:'TASK_PROVIDER'});
+  await client.close();
+  redirect=true;
+  await assert.rejects(type.source.open(signal));
+  assert.ok(paths.every(p=>p==='/mcp'));
+});
+
+test('same-room chat stays live while a task waits; cancellation or revocation cannot post its result',async t=>{
+  for (const mode of ['cancel','withdraw','permission']) {
+    const start=Promise.withResolvers(),finish=Promise.withResolvers();
+    const config=cfg(),sent=[];
+    const types=[{id:'weather',description:'weather',provider:'example',reuse:true,idleMinutes:1,maxSteps:2,timeoutMs:5000,
+      source:{open:async()=>({close:async()=>{},discover:async()=>[{spec,accepts:()=>true,
+        invoke:async(args,signal)=>{start.resolve(signal);await finish.promise;return {data:'do not disclose'};}}]})}}];
+    const models=new ModelRouter(config,'deepseek',{deepseek:{async complete(req){
+      if(req.role==='interest') return gate(true,'直接请求',false,10);
+      if(req.role==='task') return tool('op_0',{q:'request'});
+      return JSON.parse(req.content).triggerIds.at(-1)==='source'?taskCall():answer('另一条消息');
+    }}});
+    const {TaskLedger}=await import('../../bin/harness/tasks/ledger.js');
+    const dir=mkdtempSync(join(tmpdir(),'pot-task-cancel-'));
+    const ledger=new TaskLedger(join(dir,'ledger.sqlite'));
+    const host=new Harness(config,{models,taskTypes:types,ledger,output:{async send(r){sent.push(r);}}});
+    t.after(async()=>{finish.resolve();await host.stop();ledger.close();rmSync(dir,{recursive:true,force:true});});
+    ask(host,'source');
+    const signal=await start.promise;
+    ask(host,'other','bob');
+    await host.scheduler.idle();
+    assert.equal(sent.at(-1).segments[0].text,'另一条消息');
+    const [job]=ledger.list(message('source'));
+    assert.equal(host.delegations.cancel(message('other','bob'),job.id),false);
+    if(mode==='cancel')assert.ok(host.delegations.cancel(message('source'),job.id));
+    if(mode==='withdraw')host.withdraw(groupId,'source','alice');
+    if(mode==='permission')config.tools.disabled.push('task.weather');
+    finish.resolve();
+    await host.flush();
+    if(mode!=='permission') assert.ok(signal.aborted);
+    assert.equal(sent.length,2);
+    if (mode==='withdraw') assert.deepEqual(ledger.list(message('source')),[]);
+  }
+});
+
+test('an expired QQ result goes proactive once, persists only encrypted fallback, and the original requester can reclaim it',async t=>{
+  const {TaskLedger}=await import('../../bin/harness/tasks/ledger.js');
+  const {ModelContexts}=await import('../../bin/admin/model-contexts.js');
+  const {randomBytes}=await import('node:crypto');
+  t.mock.timers.enable({apis:['Date'],now:Date.now()});
+  const dir=mkdtempSync(join(tmpdir(),'pot-task-results-'));
+  const contexts=new ModelContexts(dir,7);
+  contexts.key=randomBytes(32); // synthetic machine key
+  const path=join(dir,'tasks.sqlite'),config=cfg();
+  let ledger=new TaskLedger(path,contexts);
+  const types=local(t,false).types;
+  const sent=[];
+  let count=0;
+  const models=new ModelRouter(config,'deepseek',{deepseek:{async complete(req){
+    if(req.role==='interest') return gate(true,'直接请求',false,10);
+    if(req.role==='task') {
+      if(!req.taskSteps.length) { count++;t.mock.timers.tick(300001);return tool('op_0',{q:'test'}); }
+      return {text:'summary'};
+    }
+    const data=JSON.parse(req.content);
+    if (data.toolFeedback) return answer('sealed test result');
+    if (data.triggerIds.at(-1)==='request') return taskCall();
+    return data.taskRecords?.length ? tool('task_control',{action:'result',index:0}) : answer('没有记录');
+  }}});
+  const build=()=>new Harness(config,{models,ledger,taskTypes:types,output:{async send(r){
+    sent.push(r);
+    if (r.proactive) throw Error('unknown outcome');
+  }}});
+  let host=build();
+  t.after(async()=>{await host.stop();ledger.close();rmSync(dir,{recursive:true,force:true});});
+  host.receive({...message('request'),timestamp:Date.now()},undefined,{reference:'ref'});
+  await host.flush();
+  assert.equal(sent.length,2);
+  assert.equal(sent[1].proactive,true);
+  assert.equal(sent[1].reference,undefined);
+  assert.equal(sent[1].replyToId,undefined);
+  assert.equal(ledger.list(message('request'))[0].delivery,'unconfirmed');
+  await host.stop();ledger.close();
+  assert.ok(!readFileSync(path).includes('sealed test result'));
+  ledger=new TaskLedger(path,contexts);
+  host=build();
+  ask(host,'other','bob');await host.flush();
+  assert.equal(sent.at(-1).segments[0].text,'没有记录');
+  ask(host,'retrieve');await host.flush();
+  assert.equal(sent.at(-1).segments[0].text,'sealed test result');
+  assert.deepEqual(ledger.list(message('request')),[]);
+  assert.equal(count,1);
+});
+
+test('per-tool reuse can turn off the existing WebFetch session without affecting Main',async t=>{
+  const config=cfg(),requests=[];
+  const models=new ModelRouter(config,'deepseek',{deepseek:{async complete(req){
+    if (req.role==='interest') return gate(true,'直接请求',false,10);
+    requests.push(req.cacheSessionId);
+    return JSON.parse(req.content).web?answer('ok'):tool('web_research',{prompt:'node docs'});
+  }}});
+  const host=new Harness(config,{models,research:async()=>({status:'empty',sources:[]}),output:{async send(){}}});
+  t.after(()=>host.stop());
+  for (let i=0;i<4;i++) {
+    if (i===2) config.tools.reuse.web_research=false;
+    ask(host,'m'+i);await host.flush();
+  }
+  assert.equal(requests.length,8);
+  assert.equal(new Set([requests[0],requests[2],requests[4],requests[6]]).size,1);
+  assert.equal(requests[1],requests[3]);
+  assert.notEqual(requests[5],requests[7]);
+});
+
+test('local configuration stays out of the control snapshot and tool reuse survives reload',async t=>{
+  const {ToolSettings}=await import('../../bin/admin/tool-settings.js');
+  const {mainTools}=await import('../../bin/harness/main-tools.js');
+  const {writeFileSync}=await import('node:fs');
+  const {types}=local(t);
+  const dir=mkdtempSync(join(tmpdir(),'pot-agent-settings-'));
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const config=cfg(),file=join(dir,'harness.json');
+  writeFileSync(file,JSON.stringify({tools:config.tools}));
+  const settings=new ToolSettings(config.tools,file,()=>[],()=>({}),mainTools,()=> 'test/main',types,()=> 'test/worker');
+  const first=settings.snapshot();
+  assert.equal(first.reuse.web_research,true);
+  assert.equal(first.reuse.schedule_create,false);
+  assert.equal(first.reuse['task.weather'],true);
+  assert.doesNotMatch(JSON.stringify(first),/fixture\.mjs|node_modules|command|args|\/tmp\/pot-mcp/);
+  settings.save({version:first.version,disabled:[],reuse:{web_research:false,'task.weather':false}});
+  assert.equal(settings.snapshot().reuse.web_research,false);
+  assert.equal(JSON.parse(readFileSync(file,'utf8')).tools.reuse['task.weather'],false);
+  assert.throws(()=>settings.save({version:first.version,disabled:[],reuse:{draw:false}}));
+  assert.throws(()=>settings.save({version:settings.snapshot().version,disabled:[],reuse:{unknown:true}}));
+});
+
+test('interrupted work is not replayed, revocation removes dependent results and repeated calls are stopped',async t=>{
+  const {TaskLedger}=await import('../../bin/harness/tasks/ledger.js');
+  const {sourceKey}=await import('../../bin/shared/storage.js');
+  const dir=mkdtempSync(join(tmpdir(),'pot-task-journal-'));
+  const path=join(dir,'test.sqlite');
+  let ledger=new TaskLedger(path);
+  t.after(()=>{ledger.close();rmSync(dir,{recursive:true,force:true});});
+  const m=message('s');
+  const id=ledger.begin(m,'task.weather',['s']);
+  ledger.mark(id,'running');
+  ledger.link(id,[sourceKey(groupId,'previous')]);
+  ledger.close();
+  ledger=new TaskLedger(path);
+  assert.equal(ledger.list(m)[0].state,'interrupted');
+  assert.ok(ledger.revoke(groupId,[sourceKey(groupId,'previous')]));
+  assert.deepEqual(ledger.list(m),[]);
+  let calls=0;
+  await assert.rejects(toolLoop({taskStep:async()=>tool('op_0',{q:'again'})},'id',
+    {goal:'q',original:'q',type:'a'},undefined,[{spec,accepts:()=>true,invoke:async()=>{
+      calls++;return {data:'ok'};
+    }}],4,AbortSignal.timeout(1000),()=>{},()=>{}),{code:'TASK_REPEAT'});
+  assert.equal(calls,1);
+});

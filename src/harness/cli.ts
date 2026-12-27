@@ -1,3 +1,4 @@
+import { loadTaskTypes } from './tasks/catalog.js';
 import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { prepareDelivery } from './content/outgoing.js';
@@ -82,6 +83,7 @@ async function run() {
     let onlineSince=Date.now();
     const bot = new Harness(config, {
       onlineSince:()=>onlineSince,
+      taskTypes:receiveOnly ? [] : loadTaskTypes(resolve(dirname(file),'task-agents.local.json')),
       archive, models, schedules, stickers, memory: knowledge, search: knowledge,
       documents,canSendMedia:kind=>!!content?.sender(kind),
       messages: onebot ? new InMemoryMessages(256) : undefined,
@@ -102,10 +104,13 @@ async function run() {
       },
     });
     if (archive) archive.onReplayBlocked=(group,blocked)=>schedules?.holdForRecall(group,blocked);
-    if (archive) archive.onHidden=(group,ids,owner)=>{
+    // A receive-only process has no durable consumers. Keep receipts on
+    // disk for the next session that opens the sticker and timer stores.
+    if (archive && stickers && schedules) archive.onHidden=(group,ids,owner)=>{
       const live=bot.purgeSources(group,ids);
-      for (const id of live) stickers?.withdraw(group,id);
-      return schedules?.withdrawLinked(group,ids,live,owner);
+      const cleaned=stickers.withdrawSources(group,ids);
+      const timers=schedules.withdrawLinked(group,ids,live,owner);
+      return cleaned && timers!==false;
     };
     if (onebot) {
       const controller = new AbortController();

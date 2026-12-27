@@ -39,7 +39,7 @@ try {
     const pkg = JSON.parse(readFileSync('bin/node_modules/' + name + '/package.json','utf8'));
     for (const child of Object.keys(pkg.dependencies ?? {})) include(child);
   }
-  for (const root of ['saxes','yauzl','pdfjs-dist']) include(root);
+  for (const root of ['saxes','yauzl','pdfjs-dist','@earendil-works/pi-mcp']) include(root);
   for (const dep of [...parsers, 'ws', 'zod', 'sharp', '@img', 'semver', 'detect-libc', ...wasm, '@mixmark-io/domino', 'silk-wasm', 'https-proxy-agent', 'agent-base', 'proxy-agent-negotiate', 'debug', 'ms',
     '@tencent-connect/qqbot-connector', 'qrcode-terminal', 'uqr']) {
     const from = 'bin/node_modules/' + dep;

@@ -228,17 +228,26 @@ export class StickerIndex {
       .get(source) as unknown as StickerRow|undefined;
   }
 
-  withdraw(source:string) {
-    if (!this.exists) return;
-    const row=this.db.prepare('SELECT scope,digest FROM sources WHERE source=?').get(source);
-    if (!row) return;
-    const {scope,digest}=row as {scope:string;digest:string};
-    this.change(()=>{
-      this.db.prepare('DELETE FROM sources WHERE source=?').run(source);
-      this.db.prepare('UPDATE stickers SET seen=seen-1 WHERE scope=? AND digest=?').run(scope,digest);
-    });
-    const sticker=this.find(scope,digest);
-    if (sticker && !sticker.seen) return sticker;
+  // Remove each affected grant in its own transaction. If the last
+  // file cannot be unlinked, its source must remain available for replay.
+  withdrawSources(scope:string,sources:readonly string[],unlink:(digest:string,format:Format)=>void) {
+    if (!this.exists || !sources.length) return false;
+    const keys=JSON.stringify(sources);
+    const rows=this.db.prepare('SELECT DISTINCT s.digest,s.format FROM sources r JOIN stickers s USING(scope,digest) '+
+      'WHERE r.scope=? AND r.source IN (SELECT value FROM json_each(?))').all(scope,keys) as {digest:string;format:Format}[];
+    for (const {digest,format} of rows) {
+      this.change(()=>{
+        const removed=this.db.prepare('DELETE FROM sources WHERE scope=? AND digest=? AND source IN (SELECT value FROM json_each(?))')
+          .run(scope,digest,keys);
+        if (!removed.changes) return;
+        if (this.db.prepare('SELECT 1 FROM sources WHERE scope=? AND digest=? LIMIT 1').get(scope,digest)) {
+          this.db.prepare('UPDATE stickers SET seen=seen-? WHERE scope=? AND digest=?').run(removed.changes,scope,digest);
+        } else {
+          this.dropGrant(scope,digest,()=>unlink(digest,format));
+        }
+      });
+    }
+    return !!rows.length;
   }
 
   trimUsage(now:number) {
@@ -269,13 +278,15 @@ export class StickerIndex {
       Math.max(row.lastUsed??0,row.retentionAt??row.created)>now-unusedMs;
   }
 
+  private dropGrant(scope:string,digest:string,unlink:()=>void) {
+    this.db.prepare('DELETE FROM stickers WHERE scope=? AND digest=?').run(scope,digest);
+    if (!this.db.prepare('SELECT 1 FROM stickers WHERE digest=?').get(digest)) {
+      this.db.prepare('DELETE FROM sticker_files WHERE digest=?').run(digest);
+      unlink();
+    }
+  }
+
   remove(row:Pick<StickerRow,'scope'|'digest'|'format'>,unlink:()=>void) {
-    this.change(()=>{
-      this.db.prepare('DELETE FROM stickers WHERE scope=? AND digest=?').run(row.scope,row.digest);
-      if (!this.db.prepare('SELECT 1 FROM stickers WHERE digest=?').get(row.digest)) {
-        this.db.prepare('DELETE FROM sticker_files WHERE digest=?').run(row.digest);
-        unlink();
-      }
-    });
+    this.change(()=>this.dropGrant(row.scope,row.digest,unlink));
   }
 }

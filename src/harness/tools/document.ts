@@ -51,7 +51,7 @@ async function send(host:ChatHost,file:string|DocumentSegment,signal:AbortSignal
 
 export function registerDocuments(tools:MainToolRegistry) {
   tools.register({
-    name:'document_read',title:'读取本人附件',
+    agent:{reuse:true},name:'document_read',title:'读取本人附件',
     description:'仅在提问者主动要求阅读、总结或查找文档时，从 documents 选本人资源 id。source 与 attachment 均从 0 开始。query 定位短语，PDF 可指定 page（从 1 开始）。TXT、Markdown、CSV、JSON、PDF、DOCX，仅提取文本。禁止读取本机路径或外部链接。',
     schema:z.strictObject({id,query:z.string().trim().min(1).max(80).optional(),page:z.int().min(1).max(120).optional()}),
     isAvailable:t=>!!t.documentEnabled && t.documentReadEnabled!==false && !!t.documentOptions?.length,

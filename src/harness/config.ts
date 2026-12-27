@@ -35,6 +35,7 @@ export function initLocalConfig(folder: string) {
     enabled:false,provider:defaultVoice?.id,profiles:{},port:defaultVoice?.voice?.defaultPort,voice:'',timeoutSeconds:60,
   });
   createMissing(resolve(folder, 'content.local.json'), contentDefaults);
+  createMissing(resolve(folder,'task-agents.local.json'),{types:{}});
   createMissing(resolve(folder,'search.local.json'), Object.fromEntries(services.filter(s=>s.localSearch).map(s=>[s.id,null])));
   createMissing(resolve(folder, 'qq-network.json'), { proxy: 'direct' });
   createMissing(resolve(folder, 'comfyui.json'), {

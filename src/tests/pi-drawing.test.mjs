@@ -126,14 +126,14 @@ function chat({decide,observe=false,failAck=false}={}){
 }
 const draw=(source=0,mode='generate')=>({text:'我来画！',draw:{source,mode,prompt:'戴帽子的小猫'}});
 
-test('an aggregated delegation targets the selected speaker, quotes once and never submits an invalid retry',async()=>{
+test('an aggregated delegation targets the selected speaker, quotes the same source twice and never submits an invalid retry',async()=>{
   const {bot,sent,jobs,requests,receive}=chat({decide:(data,i)=>i===1?draw(12):i===2?draw():{text:'知道啦'}});
   receive('1','帮我画只小猫',{reference:'ref1'});
   receive('2','天气还行',{reference:'ref2'});
   await bot.flush();
   assert.equal(jobs.length,1);
   assert.deepEqual(jobs[0],{messageId:'1',groupId:'room',userId:'u1',prompt:'戴帽子的小猫'});
-  assert.deepEqual(sent.map(r=>[r.replyToId,r.sequence,r.reference]),[['1',1,'ref1'],['1',2,undefined]]);
+  assert.deepEqual(sent.map(r=>[r.replyToId,r.sequence,r.reference]),[['1',1,'ref1'],['1',2,'ref1']]);
   assert.equal(sent[0].segments[0].text,'我来画！');
   assert.equal(sent[1].segments[1].data,generated);
   assert.deepEqual(requests.map(r=>r.role),['interest','main','main','main']);

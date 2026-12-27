@@ -101,7 +101,8 @@ export const configSchema = personaSchema.extend({
 export type Config = z.infer<typeof configSchema>;
 
 export interface ModelRequest {
-  role: Role | 'vision' | 'detail' | 'compact' | 'mainCompact' | 'web' | 'personality' | 'outbound' | 'stt';
+  role: Role | 'vision' | 'detail' | 'compact' | 'mainCompact' | 'web' | 'personality' | 'outbound' | 'stt' | 'task';
+  taskSteps?:import('../shared/tool-contract.js').TaskStep[];
   webSearch?: true;
   tools?:import('../shared/tool-contract.js').ToolSpec[];
   onProgress?: () => void;
@@ -122,6 +123,7 @@ export interface ModelRequest {
 export interface ModelResult {
   text: string;
   toolCall?: import('../shared/tool-contract.js').ToolCall;
+  callId?:string;
   declaredTools?: string[];
   // Local comparison only. The provider's reported cache reads remain authoritative.
   historyPrefix?: {

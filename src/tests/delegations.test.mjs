@@ -247,10 +247,10 @@ test('recall cancels a delegated source, ignores unrelated notices and preserves
     assert.doesNotMatch(JSON.stringify(host.gateHistories.get('room').snapshot()),/问题web-target|问题later/);
   });
 
-test('private lookup quotes its original prompt once and omits the reference on the follow-up',async()=>{
+test('private lookup quotes the original prompt on receipt and on-time delivery',async()=>{
   const {host,sent}=fixture({research:async()=>({status:'empty',sources:[]})});
   host.receive(message('web',{groupId:'qq:123:friend:one',explicit:true}),undefined,{reference:'private-ref'});
   await host.flush();
-  assert.deepEqual(sent.map(r=>[r.sequence,r.reference]),[[1,'private-ref'],[2,undefined]]);
+  assert.deepEqual(sent.map(r=>[r.sequence,r.reference]),[[1,'private-ref'],[2,'private-ref']]);
   await host.stop();
 });

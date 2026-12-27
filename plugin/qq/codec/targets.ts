@@ -23,7 +23,7 @@ export class ReplyTargets {
     const key=JSON.stringify([reply.groupId,reply.replyToId]);
     const found=this.events.peek(key);
     const entry=!reply.proactive && found && found.until>Date.now() ? found : undefined;
-    const reference=reply.proactive || reply.sequence===2 ? undefined :
+    const reference=reply.proactive ? undefined :
       reply.reference ?? (reply.groupId.includes(':friend:') ? entry?.reference : undefined);
     return {
       reference:reference && /^[\w+/=-]{1,512}$/.test(reference) ? reference : undefined,

@@ -8,7 +8,7 @@ import type { DrawingQueues } from '../drawings.js';
 import type { HarnessPorts, SelectedTurn } from '../ports.js';
 import type { Outcome } from '../scheduler.js';
 import { BridgeError } from '../../shared/errors.js';
-import { passiveUntil } from '../qq-reply.js';
+import { passiveUntil,resultTarget } from '../qq-reply.js';
 
 type DrawingPorts = Pick<HarnessPorts, 'models' | 'output' | 'gateOnly' | 'canDraw' | 'drawingImages'>;
 
@@ -20,6 +20,7 @@ export class DrawingHandler {
     readonly queues: DrawingQueues,
     private readonly history: Pick<Conversations, 'mainFor' | 'delivered'>,
     private readonly images: Pick<ImagePreparation, 'register' | 'describeLater'>,
+    private readonly agents:import('../tasks/agent.js').TaskAgents,
   ) {}
   private async indexImage(message: Message, data: Buffer, signal: AbortSignal) {
     const cache = this.ports.drawingImages;
@@ -99,16 +100,11 @@ export class DrawingHandler {
       if (sequence === 2) await this.queues.waitForTransport(abort);
       abort.throwIfAborted();
       if (!allowed()) return;
-      checkWindow();
+      if (sequence===1) checkWindow();
+      const target=sequence===2 ? resultTarget(groupId,id,timestamp,access?.reference) :
+        {replyToId:id,sequence,reference:quote ? access?.reference : undefined};
       const receipt = await this.ports.output.send(
-        {
-          groupId,
-          replyToId: id,
-          sourceIds: [id],
-          segments,
-          sequence,
-          reference: quote ? access?.reference : undefined,
-        },
+        {groupId,...target,sourceIds:[id],segments},
         abort,
       );
 
@@ -173,7 +169,6 @@ export class DrawingHandler {
       async (image, abort) => {
         abort.throwIfAborted();
         if (!allowed()) return;
-        checkWindow();
         if (!image) {
           const failure =
             loadReference && !prepared.referenceImage
@@ -189,6 +184,7 @@ export class DrawingHandler {
         await send(segments, 2, abort, false, caption?.description);
       },
       delegation ? loadReference : undefined,
+      (abort,render)=>this.agents.run('draw',request,abort,render),
     );
     if (ticket.status === 'cooldown') return 'skipped';
     if (ticket.status === 'unavailable') {

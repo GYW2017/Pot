@@ -77,6 +77,29 @@ export class ModelContexts {
     return [hex.slice(0,8),hex.slice(8,12),hex.slice(12,16),hex.slice(16,20),hex.slice(20)].join('-');
   }
 
+  // Task receipts have their own authenticated domain. Never write a
+  // plaintext substitute when machine protection is unavailable.
+  sealTask(id:string,text:string) {
+    const key=this.unlock();
+    if (!key) return;
+    const iv=randomBytes(12);
+    const cipher=createCipheriv('aes-256-gcm',key,iv);
+    cipher.setAAD(Buffer.from('Pot/task/v1/'+id));
+    const data=Buffer.concat([cipher.update(text,'utf8'),cipher.final()]);
+    return Buffer.concat([iv,cipher.getAuthTag(),data]);
+  }
+
+  openTask(id:string,bytes:Uint8Array) {
+    const key=this.unlock();
+    if (!key || bytes.length<29 || bytes.length>32768) return;
+    try {
+      const decipher=createDecipheriv('aes-256-gcm',key,bytes.subarray(0,12));
+      decipher.setAAD(Buffer.from('Pot/task/v1/'+id));
+      decipher.setAuthTag(bytes.subarray(12,28));
+      return Buffer.concat([decipher.update(bytes.subarray(28)),decipher.final()]).toString('utf8');
+    } catch {return;}
+  }
+
   private path(id: string) { return join(this.folder,id+'.bin'); }
 
   open(group: string, role: Timeline) {

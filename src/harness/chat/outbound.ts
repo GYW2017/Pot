@@ -53,7 +53,7 @@ export function reviewedOutput(policy:ToolPolicy, ports:Ports):OutputAdapter {
       beforeDelivery?.();
       // Live chat guards can run again after uploads. A scheduled commit
       // callback must only run once, even if a custom tool supplies media.
-      const recheck=!!beforeDelivery && !reply.proactive && !!reply.sourceIds?.length && reply.segments.some(
+      const recheck=!!beforeDelivery && !!reply.sourceIds?.length && reply.segments.some(
         s=>s.type==='mention' || (s.type==='image' && s.sticker));
       return ports.output.send(reply,signal,recheck ? beforeDelivery : undefined);
     },
