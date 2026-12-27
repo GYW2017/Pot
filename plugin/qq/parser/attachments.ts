@@ -1,10 +1,10 @@
 import { mediaType, type MediaSegment } from '../../../shared/content.js';
-import type { AssetRef, ImageSource } from '../../../shared/channel.js';
+import type { AssetRef, ImageSource, SegmentOrigin } from '../../../shared/channel.js';
 import { attachmentName, inputBytes, inputFormat, type DocumentSource } from '../../../shared/documents.js';
 import { imageUrl } from '../media-url.js';
 import { attachment, type Attachment } from './schema.js';
 
-type ContentParser = (raw:Attachment, asset:AssetRef) => void;
+type ContentParser = (raw:Attachment, asset:AssetRef, origin:SegmentOrigin) => void;
 const mime = /^[a-z0-9][a-z0-9!#$&^_.+-]*(?:\/[a-z0-9][a-z0-9!#$&^_.+-]*)?$/;
 
 // Keep download handles outside Message. Registering a handle performs no I/O.
@@ -33,10 +33,10 @@ export class Attachments {
     voice: (_, asset) => {
       asset.description='语音不支持解析';
     },
-    file: (raw, asset) => {
+    file: (raw, asset, origin) => {
       const format=inputFormat(attachmentName(raw.filename,raw.file_name),asset.kind);
       if (!format) asset.description='文件不支持解析';
-      else if (asset.path || asset.quoted) asset.description='嵌套文件不支持解析';
+      else if (origin!=='author') asset.description='嵌套文件不支持解析';
       else if ((raw.size ?? 0)>inputBytes) asset.description='文件超出读取上限';
       else {
         try {
@@ -47,7 +47,7 @@ export class Attachments {
     },
   };
 
-  add(input:unknown, path:string, quoted:boolean, skipInline=false) {
+  add(input:unknown, path:string, origin:SegmentOrigin, skipInline=false) {
     if (this.assets.length>=32) { this.clipped=true; return; }
     const raw=attachment.safeParse(input).data ?? {};
     const type=raw.content_type?.split(';',1)[0]?.trim().toLowerCase() || 'file';
@@ -57,9 +57,9 @@ export class Attachments {
         (skipInline || (path && this.urls.get(raw.url)===path))) return;
     const asset:AssetRef = {id:this.id+'.'+this.assets.length,kind};
     if (path) asset.path=path;
-    if (quoted) asset.quoted=true;
-    this.parsers[media](raw,asset);
+    if (origin==='quoted' || origin==='forwarded') asset.quoted=true;
+    this.parsers[media](raw,asset,origin);
     this.assets.push(asset);
-    return {type:media,assetId:asset.id,...(path && {path})};
+    return {type:media,origin,assetId:asset.id,...(path && {path})};
   }
 }

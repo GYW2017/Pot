@@ -505,3 +505,131 @@ test('QQ controller downloads an offered document only after a receipt and sends
   assert.doesNotMatch(JSON.stringify([messages,panel.snapshot()]),/fixture document body|fixture-export|doc-token|rkey=hidden/);
   assert.ok(JSON.stringify(messages).includes('file'));
 });
+
+test('C2C references and native group mentions flow from scoped gateway events through Main', {timeout:16000},async t=>{
+  const {tool}=await import('./tool-fixtures.mjs');
+  const dir=mkdtempSync(join(tmpdir(),'pot-qq-mentions-'));
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const posts=[],prompts=[];
+  const server=await localQQ(t,async(req,res)=>{
+    if(req.url==='/app/getAppAccessToken')return res.end('{"access_token":"offline","expires_in":300}');
+    if(req.url==='/gateway')return res.end('{"url":"wss://api.bot.qq.com/"}');
+    if(!req.url.endsWith('/messages'))return res.end('{}');
+    let data='';
+    for await(const chunk of req)data+=chunk;
+    posts.push([req.url,JSON.parse(data)]);
+    res.end(JSON.stringify({id:'receipt-'+posts.length,ext_info:{ref_idx:'sent-'+posts.length}}));
+  });
+  if(!server)return;
+  const ws=new WebSocketServer({server});
+  let peer;
+  ws.on('connection',socket=>{
+    peer=socket;
+    socket.on('message',frame=>socket.send(JSON.stringify(JSON.parse(frame).op===2 ?
+      {op:0,t:'READY',s:1,d:{session_id:'test',user:{username:'test'}}}:{op:11})));
+    socket.send(JSON.stringify({op:10,d:{heartbeat_interval:30000}}));
+  });
+  const config={...loadConfig(new URL('../../config/harness.json',import.meta.url)),directWindowMs:0};
+  const models=new ModelRouter(config,'deepseek',{deepseek:{async complete(req){
+    const data=JSON.parse(req.content);
+    prompts.push(data);
+    if(req.role==='interest')return {text:'{"g":[true,"直接请求",10]}'};
+    if(req.role!=='main')return {text:'{"summary":"","sourceIndexes":[]}'};
+    if (data.triggerIds[0]==='dm') {
+      assert.ok(!req.tools?.some(t=>t.name==='reply_mention'));
+      return {text:'{"text":"1 < 2"}'};
+    }
+    if(data.triggerIds[0]==='ambiguous'){
+      assert.ok(!data.mentionOptions[0].mentioned);
+      return {text:'{"text":"请指定一个人"}'};
+    }
+    assert.ok(req.tools.some(t=>t.name==='reply_mention'));
+    return tool('reply_mention',{source:0,target:data.triggerIds[0]==='group'?'sender':'mentioned',text:'收到'});
+  }}});
+  const panel=new Controller({config,models,allowSend:true,initialUrl:'ws://127.0.0.1:6700/',file:join(dir,'admin.local.json')});
+  t.after(async()=>{await panel.shutdown();for(const c of ws.clients)c.terminate();ws.close();});
+  async function wait(predicate) {
+    for(let i=0;i<250 && !predicate();i++)await delay(10);
+    assert.ok(predicate());
+  }
+  await panel.action('qq-connect',{appId:'123',appSecret:'offline'});
+  await wait(()=>panel.snapshot().phase==='online');
+  await panel.action('qq-access',{groups:['G'],friends:['private-user-opaque']});
+  await panel.action('send-mode',{enabled:true});
+  const push=(id,mentions=[])=>peer.send(JSON.stringify({op:0,s:posts.length+2,
+    t:id==='dm'?'C2C_MESSAGE_CREATE':'GROUP_AT_MESSAGE_CREATE',
+    d:{id,timestamp:new Date().toISOString(),group_openid:'G',
+      author:{user_openid:'private-user-opaque',member_openid:'group-user-opaque'},
+      message_scene:{ext:['msg_idx=REFIDX_'+id+'==']},mentions:mentions.map(member_openid=>({member_openid})),
+      content:id==='dm'?'比较':'提醒一下'+mentions.map(m=>'<@'+m+'>').join('')}}));
+  push('dm');await wait(()=>panel.snapshot().counts.sent===1);
+  push('group');await wait(()=>panel.snapshot().counts.sent===2);
+  push('target',['third-opaque-user']);await wait(()=>panel.snapshot().counts.sent===3);
+  push('ambiguous',['third-opaque-user','fourth-opaque-user']);await wait(()=>panel.snapshot().counts.sent===4);
+  assert.deepEqual(posts[0],['/v2/users/private-user-opaque/messages',{msg_type:0,msg_id:'dm',msg_seq:1,
+    content:'1 < 2',message_reference:{message_id:'REFIDX_dm=='}}]);
+  for(const [i,id,member] of [[1,'group','group-user-opaque'],[2,'target','third-opaque-user']]){
+    assert.deepEqual(posts[i],['/v2/groups/G/messages',{msg_type:2,msg_id:id,msg_seq:1,
+      message_reference:{message_id:'REFIDX_'+id+'=='},markdown:{content:'<qqbot-at-user id="'+member+'" /> 收到'}}]);
+  }
+  assert.equal(posts[3][1].msg_type,0);
+  assert.doesNotMatch(JSON.stringify(prompts),/opaque|REFIDX|qqbot-at-user/);
+});
+
+test('multi-image replies use real signed PUT and one Markdown post, preserving order and scoped reuse',async t=>{
+  const {createHash}=await import('node:crypto');
+  const sharp=createRequire(new URL('../../bin/package.json',import.meta.url))('sharp');
+  const second=await sharp({create:{width:12,height:15,channels:3,background:'blue'}}).png().toBuffer();
+  const events=[],posts=[],uploads=new Map();
+  const server=await localQQ(t,async(req,res)=>{
+    const chunks=[];
+    for await (const chunk of req) chunks.push(chunk);
+    const bytes=Buffer.concat(chunks);
+    if(req.url==='/app/getAppAccessToken')return res.end('{"access_token":"fixture","expires_in":300}');
+    if(req.method==='PUT'){
+      assert.equal(req.headers.host,'fixture-123.cos.ap-guangzhou.myqcloud.com');
+      assert.equal(req.headers.authorization,undefined);
+      const prepared=uploads.get(req.url.slice(1));
+      assert.equal(req.headers['content-type'],prepared.content_type);
+      assert.equal(prepared.file_size,bytes.length);
+      assert.equal(prepared.sha1,createHash('sha1').update(bytes).digest('hex'));
+      const md5=createHash('md5').update(bytes).digest('hex');
+      assert.equal(prepared.md5,md5);
+      events.push('put');
+      return res.writeHead(200,{etag:'"'+md5+'"'}).end();
+    }
+    assert.equal(req.headers.authorization,'QQBot fixture');
+    const body=JSON.parse(bytes);
+    if(req.url==='/v2/media-images/prepare'){
+      events.push('prepare');
+      const upload_id='img'+uploads.size;
+      uploads.set(upload_id,body);
+      return res.end(JSON.stringify({upload_id,presigned_url:'https://fixture-123.cos.ap-guangzhou.myqcloud.com/'+upload_id}));
+    }
+    if(req.url==='/v2/media-images/complete'){
+      assert.equal(uploads.get(body.upload_id).md5,body.md5);
+      events.push('complete');
+      return res.end(JSON.stringify({url:'qqbot-media://image/v1/'+body.upload_id,image_id:body.upload_id}));
+    }
+    assert.match(req.url,/^\/v2\/(users|groups)\/\w+\/messages$/);
+    events.push('message');
+    posts.push(body);
+    return res.end('{"id":"confirmed"}');
+  });
+  if(!server)return;
+  const gateway=new QQGateway({appId:'123',appSecret:'offline'},{allowReply:()=>true});
+  t.after(()=>gateway.close());
+  const send=groupId=>gateway.send({groupId,replyToId:'ask',sourceIds:['ask'],reference:'ref',segments:[
+    {type:'text',text:'甲'},{type:'image',data:png},{type:'text',text:'乙'},{type:'image',data:second},
+    {type:'text',text:'丙'},
+  ]},AbortSignal.timeout(5000));
+  await send('qq:123:group:G');
+  assert.deepEqual(events,['prepare','put','complete','prepare','put','complete','message']);
+  const expected='甲![图片 #1px #1px](qqbot-media://image/v1/img0)乙![图片 #12px #15px](qqbot-media://image/v1/img1)丙';
+  assert.deepEqual(posts[0],{msg_id:'ask',msg_seq:1,msg_type:2,markdown:{content:expected},message_reference:{message_id:'ref'}});
+  await send('qq:123:group:G');
+  assert.equal(uploads.size,2);
+  await send('qq:123:friend:U');
+  assert.equal(uploads.size,4);
+  assert.equal(posts.length,3);
+});

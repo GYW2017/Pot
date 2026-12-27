@@ -1,3 +1,4 @@
+import { inlineText } from '../../shared/reply-content.js';
 import { untilAborted } from '../../shared/abort.js';
 import { BridgeError } from '../../shared/errors.js';
 import type { OutputAdapter, Segment } from '../contracts.js';
@@ -9,9 +10,9 @@ import { containsCredentials } from '../../shared/sensitive-text.js';
 type Ports=Pick<HarnessPorts,'output'|'models'|'onReview'|'canReply'|'gateOnly'>;
 
 function outgoingText(segments:Segment[]) {
-  return segments.map(s=>s.type==='text' ? s.text : s.type==='voice' ? s.transcript ?? '' :
+  return segments.map(s=>inlineText(s) ?? (s.type==='voice' ? s.transcript ?? '' :
     s.type==='document' ? s.name+'\n'+s.data.toString('utf8') :
-    s.type==='image' && s.sticker ? '〔表情包描述〕'+s.sticker.description : '').join('');
+    s.type==='image' && s.sticker ? '〔表情包描述〕'+s.sticker.description : '')).join('');
 }
 
 async function review(ports:Ports, text:string, signal:AbortSignal, document:boolean):Promise<ReviewVerdict|'unavailable'> {
@@ -50,7 +51,11 @@ export function reviewedOutput(policy:ToolPolicy, ports:Ports):OutputAdapter {
         }
       }
       beforeDelivery?.();
-      return ports.output.send(reply,signal);
+      // Live chat guards can run again after uploads. A scheduled commit
+      // callback must only run once, even if a custom tool supplies media.
+      const recheck=!!beforeDelivery && !reply.proactive && !!reply.sourceIds?.length && reply.segments.some(
+        s=>s.type==='mention' || (s.type==='image' && s.sticker));
+      return ports.output.send(reply,signal,recheck ? beforeDelivery : undefined);
     },
   };
 }

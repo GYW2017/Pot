@@ -316,12 +316,12 @@ export class StickerLibrary implements StickerProvider {
     catch {this.warn();return [];}
   }
 
-  async pick(group:string,mood:string,signal:AbortSignal):Promise<StickerChoice|undefined> {
+  async pick(group:string,mood:string,signal:AbortSignal,exclude?:ReadonlySet<string>):Promise<StickerChoice|undefined> {
     signal.throwIfAborted();
     if (!this.available(group)) return;
     const scope=hash(group);
     const history=this.recent.get(scope) ?? [];
-    const candidates=this.index.matches(scope,mood,this.now()).map(row=>{
+    const candidates=this.index.matches(scope,mood,this.now()).filter(row=>!exclude?.has(row.digest)).map(row=>{
       const hot=1+Math.min(10,row.seen)*0.08;
       const weight=row.score*hot*(row.favorite ? 2 : 1)*(row.scope===scope ? 1.3 : 1);
       return {row,priority:(history.includes(row.digest) ? 0.1 : 1)*weight*(1+Math.random())};

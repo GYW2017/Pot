@@ -231,6 +231,7 @@ export class AdminEvents {
         INVALID_MODEL_OUTPUT: '模型输出未通过校验，已停止本轮处理。',
         QQ_REPLY_EXPIRED: '原消息回复窗口已过，请重新提交请求。',
         QQ_UPLOAD_850019: 'QQ 拒绝了图片格式，图片未发送。',
+        QQ_MATERIAL: 'QQ 图文素材上传未完成，未投递图文消息。',
         QQ_SEND_850019: 'QQ 拒绝了富媒体文件格式，未重复发送。',
       };
       const gate = task.gateFailure;

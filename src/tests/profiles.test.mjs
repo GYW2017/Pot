@@ -1387,3 +1387,14 @@ test('a transient profile transport failure defers pending work by the provider 
   await panel.live.background.idle();
   assert.equal(panel.profileDetail(target).revision,1);
 });
+
+test('opaque voice and video alone do not add empty member profile events',t=>{
+  const store=new GroupProfiles(profileDir(),group,6,7);
+  t.after(()=>store.close());
+  for(const kind of ['voice','video/mp4']) {
+    const m={...input(kind,''),attachments:[{id:'a',kind}]};
+    assert.equal(store.append(m,undefined,now),false);
+  }
+  assert.ok(store.append({...input('typed'),attachments:[{id:'a',kind:'voice'}]},undefined,now));
+  assert.equal(store.detail(key).pending,1);
+});

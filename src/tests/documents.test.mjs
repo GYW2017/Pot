@@ -392,3 +392,44 @@ test('OneBot unsupported file action on a local WebSocket results in one text fa
   assert.deepEqual(frames.map(x=>x.action),['upload_group_file','send_group_msg']);
   assert.match(frames[1].params.message[1].data.text,/平台没有接受文件上传/);
 });
+
+test('parallel and card-caption questions read only current-session documents, including a previous upload',async t=>{
+  const loads=[];
+  const {ask,requests}=chat(t,input=>{
+    const id=input.documents?.[0]?.id;
+    return id ? tool('document_read',{id}) : {text:'{"text":"好"}'};
+  },{load:async raw=>{loads.push(raw.id);return pdf('project overview');}});
+  const file={url,filename:'notes.pdf',content_type:'application/pdf'};
+  const event=(id,extra,user='alice')=>translate('123','GROUP_AT_MESSAGE_CREATE',{
+    id,group_openid:'G',timestamp:new Date().toISOString(),author:{member_openid:user},...extra});
+  const send=({message,sender})=>ask(message,sender.documents);
+  const caption=event('original',{message_type:0,content:'总结这份文档',ark_data:{},attachments:[file]});
+  await send(caption);
+  assert.deepEqual(loads,['original.0']);
+  const follow={message_type:101,msg_elements:[{content:'再读一次刚才的文档'},{attachments:[{content_type:'image/png'}]}]};
+  await send(event('other',follow,'bob'));
+  assert.equal(loads.length,1);
+  await send(event('follow',follow));
+  assert.deepEqual(loads,['original.0','original.0']);
+  const parallel=event('new',{message_type:101,msg_elements:[
+    {content:'总结这个 PDF'}, {attachments:[file]},
+  ]});
+  assert.equal(parallel.sender.documents[0].format,'pdf');
+  const start=requests.length;
+  await send(parallel);
+  assert.ok(requests[start].input.gateOptions.includes('document'));
+  assert.equal(requests[start+1].input.documents.length,1);
+  assert.equal(loads.at(-1),'new.0');
+  assert.equal(loads.length,3);
+  for (const type of [102,103]) {
+    const hidden=event('embedded-'+type,{message_type:101,msg_elements:[
+      {content:'读取这份文档'}, {message_type:type,msg_elements:[{attachments:[file]}]},
+    ]});
+    assert.equal(hidden.sender.documents,undefined);
+    await send(hidden);
+  }
+  await send(event('invalid',{message_type:101,msg_elements:[{content:'这是新文件'},
+    {attachments:[{...file,filename:'notes.exe'}]}]}));
+  assert.equal(loads.length,3);
+  assert.doesNotMatch(JSON.stringify(requests),/rkey|notes\.pdf|multimedia\.nt/);
+});

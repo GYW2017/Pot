@@ -30,6 +30,8 @@ export interface HarnessPorts {
   onlineSince?: () => number;
   output: OutputAdapter;
   notifyModelUnavailable?:(message:Message,signal:AbortSignal,reason?:'gate-output')=>Promise<void>;
+  // Optional inbound audio capability. No provider is installed by default.
+  audioAnalysis?: import('../shared/audio.js').AudioAnalysisProvider;
   voice?: VoiceProvider;
   stickers?: StickerProvider;
   documents?:import('./documents/store.js').SessionDocuments;

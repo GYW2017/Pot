@@ -1,5 +1,5 @@
 import { isModelUnavailable } from './models/failures.js';
-import { BridgeError, ImageUploadRejected } from '../shared/errors.js';
+import { BridgeError, ImageUploadRejected, MaterialUploadRejected } from '../shared/errors.js';
 import { maxBackgroundRequests } from '../shared/model-contract.js';
 import type { Message, Segment, VoiceProvider } from './contracts.js';
 import { Scheduler, type Outcome, type Task } from './scheduler.js';
@@ -182,7 +182,7 @@ export class Delegations {
           await task.send(reply.segments,abort,2,undefined,reply.beforeDelivery);
         } catch (error) {
           const fallback=reply.fallback;
-          const rejectedSticker=error instanceof ImageUploadRejected && reply.segments.some(s=>s.type==='image' && s.sticker);
+          const rejectedSticker=(error instanceof ImageUploadRejected || error instanceof MaterialUploadRejected) && reply.segments.some(s=>s.type==='image' && s.sticker);
           if (!fallback || (error!==fallback.reason && !rejectedSticker)) throw error;
           // No message was posted. Recheck permissions
           // before preparing text and again after its own outbound review.

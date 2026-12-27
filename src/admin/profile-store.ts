@@ -1,4 +1,4 @@
-import { currentAttachment, userText } from '../shared/content.js';
+import { currentAttachment, unsupportedMediaOnly, userText } from '../shared/content.js';
 import { communicationGuide } from '../harness/profile-read.js';
 import { ProfileSchedule } from './profile-schedule.js';
 import { openDatabase } from '../harness/sqlite.js';
@@ -249,7 +249,7 @@ export class GroupProfiles {
       ON CONFLICT(key) DO UPDATE SET role=excluded.role WHERE role<>excluded.role`).run(key,role);
   }
   append(m:Message,role:string|undefined,now:number) {
-    if(m.groupId!==this.group||m.isSelf)return false;
+    if(m.groupId!==this.group||m.isSelf||unsupportedMediaOnly(m))return false;
     const key=memberKey(this.group,m.userId);
     const source=sourceKey(this.group,m.id);
     if(this.db.prepare('SELECT 1 FROM events WHERE source=?').get(source))return false;

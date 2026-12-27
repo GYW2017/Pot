@@ -1,4 +1,4 @@
-import { hasUserText } from '../../shared/content.js';
+import { hasUserText, unsupportedMediaOnly } from '../../shared/content.js';
 import { BridgeError } from '../../shared/errors.js';
 import { isGroup } from '../../shared/channel.js';
 import { Supplements } from './supplements.js';
@@ -115,6 +115,12 @@ export class MessageBatches {
     const { groupId, userId } = message;
     // Admission limits apply to work, not to deduplication or the input history.
     const direct = message.mentionedBot || message.explicit;
+    // Already in the conversation and gate history. An opaque recording
+    // breaks repeat adjacency but cannot start a turn or reset the timer.
+    if (!direct && isGroup(groupId) && !this.supplements.has(message) && unsupportedMediaOnly(message)) {
+      this.repeater.interrupt(groupId);
+      return {status:'observed'};
+    }
     if (
       !message.isSelf &&
       !this.supplements.has(message) &&

@@ -1,5 +1,5 @@
 import type { EmbeddedMessage } from '../../shared/channel.js';
-import { normalizeFaces } from './faces.js';
+import { decodeInline } from './codec/inline.js';
 
 const privateParams = /[?&](?:amp;)?(?:rkey|auth_token|access_token|signature|skey|token|key)=/i;
 
@@ -69,7 +69,7 @@ export function transcript(input:string, attach:Attach, base = '', limit = 128) 
     }
     if (!current) continue;
     if (value.startsWith('[消息内容]')) {
-      current.text = safeText(normalizeFaces(value.slice(6).trim(),false));
+      current.text = safeText(decodeInline(value.slice(6).trim()).body);
       continuation = true;
     } else if (value.startsWith('[发送者]')) {
       current.sender = safeText(value.slice(5).trim()).slice(0,96) || undefined;
@@ -85,7 +85,7 @@ export function transcript(input:string, attach:Attach, base = '', limit = 128) 
       if (kind==='图片' || kind==='动图') attach(current.path,kind==='动图' ? 'image/gif' : 'image',signedImage(value));
       else attach(current.path,kind==='视频' ? 'video' : kind==='语音' || kind==='音频' ? 'voice' : 'file');
       continuation = false;
-    } else if (continuation) current.text += '\n' + safeText(normalizeFaces(value,false));
+    } else if (continuation) current.text += '\n' + safeText(decodeInline(value).body);
   }
   if (!records.length && !clipped) return;
   return { records,clipped };

@@ -45,6 +45,7 @@ export function createChatModel(
       (item.generated && tools.has('document_send')));
     if (tools) input = {
       ...input,toolHints:tools.hints,
+      mentionOptions:tools.has('reply_mention') ? input.mentionOptions : undefined,
       profileMention:tools.has('profile_read') && input.profileMention,
       stickerMoods:tools.has('reply_sticker') && input.stickerMoods?.length ? input.stickerMoods : undefined,
       documentOptions:documentOptions?.length ? documentOptions : undefined,

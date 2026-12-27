@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { ToolRegistry, invalidTool } from './tools.js';
 import { handled, type ToolHost } from './tools/host.js';
+import { registerMention } from './tools/mention.js';
 import { registerSchedule } from './tools/schedule.js';
 import { registerProfile } from './tools/profile.js';
 import { registerHistory } from './tools/history.js';
@@ -19,6 +20,7 @@ export function createMainTools() {
   registerHistory(tools);
   registerProfile(tools);
   registerVoice(tools);
+  registerMention(tools);
   registerSticker(tools);
   registerDraw(tools);
   registerShareCard(tools);

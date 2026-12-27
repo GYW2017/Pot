@@ -1,3 +1,4 @@
+import { inlineText } from '../shared/reply-content.js';
 import { displayText } from '../shared/content.js';
 import { isGroup } from '../shared/channel.js';
 import { searchHistory, type HistoryRequest } from './history-search.js';
@@ -520,7 +521,7 @@ export class GroupArchive {
     const media: Media[] = [];
     const text: string[] = [];
     for (const [i, segment] of reply.segments.entries()) {
-      if (segment.type === 'text') text.push(segment.text);
+      if (segment.type==='text' || segment.type==='face' || segment.type==='mention') text.push(inlineText(segment)!);
       else if (segment.type === 'image' || segment.type === 'voice' || segment.type==='document') media.push({
         kind:segment.type === 'voice' ? 'audio' : segment.type==='document' ? 'file' : 'image',
         id:String(i), sha256:createHash('sha256').update(segment.data).digest('hex'),
@@ -528,7 +529,7 @@ export class GroupArchive {
       else media.push({kind:segment.asset.kind, id:segment.asset.id});
     }
     this.write({
-      group:reply.groupId, id:confirmed.id, at:Date.now(), sender:null, text:text.join('\n'),
+      group:reply.groupId, id:confirmed.id, at:Date.now(), sender:null, text:text.join(''),
       reply:reply.replyToId, reference:confirmed.reference, media,
     });
     return confirmed;

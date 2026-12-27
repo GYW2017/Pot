@@ -30,10 +30,11 @@ export function translate(appId:string, event:string, payload:unknown) {
   const refs=references(m.message_scene?.ext ?? [],parent);
   if (type==='quote' && !refs?.parent) message.unresolvedQuote=true;
 
-  const sticker=type==='text' && images.length===1 && /^<faceType\s*=[^<>]+>$/i.test(m.content.trim()) &&
+  const hasCard=segments.some(s=>s.type==='card');
+  const sticker=!hasCard && type==='text' && images.length===1 && /^<faceType\s*=[^<>]+>$/i.test(m.content.trim()) &&
     (text==='〔表情包〕' || /^〔表情：[^〕]+〕$/u.test(text));
   if (sticker && !refs?.parent) message.sticker=true;
-  if (type!=='text' || refs?.parent || m.mentions?.length || m.msg_elements?.length ||
+  if (hasCard || type!=='text' || refs?.parent || m.mentions?.length || m.msg_elements?.length ||
       (m.attachments?.length ?? 0)!==images.length || (!sticker && text!==m.content.trim())) message.noRepeat=true;
 
   const others=(m.mentions ?? []).filter(p=>!p.is_you);
@@ -48,5 +49,6 @@ export function translate(appId:string, event:string, payload:unknown) {
     username:m.author.username,card:direct ? undefined : m.author.member_nickname,
     role:direct ? undefined : m.author.member_role,avatar:m.author.avatar,
   };
+  if (!direct && sender.targets?.length===1 && !sender.ambiguousTarget) message.mentionTarget=true;
   return {peer,message,images,sender};
 }

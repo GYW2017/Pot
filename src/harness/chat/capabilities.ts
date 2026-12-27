@@ -48,6 +48,11 @@ export function prepareReply(
   const { context, last } = turn;
   const { userId } = last;
   context.tools = ports.tools;
+  if (last.groupId.startsWith('qq:') && isGroup(last.groupId)) {
+    context.mentionOptions=context.triggers.flatMap((message,source)=>
+      message.groupId===last.groupId && message.scopeKind==='group' && message.segments && actionSource(message)
+        ? [{source,...(message.mentionTarget && {mentioned:true as const})}] : []);
+  }
   context.shareEnabled = !!ports.readCard && ports.researchAvailable?.(true)!==false;
   context.voiceEnabled = !!ports.voice && ports.voice.available?.() !== false && channelFor(last.groupId).voice;
   context.scheduleEnabled =

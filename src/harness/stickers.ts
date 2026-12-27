@@ -13,5 +13,5 @@ export interface StickerProvider {
   repeated?(group:string,id:string,bytes:Buffer,previous:readonly RepeatedImage[]):void;
   moods?(group:string):string[];
   record?(event:'offered'|'selected'|'matched'|'delivered'):void;
-  pick(group:string,mood:string,signal:AbortSignal):Promise<StickerChoice|undefined>;
+  pick(group:string,mood:string,signal:AbortSignal,exclude?:ReadonlySet<string>):Promise<StickerChoice|undefined>;
 }

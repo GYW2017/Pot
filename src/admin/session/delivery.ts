@@ -1,3 +1,4 @@
+import { inlineText } from '../../shared/reply-content.js';
 import { channelFor, type OutputAdapter } from '../../shared/channel.js';
 import { BridgeError } from '../../shared/errors.js';
 import type { GroupArchive } from '../../harness/group-archive.js';
@@ -19,7 +20,7 @@ interface DeliveryOptions {
 export function sessionDelivery(options:DeliveryOptions):OutputAdapter {
   const {adapter,canReply,archive,media,events,official,managed}=options;
   return {
-    async send(reply,signal) {
+    async send(reply,signal,recheck) {
       const transport = adapter();
       if (!transport || signal.aborted || !canReply(reply.groupId))
         throw new BridgeError('QQ_DENIED', 'Reply no longer permitted.');
@@ -28,7 +29,7 @@ export function sessionDelivery(options:DeliveryOptions):OutputAdapter {
       let delivered;
       let voiceFallback = false;
       try {
-        delivered = await transport.send(reply, signal);
+        delivered = await transport.send(reply, signal,recheck);
       } catch (error) {
         const audio = reply.segments[0];
         // These failures happen before /messages. A missing or ambiguous
@@ -47,8 +48,8 @@ export function sessionDelivery(options:DeliveryOptions):OutputAdapter {
         await media.remember(reply, receipt, () => !signal.aborted && adapter()===transport && canReply(reply.groupId));
       }
       events.counts.sent++;
-      const text = reply.segments.map(seg => seg.type === 'text' ? seg.text :
-        seg.type === 'voice' ? seg.transcript ?? '〔语音〕' : seg.type==='image' && seg.sticker ? '〔表情包〕' : '〔附件〕').join(' ');
+      const text = reply.segments.map(seg => inlineText(seg) ?? (
+        seg.type === 'voice' ? seg.transcript ?? '〔语音〕' : seg.type==='image' && seg.sticker ? '〔表情包〕' : '〔附件〕')).join(' ');
       const action = reply.repeat ? '自动复读' : reply.segments.some(s=>s.type==='voice') ? '已发送语音' : '已发送';
       events.record('live', 'bot', text, managed ? action + ' · ' + gateLabel(reply.groupId) : action);
       return voiceFallback && receipt ? {...receipt,voiceFallback:true as const} : receipt;

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { ParsedCard } from './cards.js';
 
 export interface ChannelCapabilities {
   readonly scopeKind: 'group' | 'private' | 'unknown';
@@ -49,13 +50,24 @@ const messageId = z.string().min(1).max(512);
 const path = z.string().max(96).regex(/^\d+(?:\.\d+)*$/);
 // Reference the one mutable, redacted body or asset at each position. A
 // second copy of the text here would outlive masking, withdrawal and expiry.
+const origin=z.enum(['author','quoted','forwarded','platform','placeholder']);
+export type SegmentOrigin=z.infer<typeof origin>;
 const incomingSegment = z.union([
   z.strictObject({
     type:z.enum(['text','parallel','forward','quote','card','nudge','unknown']), path:path.optional(),
-    placeholder:z.literal(true).optional(),
+    origin,
+    card:z.instanceof(ParsedCard).optional(),
+    inline:z.array(z.union([
+      z.strictObject({type:z.literal('text')}),
+      z.strictObject({type:z.literal('mention'),target:z.enum(['all','member'])}),
+      z.strictObject({type:z.literal('face'),id:z.int().nonnegative().optional()}),
+    ])).max(128).optional(),
+    // A mixed body has one redacted display string. Both segments reference
+    // the same fixed, normalized card suffix, even if masking shortens the caption.
+    previewLength:z.int().min(1).max(2048).optional(),
   }),
   z.strictObject({
-    type:z.enum(['image','video','voice','file']), assetId:z.string().min(1).max(520), path:path.optional(),
+    type:z.enum(['image','video','voice','file']), origin, assetId:z.string().min(1).max(520), path:path.optional(),
   }),
 ]);
 export type IncomingSegment = z.infer<typeof incomingSegment>;
@@ -77,7 +89,7 @@ export type AssetRef = z.infer<typeof asset>;
 export const messageSchema = z.strictObject({
   scopeKind:z.enum(['group','private']).optional(),
   groupId: id, id: messageId, userId: id, timestamp: z.int().nonnegative().default(Date.now),
-  segments:z.array(incomingSegment).max(1+128+32).optional(),
+  segments:z.array(incomingSegment).max(2*(1+128)+32).optional(),
   embedded:z.array(embedded).max(128).optional(), clipped:z.literal(true).optional(),
   senderName: z.string().min(1).max(96).optional(),
   unresolvedQuote:z.literal(true).optional(),
@@ -87,6 +99,7 @@ export const messageSchema = z.strictObject({
   text: z.string().default(''), replyToId: messageId.optional(),
   // The inbound trigger behind a quoted, confirmed bot reply. Host routing only.
   quoteSourceId: messageId.optional(),
+  mentionTarget:z.literal(true).optional(),
   mentionedBot: z.boolean().default(false), explicit: z.boolean().default(false),
   isSelf: z.boolean().default(false), attachments: z.array(asset).max(32).default([]),
 })
@@ -96,6 +109,8 @@ export type Message = z.infer<typeof messageSchema>;
 export type Segment =
   | import('./documents.js').DocumentSegment
   | { type: 'text'; text: string }
+  | { type: 'mention'; target: 'sender'|'mentioned' }
+  | { type: 'face'; id: number }
   | { type: 'asset'; asset: AssetRef }
   | { type: 'image'; data: Buffer; sticker?:{digest:string;description:string} }
   | { type: 'voice'; data: Buffer; transcript?: string };

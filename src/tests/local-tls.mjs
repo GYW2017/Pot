@@ -11,7 +11,7 @@ export async function localTls(t,handle) {
   const key=join(dir,'key.pem'), cert=join(dir,'cert.pem');
   try {
     execFileSync('openssl',['req','-x509','-newkey','rsa:2048','-nodes','-days','1',
-      '-subj','/CN=api.bot.qq.com','-addext','subjectAltName=DNS:api.bot.qq.com,DNS:cdn.qpic.cn,DNS:docs.example.org',
+      '-subj','/CN=api.bot.qq.com','-addext','subjectAltName=DNS:api.bot.qq.com,DNS:cdn.qpic.cn,DNS:docs.example.org,DNS:fixture-123.cos.ap-guangzhou.myqcloud.com',
       '-keyout',key,'-out',cert],{stdio:'ignore'});
   } catch(error) {
     if(error.code!=='ENOENT')throw error;

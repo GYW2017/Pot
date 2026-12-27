@@ -1,3 +1,4 @@
+import { inlineText } from '../../shared/reply-content.js';
 import { BridgeError } from '../../shared/errors.js';
 import type { ContextInput } from '../agents.js';
 import type { Segment } from '../contracts.js';
@@ -32,6 +33,6 @@ export async function backgroundTool(
 }
 
 export function deliveredText(segments: Segment[]) {
-  return segments.map(s=>s.type==='text' ? s.text : s.type==='document' ? '〔文件〕' :
-    s.type==='voice' ? s.transcript ?? '〔语音〕' : s.type==='image' && s.sticker ? '〔表情包〕' : '〔附件〕').join(' ');
+  return segments.map(s=>inlineText(s) ?? (s.type==='document' ? '〔文件〕' :
+    s.type==='voice' ? s.transcript ?? '〔语音〕' : s.type==='image' && s.sticker ? '〔表情包〕' : '〔附件〕')).join(' ');
 }

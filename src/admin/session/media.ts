@@ -79,9 +79,10 @@ export class SessionMedia {
 
   async remember(reply: Reply, receipt: Delivery, allowed: () => boolean) {
     if (!receipt.reference) return;
-    const image = reply.segments.find((seg) => seg.type === 'image');
-    const digest =
-      image && this.images ? await this.images.rememberDrawing(image.data).catch(() => undefined) : undefined;
+    const images=reply.segments.filter(seg=>seg.type==='image');
+    // Never turn a gallery reference into a silently selected first image.
+    const digest=images.length===1 && this.images
+      ? await this.images.rememberDrawing(images[0]!.data).catch(()=>undefined) : undefined;
     if (allowed())
       this.quotes.remember(reply.groupId, receipt.reference, receipt.id, reply.replyToId, digest);
   }

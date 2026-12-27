@@ -6,13 +6,12 @@ import { references } from './references.js';
 import { translate } from './parser/index.js';
 import { displayName, openid } from './parser/schema.js';
 import type { QQImage } from './images.js';
-import { validDocument } from '../../shared/documents.js';
+import { encodeContent } from './codec/outgoing.js';
+import { Materials, putMaterial, type MaterialUpload } from './codec/materials.js';
+import { ReplyTargets } from './codec/targets.js';
 import { SingleFlight } from '../../network/single-flight.js';
 import { qqAgent } from '../../network/qq.js';
-import { BridgeError, ImageUploadRejected } from '../../shared/errors.js';
-import { compatibleImage } from './upload-image.js';
-import { qqVoice } from './voice.js';
-import { imageType, qqImageLimit } from '../../shared/media.js';
+import { BridgeError } from '../../shared/errors.js';
 import type { Message, OutputAdapter, Reply } from '../../shared/channel.js';
 
 export { translate };
@@ -107,9 +106,11 @@ export class QQGateway implements OutputAdapter {
   private readonly tokens = new SingleFlight<'access', string>();
   private readonly account: Credentials;
   private readonly hooks: Hooks;
-  private readonly transport: { api: typeof api; connectSocket: typeof connectSocket };
+  private readonly materials = new Materials();
+  private readonly targets = new ReplyTargets();
+  private readonly transport: { api: typeof api; connectSocket: typeof connectSocket; putMaterial?:MaterialUpload };
 
-  constructor(account: Credentials, hooks: Hooks, transport = { api, connectSocket }) {
+  constructor(account: Credentials, hooks: Hooks, transport:QQGateway['transport'] = { api, connectSocket }) {
     this.account = account;
     this.hooks = hooks;
     this.transport = transport;
@@ -226,7 +227,10 @@ export class QQGateway implements OutputAdapter {
             return;
           }
           const event = translate(this.account.appId, f.t, f.d);
-          if (event) this.hooks.receive(event.peer, event.message, event.images, event.sender);
+          if (event) {
+            if (this.hooks.allowReply?.(event.message.groupId)) this.targets.observe(event.message,event.sender);
+            this.hooks.receive(event.peer, event.message, event.images, event.sender);
+          }
           else if ((f.t === 'GROUP_MESSAGE_CREATE' || f.t === 'GROUP_AT_MESSAGE_CREATE') && !f.d?.author?.bot) {
             // Malformed or empty events also end the adjacency chain.
             const group = openid.safeParse(f.d?.group_openid);
@@ -263,90 +267,39 @@ export class QQGateway implements OutputAdapter {
     }
   }
 
-  async send(reply: Reply, signal: AbortSignal) {
+  async send(reply: Reply, signal: AbortSignal, recheck?:()=>void) {
     const [prefix, app, kind, target, ...extra] = reply.groupId.split(':');
     if (prefix !== 'qq' || app !== this.account.appId || !['friend', 'group'].includes(kind ?? '') ||
         !target || extra.length || !openid.safeParse(target).success || (!reply.proactive && !reply.replyToId)) {
       throw new BridgeError('QQ_TARGET', 'Invalid reply destination.');
     }
     if (!this.hooks.allowReply(reply.groupId)) throw new BridgeError('QQ_DENIED', 'Reply blocked by group policy.');
-    const content = reply.segments.filter(s => s.type === 'text').map(s => s.text).join('\n');
-    const images=reply.segments.filter(s=>s.type==='image');
-    const image=images[0]?.data;
-    const voice=reply.segments.find(s=>s.type==='voice');
-    const document=reply.segments.find(s=>s.type==='document');
-    if (document && (reply.proactive || reply.segments.length!==1 || !validDocument(document)))
-      throw new BridgeError('QQ_MEDIA','Invalid document.');
-    if (reply.segments.some(s=>s.type==='asset') || images.length>1 ||
-        (voice && reply.segments.length!==1) || (!voice&&!image&&!document&&!content.trim())) {
-      throw new BridgeError('QQ_MEDIA','Invalid reply segments.');
-    }
+    const {reference,member}=this.targets.forReply(reply);
     const base = '/v2/' + (kind === 'group' ? 'groups' : 'users') + '/' + target;
     const abort=AbortSignal.any([this.abort.signal,signal]);
     const checkReply=()=>{
       if (abort.aborted || !this.hooks.allowReply(reply.groupId)) throw new BridgeError('QQ_DENIED','Reply blocked.');
     };
-    try {
-      const audio = voice && await qqVoice(voice.data,abort);
-      const token = await this.accessToken();
+    const post=async(path:string,payload:Json,active:AbortSignal)=>{
+      const token=await this.accessToken();
       checkReply();
-      const body:Json={msg_type:image||audio||document?7:0};
-      if(!reply.proactive){
+      active.throwIfAborted();
+      recheck?.();
+      return this.transport.api(path,token,payload,active);
+    };
+    try {
+      const body=await encodeContent(reply,{
+        member,materials:this.materials,signal:abort,put:this.transport.putMaterial ?? putMaterial,
+        check:()=>{checkReply();recheck?.();},post,upload:payload=>post(base+'/files',payload,abort),
+        rejected:error=>error instanceof QQFailure && error.apiCode===850019,
+        imageRejected:this.hooks.imageRejected,
+      });
+      if (!reply.proactive) {
         body.msg_id=reply.replyToId;
         body.msg_seq=reply.sequence??1;
       }
-      if(content.trim())body.content=content.replaceAll('<','＜');
-      if(reply.reference)body.message_reference={message_id:reply.reference};
-      if(image || audio || document){
-        let fileName = document?.name ?? 'voice.silk';
-        if(image){
-          const mime=imageType(image);
-          const sticker=images[0]?.sticker;
-          if(image.length>=qqImageLimit || !mime ||
-              (!reply.repeat && !sticker && !['image/png','image/jpeg'].includes(mime))) {
-            throw new BridgeError('QQ_IMAGE_SIZE','Expected a PNG or JPEG under 5 MiB.');
-          }
-          fileName=(reply.repeat?'repeat.':sticker?'sticker.':'drawing.')+(mime==='image/jpeg'?'jpg':mime.slice('image/'.length));
-        }
-        const upload = async (name:string, bytes:Buffer) => {
-          checkReply();
-          const file=await this.transport.api(base+'/files',token,{
-            file_type:document?4:audio?3:1,srv_send_msg:false,file_name:name,
-            file_data:bytes.toString('base64'),
-          },abort);
-          if(typeof file.file_info!=='string'||!file.file_info)throw new BridgeError('QQ_UPLOAD','Missing media receipt.');
-          return file.file_info;
-        };
-        let fileInfo:string;
-        try {
-          fileInfo=await upload(fileName,document?.data ?? audio ?? image!);
-        } catch(error) {
-          if (image && error instanceof QQFailure && error.apiCode===850019) {
-            // /files never sends the message. Retry this one explicit
-            // format rejection, not timeouts or a failed /messages call.
-            checkReply();
-            const copy=await compatibleImage(image,abort).catch(()=>undefined);
-            checkReply();
-            const type=copy && imageType(copy);
-            this.hooks.imageRejected?.(reply.groupId,imageType(image)!,type);
-            if (!copy || !type) throw new ImageUploadRejected();
-            fileInfo=await upload(fileName.replace(/\.[^.]+$/,'.'+type.slice('image/'.length)),copy).catch(err=>{
-              if (err instanceof QQFailure && err.apiCode===850019) throw new ImageUploadRejected();
-              throw err;
-            });
-          } else {
-            if (document && !abort.aborted && this.hooks.allowReply(reply.groupId))
-              throw new BridgeError('DOCUMENT_UPLOAD','Document upload failed.');
-            if (!audio) throw error;
-            if (abort.aborted || !this.hooks.allowReply(reply.groupId)) throw new BridgeError('QQ_DENIED','Voice cancelled.');
-            // /files never delivers a message. Only this stage is safe to fall back to text.
-            throw new BridgeError('QQ_VOICE_UPLOAD','QQ voice upload failed.');
-          }
-        }
-        checkReply();
-        body.media={file_info:fileInfo};
-      }
-      const result = await this.transport.api(base+'/messages',token,body,abort);
+      if (reference) body.message_reference={message_id:reference};
+      const result = await post(base+'/messages',body,abort);
       if (typeof result?.id !== 'string' || !result.id || result.id.length>512) throw new Error('No delivery receipt');
       const info = z.object({ref_idx:z.string()}).safeParse(result.ext_info);
       return { id:result.id, reference:info.success ? references([],info.data.ref_idx)?.parent : undefined };
@@ -361,6 +314,7 @@ export class QQGateway implements OutputAdapter {
     clearTimeout(this.deadline);
     clearInterval(this.heartbeat);
     this.abort.abort();
+    this.targets.clear();
     this.socket?.terminate();
     this.token = '';
   }

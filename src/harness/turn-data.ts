@@ -51,6 +51,7 @@ export interface TurnData {
   textOnly?: boolean;
   web?: WebEvidence;
   voiceEnabled?: boolean;
+  mentionOptions?:{source:number;mentioned?:true}[];
   stickerEnabled?: boolean;
   documentEnabled?:boolean;
   documentOptions?:import('../shared/documents.js').DocumentOption[];

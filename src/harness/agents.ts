@@ -1,3 +1,5 @@
+import { cardSummaries } from './chat/card-summaries.js';
+import { hasCurrentDocument } from '../shared/content.js';
 import { channelFor } from '../shared/channel.js';
 import { BridgeError } from '../shared/errors.js';
 import { today } from './web.js';
@@ -68,6 +70,8 @@ function profileExcerpt(raw: string | undefined, budget: number) {
 export function buildContext(config: Config, role: Role, input: ContextInput, output = 0) {
   const timeline = role === 'interest' ? input.gateHistory : role === 'main' ? input.mainHistory : undefined;
   const system = systemPrompt(config, role, input, !!timeline);
+  const cards=(role==='main' || role==='interest') && !input.scheduled && !input.scheduleFeedback
+    ? cardSummaries(input.triggers,Math.min(1200,Math.floor(config.maxContextChars/6))) : undefined;
   // Per-turn availability belongs after the reusable history. Gate decisions
   // are still checked against the real capability flags before any lookup.
   const gateOptions = role === 'interest' ? [
@@ -75,13 +79,12 @@ export function buildContext(config: Config, role: Role, input: ContextInput, ou
     input.researchEnabled && 'research',
     input.scheduleEnabled && 'schedule',
     input.drawEnabled && 'draw',
-    input.triggers.some(m=>m.attachments.some(a=>!a.path && !a.quoted &&
-      (a.kind==='file' || a.kind.startsWith('application/') || a.kind.startsWith('text/')))) && 'document',
+    input.triggers.some(hasCurrentDocument) && 'document',
   ].filter(Boolean) : undefined;
   if (timeline) {
     const main = role === 'main';
     const day = input.webEnabled || input.researchEnabled ? today() : undefined;
-    const shared = { archivedQuotes: input.archivedQuotes, groupProfile: input.groupProfile };
+    const shared = { cards, archivedQuotes: input.archivedQuotes, groupProfile: input.groupProfile };
     const extra = main
       ? {
           ...shared,
@@ -89,6 +92,7 @@ export function buildContext(config: Config, role: Role, input: ContextInput, ou
           interest: input.interest,
           canStaySilent:mayStaySilent(input) || undefined,
           privateTurn:input.followUp ? undefined : input.privateTurn,
+          mentionOptions:input.mentionOptions,
           profileTarget:input.profileMention ? 'mentioned' : undefined,
           stickerMoods: input.stickerMoods,
           documents:input.documentOptions,
@@ -125,6 +129,7 @@ export function buildContext(config: Config, role: Role, input: ContextInput, ou
         Math.floor(config.mainContextTokens / 4),
       );
       if (Buffer.byteLength(JSON.stringify(extra)) > max) extra.recentAmbient=undefined;
+      if (Buffer.byteLength(JSON.stringify(extra)) > max) extra.cards=undefined;
       if (extra.web && Buffer.byteLength(JSON.stringify(extra)) > max) {
         const sources = extra.web.sources.slice();
         extra.web = { ...extra.web, sources };
@@ -158,6 +163,7 @@ export function buildContext(config: Config, role: Role, input: ContextInput, ou
   const main = role === 'main';
   const data = {
     kind: input.kind,
+    cards,
     gateOptions,
     canDefer: role === 'interest' ? input.canDefer : undefined,
     interest: main ? input.interest : undefined,

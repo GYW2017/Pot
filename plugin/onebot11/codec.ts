@@ -111,7 +111,7 @@ export function encode(config: Settings, reply: Reply) {
     };
   }
   const images=reply.segments.filter(s=>s.type==='image');
-  if (images.length>1 || (!text.trim() && !images.length) || reply.segments.some(s=>s.type==='asset'||s.type==='voice')) {
+  if (images.length>1 || (!text.trim() && !images.length) || reply.segments.some(s=>s.type==='asset'||s.type==='voice'||s.type==='mention'||s.type==='face')) {
     throw new Error('Expected text or one image');
   }
   const group = kind === 'group';

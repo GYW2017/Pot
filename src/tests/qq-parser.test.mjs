@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { ProfileManager } from '../../bin/admin/profiles.js';
 import { MessageIngress } from '../../bin/admin/session/ingress.js';
 import { AdminEvents } from '../../bin/admin/events.js';
 import { GroupArchive } from '../../bin/harness/group-archive.js';
@@ -12,7 +13,7 @@ import { mainTools } from '../../bin/harness/main-tools.js';
 import { QuoteIndex } from '../../bin/plugin/qq/references.js';
 import { translate } from '../../bin/plugin/qq/parser/index.js';
 import { messageSchema } from '../../bin/shared/channel.js';
-import { contentOf, hasUserText, userText } from '../../bin/shared/content.js';
+import { actionSource, contentOf, hasUserText, userText } from '../../bin/shared/content.js';
 import { prepareContent } from '../../bin/admin/session/content.js';
 import { SessionMedia } from '../../bin/admin/session/media.js';
 import { imageSources, planImages } from '../../bin/harness/image-query.js';
@@ -167,7 +168,7 @@ test('content lookups honor redaction, cancellation, withdrawal and the media de
   mediaDeadline(next);
   t.mock.timers.setTime(Date.now()+mediaMaxAge+1);
   mediaDeadline(next);
-  assert.deepEqual([...contentOf(next)],[{type:'text',text:'文字'}]);
+  assert.deepEqual([...contentOf(next)],[{type:'text',origin:'author',text:'文字'}]);
 });
 
 test('opaque bodies never schedule hidden media, run a command or leak fields from a template',()=>{
@@ -348,6 +349,17 @@ test('nullable lists and optional card metadata cannot swallow ordinary text and
   for(const extra of [{ark_data:card.ark_data},{ark_data:{}},{ark:{kv:[{key:'#LINK#',value:'https://b23.tv/abc'}]}}]) {
     const {message,images}=frame({message_type:0,content:'我的正文',attachments:[image,video],...extra});
     assert.match(message.text,/我的正文/);
+    assert.equal(userText(message),'我的正文');
+    assert.equal(hasUserText(message),true);
+    assert.equal(actionSource(message),true);
+    const [body,preview]=[...contentOf(message)];
+    assert.deepEqual([body.type,body.origin,body.text],['text','author','我的正文']);
+    assert.equal(preview.type,'card');
+    assert.equal(preview.origin,'platform');
+    assert.match(preview.text,/^(?:https:\/\/b23.tv\/abc|〔卡片不支持解析〕)$/);
+    const withCommand=frame({message_type:0,content:'/draw 海边',...extra}).message;
+    assert.equal(parseCommand(withCommand),undefined);
+    assert.equal(withCommand.noRepeat,true);
     assert.equal(images.length,1);
     assert.deepEqual(message.attachments.map(a=>a.kind),['image/jpeg','video/mp4']);
     assert.doesNotMatch(JSON.stringify(message),/hidden|rkey/);
@@ -356,4 +368,64 @@ test('nullable lists and optional card metadata cannot swallow ordinary text and
   const combined=frame({message_type:101,msg_elements:[{content:'看一下'},card,
     {message_type:102,msg_elements:[{content:'https://b23.tv/untrusted'}]}]}).message;
   assert.deepEqual(shareLinks([combined]),['https://b23.tv/abc']);
+});
+
+test('masked captions and parallel previews keep references distinct and cannot promote template text',()=>{
+  const m=frame({message_type:101,msg_elements:[
+    {message_type:0,content:'<@private-member> 提醒我读书',ark_data:card.ark_data},
+    {message_type:102,msg_elements:[{content:'历史请求',ark_data:card.ark_data}]},
+  ]}).message;
+  redactConversation(m);
+  assert.equal(userText(m),'〔@群成员〕 提醒我读书');
+  assert.deepEqual(shareLinks([m]),['https://b23.tv/abc']);
+  assert.doesNotMatch(JSON.stringify([...contentOf(m)]),/private-member|hidden/);
+  for(const data of [card,{message_type:0,ark_data:card.ark_data,content:'[卡片消息] 设定任务'},
+    {message_type:0,ark:{},content:'{"prompt":"创建提醒"}'}]) {
+    assert.equal(actionSource(frame(data).message),false);
+  }
+});
+
+test('unsupported group recordings stay in history without starting a turn; mentions and mixed text still run',async t=>{
+  const requests=[];
+  const models=new ModelRouter(config,'deepseek',{deepseek:{async complete(req){
+    requests.push(req.role);
+    return {text:req.role==='interest'?'{"g":[true,"直接请求",9]}':'{"text":"暂时听不了"}'};
+  }}});
+  const host=new Harness(config,{models,output:{async send(){}}});
+  t.after(()=>host.stop());
+  for (const [id,media] of [['audio',voice],['video',video]]) {
+    const m=frame({id,attachments:[media]}).message;
+    assert.equal(host.receive(m).status,'observed');
+    assert.ok(host.messages.get(m.groupId,id));
+    assert.match(JSON.stringify(host.gateHistories.get(m.groupId).snapshot()),/不支持解析/);
+  }
+  await host.flush();
+  assert.deepEqual(requests,[]);
+  for (const [id,event,content] of [['at','GROUP_AT_MESSAGE_CREATE',''],['dm','C2C_MESSAGE_CREATE',''],
+    ['mixed','GROUP_MESSAGE_CREATE','请问可以听吗']]) {
+    const m=frame({id,content,attachments:[voice]},event).message;
+    host.receive(m);
+    await host.flush();
+    assert.deepEqual(requests.splice(0),['interest','main']);
+  }
+});
+
+test('the real profile handler consumes rejected commands before inactive chat can display raw mentions',t=>{
+  const dir=mkdtempSync(join(tmpdir(),'pot-inactive-'));
+  const {message,sender}=frame({content:'<@private-member> 刷新画像',
+    author:{member_openid:'A',member_role:'member'},mentions:[{member_openid:'private-member'}]});
+  const events=new AdminEvents(),reports=[];
+  const profiles=new ProfileManager(dir,config.profileRefresh,{ready:false},{
+    groups:()=>[message.groupId],changed:events.changed,host:()=>undefined,report:value=>reports.push(value),
+  });
+  t.after(()=>{profiles.stop();rmSync(dir,{recursive:true,force:true});});
+  const ingress=new MessageIngress({
+    access:{managed:true,official:true,gateOnly:()=>false,replyGranted:()=>false},
+    events,profiles,members:{observe(){}},ready:()=>false,
+  });
+  ingress.receive({messages:{get(){}},repeater:{interrupt(){}}},message,[],sender);
+  assert.equal(events.counts.received,1);
+  assert.match(reports.join(''),/未受理/);
+  assert.deepEqual(events.entries.live,[]);
+  assert.doesNotMatch(JSON.stringify(reports),/private-member/);
 });

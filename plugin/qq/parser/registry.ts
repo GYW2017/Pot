@@ -1,12 +1,15 @@
 import { z } from 'zod';
 import type { IncomingSegment } from '../../../shared/channel.js';
-import { cardLink, legacyCard } from './cards.js';
+import type { ParsedCard } from '../../../shared/cards.js';
+import { cardLink, legacyCard, parseCard } from './cards.js';
 import type { Element } from './schema.js';
 
 type BodyType = Exclude<IncomingSegment,{assetId:string}>['type'];
 interface Body {
   type: BodyType;
   text: string;
+  preview?: string;
+  card?: ParsedCard;
   // Only a message body can carry a textual transcript. Structured
   // metadata must not be reinterpreted as another user's commands.
   composite?: boolean;
@@ -14,21 +17,25 @@ interface Body {
 type MessageParser = (item:Element, text:string) => Body;
 
 const card:MessageParser = (item,text) => {
-  const url=cardLink(item.ark_data) ?? cardLink(item.ark) ?? legacyCard(text);
-  return {type:'card', text:url ?? '〔卡片不支持解析〕'};
+  const primary=parseCard(item.ark_data,'ark_data');
+  const data=primary && Object.keys(primary.data).length ? primary :
+    parseCard(item.ark,'ark') ?? legacyCard(text) ?? primary;
+  const label=data?.publicSummaryAllowed
+    ? '〔分享卡片〕' : '〔卡片不支持解析〕';
+  return {type:'card',card:data,text:cardLink(data) ?? label};
 };
 
 const normal:MessageParser = (item,text) => {
   if (item.ark_data!=null || item.ark!=null) {
-    // Ordinary envelopes can also carry independent media and a caption.
-    // Keep the caption for display, never as a command source.
-    const label=card(item,text).text;
-    const caption=/^(?:\{|\[卡片消息\])/.test(text) ? '' : text;
-    return {type:'card',composite:true,
-      text:caption.includes(label) ? caption : [caption,label].filter(Boolean).join(' ')};
+    const preview=card(item,text);
+    // Never treat a serialized template or QQ's fallback summary as a request.
+    if (!text || /^(?:\{|\[卡片消息\])/.test(text))
+      return {...preview,composite:true};
+    return {type:'text',text,preview:preview.text,card:preview.card,composite:true};
   }
-  const url=!item.attachments?.length && !item.msg_elements?.length && legacyCard(text);
-  return url ? {type:'card',text:url} : {type:'text',text,composite:true};
+  const data=!item.attachments?.length && !item.msg_elements?.length && legacyCard(text);
+  return data ? {type:'card',card:data,text:cardLink(data) ?? '〔卡片不支持解析〕'} :
+    {type:'text',text,composite:true};
 };
 
 const parallel:MessageParser = (_,text) => ({type:'parallel',text,composite:true});

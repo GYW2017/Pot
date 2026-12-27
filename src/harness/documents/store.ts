@@ -1,3 +1,4 @@
+import { currentAttachment, hasCurrentDocument, mediaType } from '../../shared/content.js';
 import { randomBytes } from 'node:crypto';
 import { BridgeError } from '../../shared/errors.js';
 import { channelFor,type Message } from '../../shared/channel.js';
@@ -15,7 +16,8 @@ const token=()=> 'd_'+randomBytes(12).toString('hex');
 
 export function acceptsDocuments(m:Message) {
   return !m.isSelf && !m.clipped && !m.unresolvedQuote &&
-    (!m.embedded?.length || (!!m.replyToId && m.embedded.every(row=>row.kind==='quote')));
+    (!m.embedded?.length || m.embedded.every(row=>row.kind==='parallel') ||
+      (!!m.replyToId && m.embedded.every(row=>row.kind==='quote')));
 }
 
 // Volatile and session-local. Incoming documents retain only the adapter's
@@ -48,7 +50,7 @@ export class SessionDocuments {
     if (!acceptsDocuments(m) || channelFor(m.groupId).scopeKind==='unknown') return;
     this.prune();
     for (const source of sources.slice(0,4)) {
-      const attachment=m.attachments.findIndex(a=>a.id===source.id && !a.path && !a.quoted);
+      const attachment=m.attachments.findIndex(a=>a.id===source.id && mediaType(a.kind)==='file' && currentAttachment(m,a));
       if (attachment<0 || (source.size??0)>inputBytes) continue;
       this.add({group:m.groupId,owner:m.userId,sourceIds:[m.id],original:{...source},
         option:{id:token(),format:source.format,attachment,size:source.size,generated:false},expires:this.now()+hour});
@@ -60,8 +62,7 @@ export class SessionDocuments {
 
   options(m:Message,triggers:Message[]) {
     this.prune();
-    const attached=triggers.some(t=>t.attachments.some(a=>!a.quoted && !a.path &&
-      (a.kind==='file'||a.kind.startsWith('application/')||a.kind.startsWith('text/'))));
+    const attached=triggers.some(hasCurrentDocument);
     if (triggers.at(-1)!==m || !this.grants.has(m) ||
         triggers.some(t=>t.groupId!==m.groupId || t.userId!==m.userId || !acceptsDocuments(t))) return [];
     // Only carry forward files actually attached to these turns. A later

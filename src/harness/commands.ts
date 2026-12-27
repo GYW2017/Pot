@@ -54,7 +54,8 @@ export function redactConversation(message:Message, keepProfileSyntax=false) {
 // captions, forwarded chats or model output into a command.
 export function parseCommand(message:Pick<Message,'text'|'mentionedBot'|'segments'>):Command|undefined {
   const body=message.segments?.find(s=>!s.path && !('assetId' in s));
-  if (body && body.type!=='text' && body.type!=='quote') return;
+  if (body && (body.origin!=='author' || ('previewLength' in body && body.previewLength) ||
+      (body.type!=='text' && body.type!=='quote'))) return;
   let text=message.text.trim();
   if (message.mentionedBot) {
     text=text.replace(/^<@!?[a-zA-Z0-9_-]+>\s*/,'')
