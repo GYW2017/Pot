@@ -2,21 +2,21 @@ import type { SenderInfo as QQSender } from '../../shared/channel.js';
 import https from 'node:https';
 import { WebSocket } from 'ws';
 import { z } from 'zod';
-import { shareTarget } from '../../shared/urls.js';
 import { references } from './references.js';
-import { safeText, transcript } from './transcript.js';
-import { normalizeFaces } from './faces.js';
-import { imageUrl,type QQImage } from './images.js';
-import { attachmentName,inputFormat,inputBytes,validDocument,type DocumentSource } from '../../shared/documents.js';
+import { translate } from './parser/index.js';
+import { displayName, openid } from './parser/schema.js';
+import type { QQImage } from './images.js';
+import { validDocument } from '../../shared/documents.js';
 import { SingleFlight } from '../../network/single-flight.js';
 import { qqAgent } from '../../network/qq.js';
 import { BridgeError, ImageUploadRejected } from '../../shared/errors.js';
 import { compatibleImage } from './upload-image.js';
 import { qqVoice } from './voice.js';
 import { imageType, qqImageLimit } from '../../shared/media.js';
-import type { EmbeddedMessage, Message, OutputAdapter, Reply } from '../../shared/channel.js';
+import type { Message, OutputAdapter, Reply } from '../../shared/channel.js';
 
-const openid = z.string().regex(/^[A-Za-z0-9_-]{1,80}$/);
+export { translate };
+
 const list = z.array(openid).max(64).transform(values => [...new Set(values)]);
 export const accessSchema = z.strictObject({ groups: list, friends: list, gateGroups: list.default([]) })
   .refine(access => !access.groups.some(id => access.gateGroups.includes(id)), 'Group modes must be disjoint.');
@@ -41,7 +41,6 @@ export type { SenderInfo as QQSender } from '../../shared/channel.js';
 export type Hooks = {
   online: (name: string) => void;
   receive: (peer: Peer, message: Message, images?: QQImage[], sender?: QQSender) => void;
-  voice?: (message: Message) => void;
   interruptRepeat?: (groupId: string) => void;
   allowReply: (groupId: string) => boolean;
   imageRejected?: (groupId:string, original:string, replacement?:string) => void;
@@ -49,198 +48,6 @@ export type Hooks = {
   scopeChanged: (group: string, scope: ReceiveScope) => void;
   failed: (message: string, retryable: boolean, minimumDelay?: number) => void;
 };
-
-const attachment = z.object({
-  filename:z.string().max(512).optional().catch(undefined),
-  file_name:z.string().max(512).optional().catch(undefined),
-  content_type: z.string().optional(), url: z.string().max(8192).optional().catch(undefined),
-  size: z.int().nonnegative().optional().catch(undefined),
-});
-const element = z.object({
-  msg_idx:z.string().optional().catch(undefined),
-  content:z.string().optional().catch(undefined), message_type: z.number().optional(), attachments: z.array(attachment).optional(),
-  msg_elements: z.array(z.unknown()).optional(),
-});
-const displayName = z.string().transform(text => safeText(text.replace(/[\p{Cc}\p{Cf}]/gu,' ').trim()))
-  .pipe(z.string().min(1).max(96)).optional().catch(undefined);
-const ark = z.object({
-  kv:z.array(z.object({key:z.string(),value:z.string().max(2048).optional()})).max(64).optional(),
-  meta:z.object({
-    detail_1:z.object({qqdocurl:z.string().max(2048).optional()}).optional(),
-    news:z.object({jumpUrl:z.string().max(2048).optional()}).optional(),
-  }).optional(),
-});
-
-// Keep only a recognized public destination. A card's description, template
-// and embedded fields cannot become user instructions or launch a fetch.
-function cardLink(value:unknown) {
-  const card=ark.safeParse(value).data;
-  if (!card) return;
-  const targets=[card.meta?.detail_1?.qqdocurl,card.meta?.news?.jumpUrl,
-    ...(card.kv ?? []).filter(k=>k.key==='#LINK#').map(k=>k.value)];
-  for (const raw of targets) {
-    const link=raw && shareTarget(raw);
-    if (link) return link.url;
-  }
-}
-
-const incoming = element.extend({
-  ark:z.unknown().optional(),
-  id: z.string().min(1).max(512), timestamp: z.string(),
-  group_openid: openid.optional(), content: z.string().default(''),
-  author: z.object({
-    member_openid: openid.optional(), user_openid: openid.optional(), bot: z.boolean().optional(),
-    username: displayName, member_nickname: displayName,
-    member_role: z.enum(['owner','admin','member']).optional().catch(undefined),
-    avatar: z.string().transform(value => !!value.trim()).optional().catch(undefined),
-  }),
-  message_scene:z.object({ext:z.array(z.string()).optional()}).optional().catch(undefined),
-  mentions:z.array(z.object({
-    is_you:z.boolean().optional(), member_openid:openid.optional().catch(undefined),
-    scope:z.string().optional(), bot:z.boolean().optional(),
-  })).optional(),
-});
-
-export function translate(appId: string, type: string, payload: unknown, voice?: (message: Message) => void) {
-  const direct = type === 'C2C_MESSAGE_CREATE';
-  if (!direct && type !== 'GROUP_AT_MESSAGE_CREATE' && type !== 'GROUP_MESSAGE_CREATE') return;
-  const parsed = incoming.safeParse(payload);
-  if (!parsed.success) return;
-  const m = parsed.data;
-  const userId = direct ? m.author.user_openid : m.author.member_openid;
-  const target = direct ? userId : m.group_openid;
-  if (!target || !userId || m.author.bot) return;
-  const peer: Peer = { kind: direct ? 'friend' : 'group', id: target };
-  const mentionedBot = type === 'GROUP_AT_MESSAGE_CREATE' || !!m.mentions?.some(x => x.is_you);
-  const timestamp = Date.parse(m.timestamp);
-  if (!Number.isFinite(timestamp)) return;
-  const attachments: Message['attachments'] = [];
-  const images: QQImage[] = [];
-  const documents:DocumentSource[]=[];
-  const embedded: EmbeddedMessage[] = [];
-  const urls = new Map<string,Message['attachments'][number]>();
-  let audioCount = 0;
-  let remainingElements = 64;
-  let clipped = false;
-  function attach(kind:string, url?:string, size?:number, path?:string, quoted=false) {
-    if (kind === 'voice' || kind === 'audio' || kind.startsWith('audio/')) {
-      if (!path && !quoted && audioCount < 32) audioCount++;
-      return;
-    }
-    const previous = url && urls.get(url);
-    if (previous && path && previous.path === path) return;
-    if (attachments.length >= 32) { clipped = true; return; }
-    const asset: Message['attachments'][number] = {id:m.id + '.' + attachments.length,kind};
-    if (quoted) asset.quoted = true;
-    if (path) asset.path = path;
-    attachments.push(asset);
-    if (url && (kind === 'image' || kind.startsWith('image/'))) {
-      urls.set(url,asset);
-      images.push({id:asset.id,url,size});
-    }
-  }
-
-  const inline = (path:string,kind:string,url?:string) => attach(kind,url,undefined,path,true);
-  function collect(item:z.infer<typeof element>, path:string, depth:number, quoted:boolean) {
-    const body = item.content?.trim() ?? '';
-    const bundle = transcript(body,inline,path);
-    if (path) {
-      if (embedded.length >= 128) { clipped=true; return ''; }
-      const kind = quoted || item.message_type === 103 ? 'quote' :
-        bundle || item.message_type === 102 ? 'forward' : 'message';
-      if (body || item.attachments?.length || item.msg_elements?.length) embedded.push({
-        path,kind,text:bundle ? '〔聊天记录〕' : safeText(normalizeFaces(body,!!item.attachments?.length)),
-      });
-    }
-    if (bundle) {
-      const space = 128 - embedded.length;
-      embedded.push(...bundle.records.slice(0,space));
-      clipped ||= bundle.clipped || bundle.records.length > space;
-    }
-    for (const raw of item.attachments ?? []) {
-      if (raw.url && urls.has(raw.url) && bundle) continue;
-      const kind = raw.content_type?.split(';')[0]?.toLowerCase().trim().slice(0,100) || 'file';
-      const previousCount=attachments.length;
-      attach(kind,raw.url,raw.size,path || undefined,quoted || item.message_type === 103);
-      if (!path && !quoted && item.message_type!==103 && raw.url && attachments.length>previousCount &&
-          !kind.startsWith('image') && (raw.size??0)<=inputBytes) {
-        const format=inputFormat(attachmentName(raw.filename,raw.file_name),kind);
-        if (format) {
-          try {
-            documents.push({id:attachments.at(-1)!.id,format,url:imageUrl(raw.url).href,size:raw.size});
-          } catch { /* Attachment metadata is still visible, but no fetch is possible. */ }
-        }
-      }
-    }
-    const children = item.msg_elements ?? [];
-    if (depth >= 4 && children.length) clipped=true;
-    if (depth < 4) {
-      for (const [i,next] of children.entries()) {
-        if (--remainingElements < 0 || embedded.length >= 128) { clipped=true; break; }
-        const child = element.safeParse(next);
-        if (!child.success) continue;
-        const n = i + 1 + (bundle?.records.length ?? 0);
-        collect(child.data, path ? path + '.' + n : String(n), depth + 1,
-          quoted || item.message_type === 103 || child.data.message_type === 103);
-      }
-    }
-    return bundle ? '〔合并转发〕' : safeText(normalizeFaces(body,images.length > 0));
-  }
-  let body = collect(m,'',0,false);
-  if (m.message_type!==103 && !embedded.length) {
-    const link=cardLink(m.ark);
-    if (link && !body.includes(link)) body=[body,link].filter(Boolean).join(' ');
-    if (m.content.trimStart().startsWith('{') && m.content.length<=32768) {
-      try {
-        const target=cardLink(JSON.parse(m.content));
-        if (target) body=target;
-      } catch { /* ordinary message containing a brace */ }
-    }
-  }
-  const text = body || (embedded.length ? (m.message_type === 103 ? '〔引用消息〕' : '〔聊天记录〕') : '');
-  if (!text && !attachments.length && m.attachments?.length) {
-    // Voice-only events never reach chat, recognition, or the text profile.
-    if (!direct && audioCount) voice?.({
-      groupId:['qq',appId,'group',peer.id].join(':'), id:m.id, scopeKind:'group', userId, timestamp, mentionedBot,
-      explicit:false, isSelf:false, text:'',
-      attachments:Array.from({length:audioCount},(_,i)=>({id:'audio-'+i,kind:'audio'})),
-    });
-    return;
-  }
-  if (!text && !mentionedBot && !attachments.length) return;
-  const message: Message = {
-    id:m.id, groupId:['qq',appId,peer.kind,peer.id].join(':'), userId, timestamp,
-    scopeKind:direct ? 'private' : 'group',
-    text:text || (mentionedBot && !attachments.length ? '@' : ''),
-    explicit:direct, mentionedBot, isSelf:false, attachments,
-    ...(embedded.length ? {embedded} : {}), ...(clipped ? {clipped:true as const} : {}),
-  };
-  const first = element.safeParse(m.msg_elements?.[0]).data;
-  const refs = references(m.message_scene?.ext ?? [],m.message_type===103 ? first?.msg_idx : undefined);
-  if (m.message_type===103 && !refs?.parent) message.unresolvedQuote = true;
-  // A mention, voice transcript or native face label cannot be sent back as plain text.
-  const sticker = images.length===1 && /^<faceType\s*=[^<>]+>$/i.test(m.content.trim()) &&
-    (text==='〔表情包〕' || /^〔表情：[^〕]+〕$/u.test(text));
-  if (sticker && !refs?.parent && !m.ark) message.sticker=true;
-  if (m.ark || refs?.parent || m.mentions?.length || m.message_type || m.msg_elements?.length ||
-      (m.attachments?.length ?? 0) !== images.length || (!sticker && text !== m.content.trim())) {
-    message.noRepeat = true;
-  }
-  const others = (m.mentions ?? []).filter(p=>!p.is_you);
-  const targets = [...new Set(others.flatMap(p=>p.member_openid && !p.bot && p.scope!=='all' ? [p.member_openid] : []))];
-  const replyIndex=m.message_scene?.ext?.map(x=>/^(?:msg_idx=|msgIdx:)([a-zA-Z0-9+/=_-]{1,512})$/.exec(x)?.[1]).find(Boolean);
-  const sender: QQSender = {
-    ...(documents.length && {documents}),
-    ...(audioCount && {audioCount}),
-    ...(replyIndex && {replyIndex}),
-    ...(refs && {refs}),
-    ...(targets.length && !direct ? {targets} : {}),
-    ...(others.some(p=>!p.member_openid || p.bot || p.scope==='all') ? {ambiguousTarget:true} : {}),
-    username:m.author.username, card:direct ? undefined : m.author.member_nickname,
-    role:direct ? undefined : m.author.member_role, avatar:m.author.avatar,
-  };
-  return { peer, message, images, sender };
-}
 
 type Json = Record<string, unknown>;
 class QQFailure extends Error {
@@ -418,10 +225,10 @@ export class QQGateway implements OutputAdapter {
             if (group.success) this.hooks.membership(group.data, f.t === 'GROUP_ADD_ROBOT');
             return;
           }
-          const event = translate(this.account.appId, f.t, f.d, this.hooks.voice);
+          const event = translate(this.account.appId, f.t, f.d);
           if (event) this.hooks.receive(event.peer, event.message, event.images, event.sender);
           else if ((f.t === 'GROUP_MESSAGE_CREATE' || f.t === 'GROUP_AT_MESSAGE_CREATE') && !f.d?.author?.bot) {
-            // Even a voice-only message, which is not transcribed, ends a run.
+            // Malformed or empty events also end the adjacency chain.
             const group = openid.safeParse(f.d?.group_openid);
             if (group.success) this.hooks.interruptRepeat?.('qq:' + this.account.appId + ':group:' + group.data);
           }

@@ -1,3 +1,4 @@
+import { sharedText, userText } from '../../shared/content.js';
 import { isGroup } from '../../shared/channel.js';
 import type { LookupHost } from '../tools/host.js';
 import { backgroundTool, setFeedback } from './tool-results.js';
@@ -97,7 +98,7 @@ export class Retrieval {
         if (readableProfile && valid()) {
           context.profile = await profiles.get(
             groupId,userId,context.profileEnabled ? (decision.needRag ? 2 : 1) : decision.needRag ? 1 : 0,
-            last.text,recentRefs,context.triggers.some(m=>m.userId!==userId),
+            userText(last),recentRefs,context.triggers.some(m=>m.userId!==userId),
           );
           // Ordinary replies use the brief directly. Offer an extra query only
           // during an acknowledged memory lookup, without a second receipt.
@@ -115,7 +116,7 @@ export class Retrieval {
       )
         return false;
       if (task.url === undefined) return true;
-      return context.triggers.some((m) => !m.clipped && includesPage(m.text, task.url!));
+      return context.triggers.some((m) => !m.clipped && includesPage(sharedText(m), task.url!));
     };
     const lookupHost = (view:()=>GateHistory):LookupHost => {
       const check=(name:string,abort:AbortSignal)=>{

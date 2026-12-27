@@ -21,13 +21,13 @@ function signedImage(line: string) {
   return url.href;
 }
 
-type Attach = (path:string, kind:'image'|'image/gif', url?:string) => void;
+type Attach = (path:string, kind:'image'|'image/gif'|'video'|'voice'|'file', url?:string) => void;
 const root = /^===\s*消息\s*(\d{1,4})\s*===$/;
 const child = /^---\s*第\s*(\d{1,4})\s*条\s*---$/;
 
 // Tencent also encodes a tree as an indented transcript in content. Paths belong to
 // this envelope only. Speakers, references and @ inside it are never live events.
-export function transcript(input:string, attach:Attach, base = '') {
+export function transcript(input:string, attach:Attach, base = '', limit = 128) {
   // Media-only forwards omit [消息内容] entirely. Never pass their sender
   // labels, filenames or signed download lines on as the outer user's words.
   if (!input.includes('===') || (!input.includes('[消息内容]') && !/^\s*\[附件\d*\]/m.test(input))) return;
@@ -56,7 +56,7 @@ export function transcript(input:string, attach:Attach, base = '') {
         current = undefined;
         continue;
       }
-      if (records.length >= 128) { clipped = true; break; }
+      if (records.length >= limit) { clipped = true; break; }
       const path = [parent?.path ?? base,(outer ?? nested)![1]].filter(Boolean).join('.');
       if (ids.has(path)) { current = undefined; clipped = true; continue; }
       ids.add(path);
@@ -81,11 +81,12 @@ export function transcript(input:string, attach:Attach, base = '') {
     } else if (value === '[关联消息]') {
       continuation = false;
     } else if (/^\[附件\d*\]/.test(value)) {
-      const kind = /类型[:：]\s*(图片|动图)/.exec(value)?.[1];
-      if (kind) attach(current.path,kind === '动图' ? 'image/gif' : 'image',signedImage(value));
+      const kind = /类型[:：]\s*(图片|动图|视频|语音|音频)/.exec(value)?.[1];
+      if (kind==='图片' || kind==='动图') attach(current.path,kind==='动图' ? 'image/gif' : 'image',signedImage(value));
+      else attach(current.path,kind==='视频' ? 'video' : kind==='语音' || kind==='音频' ? 'voice' : 'file');
       continuation = false;
     } else if (continuation) current.text += '\n' + safeText(normalizeFaces(value,false));
   }
-  if (!records.length) return;
+  if (!records.length && !clipped) return;
   return { records,clipped };
 }

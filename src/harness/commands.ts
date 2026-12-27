@@ -1,4 +1,5 @@
-import { redactCredentials } from '../shared/sensitive-text.js';
+import { maskMentions, redactCredentials } from '../shared/sensitive-text.js';
+import { maxEmbeddedText } from '../shared/channel.js';
 import type { DrawingRequest } from '../shared/drawing.js';
 import type { Message, Segment } from './contracts.js';
 import type { ModelExecutor } from './models/executor.js';
@@ -29,24 +30,31 @@ export function redactPrivateText(s:string) {
 // The command parser runs first so an actual registration can consume
 // its token. All regular chat paths, including quotes and bot history,
 // share the same redaction before a conversation is indexed or repeated.
-export function redactConversation(message:Message) {
+export function redactConversation(message:Message, keepProfileSyntax=false) {
   const clean=(value:string)=>redactCredentials(redactPrivateText(value));
-  const text=clean(message.text);
+  const outer=clean(message.text);
+  const text=keepProfileSyntax ? outer : maskMentions(outer);
   if (text!==message.text) message.noRepeat=true;
   message.text=text;
-  if (message.senderName) message.senderName=redactCredentials(message.senderName);
+  if (message.senderName) message.senderName=maskMentions(redactCredentials(message.senderName)).slice(0,96);
   for (const row of message.embedded ?? []) {
-    row.text=clean(row.text);
-    if (row.sender) row.sender=redactCredentials(row.sender);
+    row.text=maskMentions(clean(row.text));
+    if (row.text.length>maxEmbeddedText) {
+      row.text=row.text.slice(0,maxEmbeddedText).replace(/[\uD800-\uDBFF]$/,'');
+      message.clipped=true;
+    }
+    if (row.sender) row.sender=maskMentions(redactCredentials(row.sender)).slice(0,96);
   }
   for (const asset of message.attachments ?? []) {
-    if (asset.description) asset.description=clean(asset.description);
+    if (asset.description) asset.description=maskMentions(clean(asset.description)).slice(0,480);
   }
 }
 
 // Only the outer event text is eligible. Never flatten quoted messages,
 // captions, forwarded chats or model output into a command.
-export function parseCommand(message:Pick<Message,'text'|'mentionedBot'>):Command|undefined {
+export function parseCommand(message:Pick<Message,'text'|'mentionedBot'|'segments'>):Command|undefined {
+  const body=message.segments?.find(s=>!s.path && !('assetId' in s));
+  if (body && body.type!=='text' && body.type!=='quote') return;
   let text=message.text.trim();
   if (message.mentionedBot) {
     text=text.replace(/^<@!?[a-zA-Z0-9_-]+>\s*/,'')

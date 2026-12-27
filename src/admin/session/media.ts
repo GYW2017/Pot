@@ -1,3 +1,5 @@
+import { currentAttachment } from '../../shared/content.js';
+import { prepareContent } from './content.js';
 import { maxImageBatch } from '../../shared/model-contract.js';
 import type { Recognition } from '../../harness/recognition.js';
 import type { DrawAccess } from '../../harness/commands.js';
@@ -26,18 +28,32 @@ export class SessionMedia {
     private readonly collect:(host:Harness,message:Message,bytes:Buffer,result:Recognition)=>void,
   ) {}
 
-  prepare(host: Harness, sources: ImageSource[] | undefined, observing: boolean, views: ImageView[]) {
+  prepare(host: Harness, message: Message, sources: ImageSource[] | undefined, observing: boolean, views: ImageView[]) {
     const cache = this.images;
-    if (!cache || !sources?.length) return;
-    return (m: Message, signal: AbortSignal) =>
-      cache
-        .enrich(m, sources, signal, observing ? gateLabel(m.groupId) : undefined, (view) => {
+    if (!cache) {
+      for (const asset of message.attachments) {
+        if (!isImage(asset)) continue;
+        asset.unavailable=true;
+        asset.description ??= '当前不支持解析图片';
+      }
+      return;
+    }
+    if (!sources?.length) return;
+    const handles=new Map(sources.map(s=>[s.id,s]));
+    const resolve=prepareContent({
+      image:async (m,asset,signal)=>{
+        const source=handles.get(asset.id);
+        if (!source) return;
+        await cache.enrich(m, [source], signal, observing ? gateLabel(m.groupId) : undefined, (view) => {
           if (host !== this.current() || signal.aborted) return;
           this.events.addImage(views,view);
         },(bytes,result)=>{
           if (!observing && !signal.aborted && host===this.current()) this.collect(host,m,bytes,result);
-        })
-        .finally(() => this.pendingImages.delete(m));
+        });
+      },
+    });
+    return (m: Message, signal: AbortSignal) =>
+      resolve(m,signal).finally(() => this.pendingImages.delete(m));
   }
 
   track(message: Message, sources: ImageSource[]) {
@@ -142,10 +158,10 @@ export class SessionMedia {
           a.path === '1' ||
           ((message.replyToId || message.unresolvedQuote) && a.path.startsWith('1.'))),
     );
-    const attached = named ? [] : message.attachments.filter((a) => isImage(a) && !a.quoted && !a.path);
+    const attached = named ? [] : message.attachments.filter((a) => isImage(a) && currentAttachment(message,a));
     if (!message.replyToId && !message.unresolvedQuote && !quoted.length && !attached.length) return access;
     const parent = message.replyToId ? host.messages.get(message.groupId, message.replyToId) : undefined;
-    const originals = parent?.attachments.filter((a) => !a.quoted && !a.path && isImage(a)) ?? [];
+    const originals = parent?.attachments.filter((a) => isImage(a) && currentAttachment(parent,a)) ?? [];
     if (!named && attached.length + Math.max(quoted.length, originals.length, digest ? 1 : 0) > 1) {
       access.referenceKind = 'multiple';
       return access;

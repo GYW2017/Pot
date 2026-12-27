@@ -1,3 +1,4 @@
+import { displayText } from '../shared/content.js';
 import { isGroup } from '../shared/channel.js';
 import { searchHistory, type HistoryRequest } from './history-search.js';
 import { createHash, randomUUID } from 'node:crypto';
@@ -501,15 +502,14 @@ export class GroupArchive {
     } catch { this.failure(); return true; }
   }
 
-  receive(m: Message, refs?: {current?: string; parent?: string}, audioCount = 0) {
+  receive(m: Message, refs?: {current?: string; parent?: string}) {
     if (m.isSelf || !isGroup(m.groupId)) return true;
     if (parseCommand(m)) return !this.recalled(m.groupId,m.id);
     const media: Media[] = (m.attachments ?? []).map(a => ({id:a.id, kind:a.kind, quoted:a.quoted}));
-    for (let i = 0; i < audioCount; i++) media.push({id:'audio-'+i, kind:'audio'});
     if (m.embedded?.some(e => e.kind === 'forward')) media.push({id:'forward', kind:'forward'});
     return this.write({
       group:m.groupId, id:m.id, sender:scoped(m.groupId,m.userId), at:m.timestamp ?? Date.now(),
-      text:m.text, mentioned:m.mentionedBot, clipped:m.clipped, reply:m.replyToId,
+      text:displayText(m), mentioned:m.mentionedBot, clipped:m.clipped, reply:m.replyToId,
       reference:refs?.current, parent:refs?.parent, media,
     });
   }

@@ -1,3 +1,4 @@
+import { hasUserText } from '../../shared/content.js';
 import { BridgeError } from '../../shared/errors.js';
 import { isGroup } from '../../shared/channel.js';
 import { Supplements } from './supplements.js';
@@ -342,7 +343,7 @@ export class MessageBatches {
           this.ports.inspect &&
           permitted(this.config.tools,groupId,'inspect_image',this.ports.models.mainModelKey) && this.ports.models.roleReady('detail') &&
           this.ports.gateOnly?.(groupId) === undefined &&
-          messages.some((m) => !m.sticker && m.text.trim() && m.text.trim() !== '@');
+          messages.some(m=>!m.sticker && hasUserText(m));
         if (!earlyGate) {
           const needed = await this.images.prerequisites(messages, signal);
           signal.throwIfAborted();

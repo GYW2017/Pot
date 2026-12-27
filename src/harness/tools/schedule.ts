@@ -1,3 +1,4 @@
+import { actionSource } from '../../shared/content.js';
 import { z } from 'zod';
 import { BridgeError } from '../../shared/errors.js';
 import { scheduleDescriptions, scheduleCreateHint, scheduleListHint, scheduleTool } from '../timing.js';
@@ -23,7 +24,7 @@ export function registerSchedule(tools:MainToolRegistry) {
       isAvailable:turn=>!!turn.scheduleEnabled && (initial || turn.scheduleFeedback?.purpose===action),
       validate:(args,turn)=>{
         const sender=turn.triggers[args.source];
-        return !!sender && !sender.isSelf && !sender.clipped && sender.userId===turn.triggers.at(-1)?.userId &&
+        return actionSource(sender) && sender.userId===turn.triggers.at(-1)?.userId &&
           scheduleTool.safeParse({...args,action}).success;
       },
       execute:async (args,ctx)=>{
@@ -32,7 +33,7 @@ export function registerSchedule(tools:MainToolRegistry) {
         const host=chat(ctx.host);
         const {context,last}=host.turn;
         const sender=context.triggers[tool.source];
-        if (!context.scheduleEnabled || !host.schedule || !sender ||
+        if (!context.scheduleEnabled || !host.schedule || !actionSource(sender) ||
             sender.userId!==last.userId || sender.id!==host.sourceIds[tool.source])
           throw new BridgeError('CAPABILITY_DENIED','Invalid schedule source.');
         const text=await host.schedule(sender,tool,context,host.history,ctx.signal,ctx.allowed);

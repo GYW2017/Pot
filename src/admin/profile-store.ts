@@ -1,3 +1,4 @@
+import { currentAttachment, userText } from '../shared/content.js';
 import { communicationGuide } from '../harness/profile-read.js';
 import { ProfileSchedule } from './profile-schedule.js';
 import { openDatabase } from '../harness/sqlite.js';
@@ -258,7 +259,7 @@ export class GroupProfiles {
     if(!previous && this.corrupted.has(key))return false;
     const s:State=previous ?? {key,name:idFor(key),seq:0,done:0,revision:0,generation:randomUUID(),
       success:0,nextDue:now+this.every,retry:0,profile:emptyProfile(),requests:{},from:0,to:0,stats:emptyStats()};
-    const text=m.text.replace(/<@[^>]+>/g,' ').trim();
+    const text=userText(m).replace(/<@[^>]+>|〔@群成员〕/g,' ').trim();
     const forwarded=!!m.embedded?.length && (/^〔(?:合并转发|引用消息|聊天记录)〕$/.test(text)||!text);
     // No nested elements or image captions, even when the surrounding message has text.
     const body=forwarded || m.clipped || /^(?:@|〔.*〕)$/.test(text) ? '' : redactCredentials(text
@@ -267,7 +268,7 @@ export class GroupProfiles {
     s.role=role??s.role;
     this.transaction(()=>{
       this.db.prepare('INSERT INTO events VALUES(?,?,?,?,?,?,?,?,?)').run(source,key,++s.seq,now,m.timestamp,
-        body,Number(m.attachments.some(a=>!a.quoted && !a.path && a.kind.startsWith('image'))),
+        body,Number(m.attachments.some(a=>currentAttachment(m,a) && a.kind.startsWith('image'))),
         Number(forwarded),Number(!!m.mentionedBot));
       this.save(s);
     });

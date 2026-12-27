@@ -121,10 +121,6 @@ export class ChatSession {
     }));
   }
 
-  recordVoice(message: Message) {
-    this.archive.receive(message);
-  }
-
   get voiceEnabled() {
     return this.options.access.official && !!this.options.voice && this.options.voice.available?.() !== false;
   }

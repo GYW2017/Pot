@@ -13,6 +13,12 @@ const credential=new RegExp(credentialSource,'iu');
 const credentials=new RegExp(credentialSource,'giu');
 const hidden='〔凭据已移除〕';
 
+// QQ embeds OpenIDs directly in text, including inside untrusted forwards
+// where the outer event's mention list may be incomplete.
+export function maskMentions(text:string) {
+  return text.replace(/<@!?([a-zA-Z0-9_-]+)>/g, (_,id)=>id==='all' ? '〔@全体成员〕' : '〔@群成员〕');
+}
+
 export function containsCredentials(text:string) {
   return privateKeyHeader.test(text) || credential.test(text);
 }

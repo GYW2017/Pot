@@ -13,6 +13,7 @@ export function mediaDeadline(message: Message) {
   }
   if (until <= Date.now()) {
     message.attachments = [];
+    message.segments = message.segments?.filter(s => !('assetId' in s));
     return;
   }
   return until;

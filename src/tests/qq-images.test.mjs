@@ -31,7 +31,7 @@ function incoming(id, group = 'gate', attachments = [{url,content_type:'image/jp
   return {id,group_openid:group,timestamp:new Date().toISOString(),author:{member_openid:'u'},attachments};
 }
 
-test('QQ routing separates private source URLs from messages, handles quoted images, ignores voice',()=>{
+test('QQ routing separates private source URLs from messages, handles quoted images and exposes only voice placeholders',()=>{
   const frame=incoming('A');
   frame.message_type=103;
   frame.msg_elements=[{msg_elements:[{attachments:[{url,content_type:'image/gif'}]}]}];
@@ -41,10 +41,13 @@ test('QQ routing separates private source URLs from messages, handles quoted ima
   assert.equal(message.attachments[1].quoted,true);
   assert.doesNotMatch(JSON.stringify(message),/private-test-parameter|rkey|https/);
   const voice=incoming('V','gate',[{url,content_type:'voice',voice_wav_url:url,asr_refer_text:'secret'}]);
-  assert.equal(translate('123','GROUP_MESSAGE_CREATE',voice),undefined);
+  const audio=translate('123','GROUP_MESSAGE_CREATE',voice);
+  assert.equal(audio.message.attachments[0].description,'语音不支持解析');
+  assert.doesNotMatch(JSON.stringify(audio),/secret|private-test/);
   const mixed=translate('123','GROUP_MESSAGE_CREATE',{...voice,content:'hi'});
   assert.deepEqual(mixed.images,[]);
-  assert.deepEqual(mixed.message.attachments,[]);
+  assert.equal(mixed.message.text,'hi');
+  assert.deepEqual(mixed.message.attachments,[{id:'V.0',kind:'voice',description:'语音不支持解析'}]);
   assert.doesNotMatch(JSON.stringify(mixed),/secret|private-test/);
   for(const value of ['http://q.qq.com', 'https://q.qq.com.evil.invalid','https://a:q@q.qq.com','https://127.0.0.1',
     'file:///tmp/q','https://q.qq.com:3443','data:text/plain,test']) assert.throws(()=>imageUrl(value));

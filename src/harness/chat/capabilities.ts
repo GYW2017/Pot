@@ -1,3 +1,4 @@
+import { actionSource } from '../../shared/content.js';
 import { channelFor, isGroup } from '../../shared/channel.js';
 import type { ContextInput } from '../agents.js';
 import type { Message } from '../contracts.js';
@@ -51,25 +52,12 @@ export function prepareReply(
   context.voiceEnabled = !!ports.voice && ports.voice.available?.() !== false && channelFor(last.groupId).voice;
   context.scheduleEnabled =
     context.scheduleEnabled &&
-    context.triggers.every(
-      (m) =>
-        !m.isSelf &&
-        m.userId === userId &&
-        !m.clipped &&
-        m.text.trim() &&
-        !['@', '〔引用消息〕', '〔聊天记录〕', '〔合并转发〕'].includes(m.text.trim()),
-    );
+    context.triggers.every(m => m.userId===userId && actionSource(m));
   const pending = delegations.current(last);
   if (pending.length) context.pendingTasks = pending;
   if (context.drawEnabled) {
     context.drawOptions = context.triggers.flatMap((m, source) => {
-      if (
-        m.clipped ||
-        m.isSelf ||
-        !m.text.trim() ||
-        ['@', '〔引用消息〕', '〔聊天记录〕'].includes(m.text.trim())
-      )
-        return [];
+      if (!actionSource(m)) return [];
       const access = turn.access.get(m);
       if (queues.defaultModel && !access?.registered()) return [];
       const reference =

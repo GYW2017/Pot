@@ -1,3 +1,4 @@
+import { userText } from '../../shared/content.js';
 import { backgroundTool, deliveredText } from './tool-results.js';
 import type { MainAnswer } from '../models/output.js';
 import type { PreparedReply } from '../tools.js';
@@ -60,11 +61,12 @@ export class ScheduledReplies {
     const clean = (s: string) => !!s.trim() && !/(?:\/tasks\b|#?[a-f0-9]{10}\b|任务编号|schedule_)/i.test(s);
     const call = (tool: ScheduleTool): ScheduleFeedback => {
       check();
+      const text=userText(sender);
       const inputs = tool.action==='create' || tool.action==='update' ? [tool.text, tool.prompt] : [];
-      if (inputs.some(value=>value && pagesIn(value).some(url => !includesPage(sender.text,url)))) {
+      if (inputs.some(value=>value && pagesIn(value).some(url => !includesPage(text,url)))) {
         return { action: tool.action, message: '请在这条消息里直接贴出想要定时查看的公开链接。' };
       }
-      const { id: _, ...result } = tasks.invoke(sender, tool);
+      const { id: _, ...result } = tasks.invoke({...sender,text}, tool);
       return result;
     };
     if ('id' in action) {

@@ -146,7 +146,7 @@ test('QQ archive follows read permissions, includes voice and confirmed response
   const push=(id,content,attachments=[])=>{
     const frame=translate('123','GROUP_AT_MESSAGE_CREATE',{
       id,content,group_openid:'G',author:{member_openid:'M'},timestamp:new Date().toISOString(),attachments,
-    },hooks.voice);
+    });
     if(frame)hooks.receive(frame.peer,frame.message,frame.images,frame.sender);
   };
   await connect();

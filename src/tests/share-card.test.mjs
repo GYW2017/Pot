@@ -69,7 +69,7 @@ test('QQ card normalization selects only known outer card links and never the JS
   assert.equal(receive({content:JSON.stringify(payload)}).text,short);
   assert.equal(receive({ark:{kv:[{key:'#LINK#',value:post}]}}).text,post);
   assert.equal(receive({ark:payload,content:'这是什么'}).text,'这是什么 '+short);
-  assert.equal(receive({ark:{kv:[{key:'#LINK#',value:'https://example.org/other'}]}}),undefined);
+  assert.equal(receive({ark:{kv:[{key:'#LINK#',value:'https://example.org/other'}]}}).text,'〔卡片不支持解析〕');
 });
 
 test('only a Main tool call on a current supported link starts a card lookup, after a receipt',async t=>{

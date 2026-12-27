@@ -228,7 +228,7 @@ export class ImageCache {
       return {id, kind: 'image'};
     });
     if (!files.size) return;
-    const message = {...source, id:'archive-' + source.id, text:'', attachments};
+    const message = {...source, id:'archive-' + source.id, text:'', segments:undefined, attachments};
     this.bindings.set(message, files);
     return message;
   }

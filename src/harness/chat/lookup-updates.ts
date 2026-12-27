@@ -22,7 +22,7 @@ export class LookupUpdates {
   accept(message:Message,elapsed:number) {
     if (!this.oneAuthor || message.clipped || (message.noRepeat && !message.mentionedBot) || message.embedded?.length || message.attachments.length ||
         message.replyToId || message.unresolvedQuote || message.quoteSourceId || message.isSelf) return;
-    const text=message.mentionedBot ? message.text.trim().replace(/^<@!?[a-zA-Z0-9_-]+>\s*/u,'') : message.text.trim();
+    const text=message.mentionedBot ? message.text.trim().replace(/^(?:<@!?[a-zA-Z0-9_-]+>|〔@群成员〕)\s*/u,'') : message.text.trim();
     if (cancel.test(text)) return 'cancel';
     if (this.closed || elapsed>30000 || this.notes.length>=3 || text.length>96 ||
         !validInlineText(text) || containsCredentials(text) || /^[／/]|[<@＠〔]|https?:|[/／]{2}/iu.test(text) ||

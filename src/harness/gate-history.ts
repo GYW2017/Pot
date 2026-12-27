@@ -1,4 +1,4 @@
-import { redactCredentials } from '../shared/sensitive-text.js';
+import { maskMentions, redactCredentials } from '../shared/sensitive-text.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { BridgeError, type TokenUsage } from '../shared/errors.js';
@@ -125,8 +125,8 @@ export class GateHistory {
     if (state.mode !== mode) throw new Error('Unexpected timeline role');
     this.summary = state.summary;
     if (this.summary) {
-      this.summary.text=redactCredentials(this.summary.text);
-      if (this.summary.media) this.summary.media.fallback=redactCredentials(this.summary.media.fallback);
+      this.summary.text=maskMentions(redactCredentials(this.summary.text));
+      if (this.summary.media) this.summary.media.fallback=maskMentions(redactCredentials(this.summary.media.fallback));
     }
     this.nextExpiry = this.summary?.media?.until ?? Infinity;
     // Restore only the already serialized model prefix. No triggers, pending
@@ -138,7 +138,7 @@ export class GateHistory {
       let sanitized=false;
       const data=JSON.parse(saved,(key,value)=>{
         if (typeof value!=='string' || !['text','description','sender','senderName'].includes(key)) return value;
-        const clean=redactCredentials(value);
+        const clean=maskMentions(redactCredentials(value));
         if (clean!==value) sanitized=true;
         return clean;
       });

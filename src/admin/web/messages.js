@@ -38,7 +38,7 @@ function renderTranscript(nested) {
     ),
   );
   const body = element('div', '', 'transcriptList');
-  const labels = { message: '', quote: '引用', forward: '合并转发' };
+  const labels = { message: '', parallel: '并行', quote: '引用', forward: '合并转发' };
   for (const m of nested.rows) {
     const row = element('div', '', 'transcriptRow');
     const tags = nested.attachments

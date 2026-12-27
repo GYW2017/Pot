@@ -33,7 +33,6 @@ export interface ImageSource { id:string; url:string; size?:number }
 export interface MessageReferences { current?:string; parent?:string }
 export type SenderInfo = {
   documents?:import('./documents.js').DocumentSource[];
-  audioCount?: number;
   replyIndex?:string;
   refs?: MessageReferences;
   targets?: string[];
@@ -48,13 +47,29 @@ export const channelId = z.string().min(1).max(128);
 const id = channelId;
 const messageId = z.string().min(1).max(512);
 const path = z.string().max(96).regex(/^\d+(?:\.\d+)*$/);
+// Reference the one mutable, redacted body or asset at each position. A
+// second copy of the text here would outlive masking, withdrawal and expiry.
+const incomingSegment = z.union([
+  z.strictObject({
+    type:z.enum(['text','parallel','forward','quote','card','nudge','unknown']), path:path.optional(),
+    placeholder:z.literal(true).optional(),
+  }),
+  z.strictObject({
+    type:z.enum(['image','video','voice','file']), assetId:z.string().min(1).max(520), path:path.optional(),
+  }),
+]);
+export type IncomingSegment = z.infer<typeof incomingSegment>;
+
+export const maxEmbeddedText = 131072;
 const embedded = z.strictObject({
-  path, kind:z.enum(['message','forward','quote']), sender:z.string().max(96).optional(),
-  text:z.string().max(131072),
+  path, kind:z.enum(['message','parallel','forward','quote']), sender:z.string().max(96).optional(),
+  text:z.string().max(maxEmbeddedText),
 });
 export type EmbeddedMessage = z.infer<typeof embedded>;
 const asset = z.strictObject({
   id: z.string().min(1).max(520), kind: id,
+  // Preserve the image position in an album even when there is no readable original.
+  unavailable: z.literal(true).optional(),
   description: z.string().max(480).optional(), quoted: z.literal(true).optional(), path:path.optional(),
 });
 export type AssetRef = z.infer<typeof asset>;
@@ -62,6 +77,7 @@ export type AssetRef = z.infer<typeof asset>;
 export const messageSchema = z.strictObject({
   scopeKind:z.enum(['group','private']).optional(),
   groupId: id, id: messageId, userId: id, timestamp: z.int().nonnegative().default(Date.now),
+  segments:z.array(incomingSegment).max(1+128+32).optional(),
   embedded:z.array(embedded).max(128).optional(), clipped:z.literal(true).optional(),
   senderName: z.string().min(1).max(96).optional(),
   unresolvedQuote:z.literal(true).optional(),

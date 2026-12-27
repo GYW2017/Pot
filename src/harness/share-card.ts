@@ -1,3 +1,4 @@
+import { sharedText } from '../shared/content.js';
 import { createRequire } from 'node:module';
 import { z } from 'zod';
 import { BridgeError } from '../shared/errors.js';
@@ -21,7 +22,7 @@ const post=z.object({html:z.string(),author_name:z.string().optional(),url:z.str
 
 export function shareLinks(triggers:readonly Message[]) {
   return [...new Set(triggers.filter(m=>!m.isSelf && !m.clipped)
-    .flatMap(m=>pagesIn(m.text)).filter(url=>!!shareTarget(url)))].slice(0,6);
+    .flatMap(m=>pagesIn(sharedText(m))).filter(url=>!!shareTarget(url)))].slice(0,6);
 }
 
 function clean(value:string|undefined, length:number) {

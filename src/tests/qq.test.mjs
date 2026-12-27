@@ -91,6 +91,8 @@ test('official handshake waits for READY, checks heartbeat and sends only a pass
   assert.equal(events.length, 0);
   push({ op: 0, t: 'READY', d: { user: { username: 'Pot' } } });
   push({ op: 0, t: 'GROUP_MESSAGE_CREATE', d: { ...example, content:'', mentions:[], attachments:[{content_type:'voice'}] } });
+  assert.equal(events.pop().attachments[0].description,'语音不支持解析');
+  push({op:0,t:'GROUP_MESSAGE_CREATE',d:{...example,content:'',mentions:[],attachments:[]}});
   assert.deepEqual(interruptions, ['qq:123:group:G1']);
   push({ op: 0, t: 'GROUP_AT_MESSAGE_CREATE', s: 7, d: example });
   push({ op:0, t:'GROUP_ADD_ROBOT', d:{group_openid:'G2',op_member_openid:'private'} });

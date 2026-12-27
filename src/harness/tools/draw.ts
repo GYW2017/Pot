@@ -1,3 +1,4 @@
+import { actionSource } from '../../shared/content.js';
 import { z } from 'zod';
 import { BridgeError } from '../../shared/errors.js';
 import { chat, handled, type MainToolRegistry } from './host.js';
@@ -22,14 +23,14 @@ export function registerDraw(tools:MainToolRegistry) {
       const reference=option?.reference ?? 'none';
       // A missing or ambiguous original is a valid edit request. The host
       // asks for one image before contacting a provider. Never generate instead.
-      return !!option && args.mode===(reference==='none' ? 'generate' : 'edit');
+      return !!option && actionSource(turn.triggers[args.source]) && args.mode===(reference==='none' ? 'generate' : 'edit');
     },
     providerIds:({drawings})=>drawings?.providerIds() ?? [],
     execute:({source,mode,prompt,acknowledgement},ctx)=>{
       const host=chat(ctx.host);
       const {turn}=host;
       const trigger=turn.context.triggers[source];
-      if (!trigger || trigger.id!==host.sourceIds[source])
+      if (!actionSource(trigger) || trigger.id!==host.sourceIds[source])
         throw new BridgeError('CAPABILITY_DENIED','Invalid drawing source.');
       return handled(host.submitDrawing(
         {groupId:ctx.groupId,messageId:trigger.id,userId:trigger.userId,prompt},turn.access.get(trigger),

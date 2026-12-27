@@ -1,3 +1,4 @@
+import { userText } from '../shared/content.js';
 import { z } from 'zod';
 import { maxImageBatch } from '../shared/model-contract.js';
 import type { AssetRef, Message } from './contracts.js';
@@ -29,6 +30,7 @@ export interface ImageOption {
   from:'current'|'quote'|'recent';
   messageId:string;
   count:number;
+  unavailable?:number[];
 }
 interface Source {
   option:ImageOption;
@@ -42,19 +44,22 @@ export function imageSources(triggers:Message[], recent:Message[], parentOf:(m:M
   const group=triggers[0]!.groupId;
   function add(message:Message, assets:AssetRef[], from:ImageOption['from'], trigger?:Message) {
     if (message.groupId !== group || !assets.length) return;
-    const option = {source:sources.length+1,from,messageId:shortId(message.id,group),count:assets.length};
+    const unavailable=assets.flatMap((asset,i)=>asset.unavailable ? [i+1] : []);
+    if (unavailable.length===assets.length) return;
+    const option = {source:sources.length+1,from,messageId:shortId(message.id,group),count:assets.length,
+      ...(unavailable.length && {unavailable})};
     sources.push({option,message,trigger,assets});
   }
   for (const trigger of triggers) {
     const images=trigger.attachments.filter(isImage);
     const quoted=images.filter(a=>a.quoted);
-    const parent=quoted.length ? undefined : parentOf(trigger);
+    const parent=quoted.some(a=>!a.unavailable) ? undefined : parentOf(trigger);
     if (parent) add(parent,parent.attachments.filter(isImage),'quote',trigger);
     else add(trigger,quoted,'quote',trigger);
     add(trigger,images.filter(a=>!a.quoted),'current',trigger);
   }
   // An unresolved reference cannot silently turn into some other recent photo.
-  if (!sources.length && !triggers.some(m=>m.unresolvedQuote || m.replyToId)) {
+  if (!sources.length && !triggers.some(m=>m.unresolvedQuote || m.replyToId || m.attachments.some(isImage))) {
     for (const m of recent.toReversed()) add(m,m.attachments.filter(isImage),'recent');
   }
   return sources;
@@ -82,9 +87,10 @@ export function planImages(sources:Source[], decision:ImageHint, admitted:Messag
   const {images,position,intent}=decision;
   if (images!=='all' && images.some(i=>i>source.assets.length)) return {action:'invalid'};
   const selected=source.assets.map((asset,i)=>({asset,index:i+1}))
-    .filter(({index})=>images==='all'||images.includes(index));
+    .filter(({asset,index})=>!asset.unavailable && (images==='all'||images.includes(index)));
+  if (!selected.length) return {action:'skip'};
   if (selected.length>maxImageBatch) return {action:'limit'};
-  const question=admitted.filter(m=>m.userId===last.userId).map(m=>m.text.replace(/<@[^>]*>/g,'').trim())
+  const question=admitted.filter(m=>m.userId===last.userId).map(m=>userText(m).replace(/<@[^>]*>|〔@群成员〕/g,'').trim())
     .filter(Boolean).join(' ').slice(0,350);
   return {action:'inspect',message:source.message,from:source.option.from,selected,
     query:{question,position,intent}};

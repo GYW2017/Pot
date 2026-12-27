@@ -6,7 +6,8 @@ import { mkdtempSync,rmSync,writeFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 import { mainTools } from '../../bin/harness/main-tools.js';
 import { toolPolicy } from '../../bin/harness/tools.js';
-const timers=phase=>mainTools.resolve({triggers:[{groupId:'G'}],scheduleEnabled:true,
+const timers=(phase,text='取消刚才的提醒')=>mainTools.resolve({
+  triggers:[{groupId:'G',id:'request',userId:'sender',text,attachments:[]}],scheduleEnabled:true,
   scheduleFeedback:phase==='initial'?undefined:{action:'list',purpose:phase}},toolPolicy.parse({}),'fixture');
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -396,6 +397,7 @@ test('Codex sees only its scheduling phase, and invalid or multiple calls cannot
   };
   await assert.rejects(run('initial'),{code:'INVALID_MAIN_SCHEMA'});
   assert.deepEqual(seen[0],['schedule_create','schedule_list']);
+  assert.throws(()=>timers('cancel','').bind(call),{code:'INVALID_MAIN_SCHEMA'});
   const result=await run('cancel');
   assert.equal(result.name,'schedule_cancel');
   assert.deepEqual(seen.at(-1),['schedule_cancel']);

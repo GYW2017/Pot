@@ -1,5 +1,6 @@
 import type { Message } from '../harness/contracts.js';
 import type { SenderInfo } from '../shared/channel.js';
+import { userText } from '../shared/content.js';
 import { isGroup } from '../shared/channel.js';
 import { memberKey } from '../harness/member-id.js';
 import { sourceKey } from '../shared/storage.js';
@@ -46,7 +47,7 @@ export class ProfileTargets {
     // Names must occur in the request itself. Do not use an old nickname
     // from another room or allow the model to search by a private account ID.
     const name=target.replace(/^[@＠]/,'').trim();
-    if (!name || !own.some(m=>m.text.includes(name))) return {status:'unknown'};
+    if (!name || !own.some(m=>userText(m).includes(name))) return {status:'unknown'};
     const key=resolve?.(groupId,name);
     if (key==='ambiguous' || (at && key && key!==at)) return {status:'ambiguous'};
     return key ? {key,mentioned} : {status:'unknown'};

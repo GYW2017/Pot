@@ -51,6 +51,7 @@ export class InMemoryMessages implements MessageStore {
       m.text='〔消息已撤回〕';
       m.attachments=[];
       m.embedded=undefined;
+      m.segments=undefined;
       m.senderName=undefined;
       m.clipped=true;
       m.noRepeat=true;

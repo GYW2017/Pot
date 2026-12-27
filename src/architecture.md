@@ -11,7 +11,8 @@ flowchart TD
     Supervisor --> Worker["Bot Worker · Controller"]
     Worker --> Access["ConversationAccess · 会话权限"]
     Worker --> Transport["QQ / OneBot"]
-    Transport --> Ingress["MessageIngress"]
+    Transport --> Parser["协议解析 · Message"]
+    Parser --> Ingress["MessageIngress"]
     Access --> Ingress
     Ingress --> Store["群存档 / 成员画像"]
     Ingress --> Chat["Harness · 每个连接一个实例"]
@@ -28,6 +29,14 @@ flowchart TD
 ```
 
 [进程装配](admin/runtime/bot.ts)负责创建和关闭资源。[聊天装配](harness/harness.ts)按功能组合处理器，适配器通过 `HarnessPorts` 提供能力。协议数据结构放在 `shared/`，厂商接入放在 `bridge/` 和 `plugin/`。新增工具从[工具指南](harness/tools.md)和 `harness/main-tools.ts` 入手。
+
+## QQ 消息解析
+
+[QQ 网关](../plugin/qq/gateway.ts)把事件交给[同步解析入口](../plugin/qq/parser/index.ts)。[消息解析表](../plugin/qq/parser/registry.ts)按 `message_type` 选择普通消息、卡片、并行、转发、引用或戳一戳处理器。子元素复用同一张表，共享 4 层嵌套、64 个子元素、128 行嵌入记录和 32 个附件的上限。[附件解析器](../plugin/qq/parser/attachments.ts)按 `content_type` 建立资源引用。此阶段无下载、识图或模型调用。
+
+`Message.segments` 按顺序引用外层正文、嵌套路径和附件 ID。[contentOf](shared/content.ts) 在使用时解引用，避免脱敏或撤回后保留另一份原文。并行消息按子元素顺序展开。`userText` 只选本人正文，包括并行子消息里的正文和引用外层的提问。`sharedText` 允许附带本轮公开卡片，`displayText` 为存档保留可读标签。定时和绘图校验所选来源时排除占位、引用与转发资料。只有 `content` 和 `attachments` 的消息先列正文，再按附件数组排列。模型继续读取 `text`、`embedded` 和 `attachments`，无需再传一份消息段。下载地址只交给宿主。
+
+[内容解析](admin/session/content.ts)按消费方选择的类型延迟执行，遵守取消信号。识图沿用原有队列和缓存。文件和分享链接由主模型按需调用已有工具，引用和转发不会授予文件或链接读取权限。原图补查优先使用有效的引用预览，预览均不可用时回查同会话的明确引用。视频、语音、未知消息及未支持的卡片用“不支持解析”占位，语音不读取平台转写。群存档仍只保存正文和媒体标识。
 
 ## 一条消息的处理顺序
 

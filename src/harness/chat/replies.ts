@@ -2,6 +2,7 @@ import { prepareReply } from './capabilities.js';
 import { acceptsDocuments } from '../documents/store.js';
 import { LookupUpdates } from './lookup-updates.js';
 import { deliveredText, setFeedback } from './tool-results.js';
+import { hasUserText } from '../../shared/content.js';
 import { BridgeError } from '../../shared/errors.js';
 import { channelFor } from '../../shared/channel.js';
 import { readMainAnswer, type MainAnswer } from '../models/output.js';
@@ -64,7 +65,7 @@ export class ChatReplies {
     const updates=new LookupUpdates(context.triggers);
     if (this.ports.documents && (context.triggers.some(m=>m.explicit || m.mentionedBot) || context.interest?.mode==='direct') &&
         context.triggers.every(m=>m.userId===last.userId && acceptsDocuments(m)) &&
-        context.triggers.some(m=>/[^@\s]/u.test(m.text.replace(/〔[^〔〕]*〕/gu,'')))) {
+        context.triggers.some(hasUserText)) {
       context.documentEnabled=true;
       context.documentOptions=this.ports.documents.options(last,context.triggers);
     }

@@ -91,18 +91,14 @@ export class MessageIngress {
         events.record('live', 'note', title + (result.status === 'queued' ? ' · 已分派' : ' · 已跳过'));
         return;
       }
-      redactConversation(message);
+      // Only the local profile command handler needs the outer mention syntax.
       const profileCommand = policy.managed && isProfileCommand(message.text);
-      if (policy.managed && !profileCommand && sender?.targets?.length) {
-        const targets=new Set(sender.targets);
-        message.text=message.text.replace(/<@!?([a-zA-Z0-9_-]+)>/g,
-          (raw,id)=>targets.has(id) ? '〔@群成员〕' : raw);
-      }
+      redactConversation(message,profileCommand);
       // Persist before the gate, profile extraction and overload checks. A
       // replay after reconnect or restart must not trigger a second answer.
       if (draining && profileCommand) return;
       if (!profileCommand &&
-          !this.options.archive.receive(message, sender?.refs, sender?.audioCount)) return;
+          !this.options.archive.receive(message, sender?.refs)) return;
       const member = policy.official
         ? members.observe(message.groupId, message.userId, message.timestamp ?? Date.now(), sender)
         : undefined;
@@ -117,7 +113,7 @@ export class MessageIngress {
       const digest = active && policy.official ? media.quotes.route(message, sender?.refs) ?? archivedImage() : undefined;
       const views: ImageView[] = [];
       if (active) {
-        const prepare = policy.official ? media.prepare(host, sources, observing, views) : undefined;
+        const prepare = policy.official ? media.prepare(host, message, sources, observing, views) : undefined;
         const access =
           policy.official && policy.allowedReply(message.groupId)
             ? drawings.regularAvailable
