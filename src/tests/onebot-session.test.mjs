@@ -1,0 +1,125 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {once} from 'node:events';
+import {mkdtempSync,rmSync,writeFileSync} from 'node:fs';
+import {join} from 'node:path';
+import {tmpdir} from 'node:os';
+import {createRequire} from 'node:module';
+import {setTimeout as wait} from 'node:timers/promises';
+import {Controller} from '../../bin/admin/controller.js';
+import {ImageCache} from '../../bin/admin/images.js';
+import {defaults} from '../../bin/harness/content/config.js';
+import {ContentSettings} from '../../bin/admin/content-settings.js';
+import {ModelRouter} from '../../bin/harness/models.js';
+import {loadConfig} from '../../bin/harness/config.js';
+import {tool} from './tool-fixtures.mjs';
+import {fixture} from './voice-fixture.mjs';
+
+const {WebSocketServer}=createRequire(new URL('../../bin/package.json',import.meta.url))('ws');
+const room='ob11:88:group:22';
+const text=text=>({type:'text',data:{text}});
+const at={type:'at',data:{qq:'88'}};
+const picture={type:'image',data:{url:'https://gchat.qpic.cn/demo?rkey=not-for-model'}};
+const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=','base64');
+async function until(check) {
+  for(let i=0;i<300;i++){if(check())return;await wait(10);}
+  assert.fail('session did not advance');
+}
+
+test('OneBot routes granted group tools, reads a safe image, sends voice, honors quoted bot turns and repeats',async t=>{
+  const root=mkdtempSync(join(tmpdir(),'pot-ob-session-'));
+  const config={...loadConfig(new URL('../../config/harness.json',import.meta.url)),directWindowMs:0};
+  const calls=[],sent=[],downloads=[];
+  const models=new ModelRouter(config,'deepseek',{deepseek:{async complete(req){
+    const data=req.role==='vision'?{}:JSON.parse(req.content);
+    calls.push({role:req.role,data,tools:req.tools?.map(t=>t.name)});
+    if(req.role==='interest')return {text:'{"g":[true,"感兴趣",9]}'};
+    if(req.role==='vision')return {text:'图片里有星星'};
+    if(data.triggerIds.includes('3'))return tool('reply_voice',{text:'你好'});
+    return {text:'{"text":"好的"}'};
+  }}});
+  writeFileSync(join(root,'content.local.json'),JSON.stringify(defaults));
+  const content=new ContentSettings(join(root,'content.local.json'),models);
+  const images=new ImageCache(join(root,'images'),config.imageCache,content.registry,async source=>{
+    downloads.push(source.id);
+    return png;
+  });
+  const server=new WebSocketServer({host:'127.0.0.1',port:0});
+  await once(server,'listening');
+  const address='ws://127.0.0.1:'+server.address().port;
+  const panel=new Controller({config,models,file:join(root,'admin.local.json'),images,content,allowSend:true,
+    initialUrl:address,voice:{synthesize:async()=>fixture()},webAgent:{available:()=>true,providerIds:()=>['pi'],stats:{}}});
+  t.after(async()=>{
+    await panel.shutdown();
+    images.close();
+    for(const peer of server.clients)peer.terminate();
+    server.close();
+    rmSync(root,{recursive:true,force:true});
+  });
+  const next=once(server,'connection');
+  await panel.action('connect',{mode:'forward',url:address,groups:['22'],friends:[],token:'demo'});
+  const [peer]=await next;
+  peer.on('message',line=>{
+    const {echo,action,params}=JSON.parse(line);
+    if(action==='send_group_msg')sent.push(params.message);
+    const data=action==='get_status'?{online:null,good:true}:action==='get_login_info'?{user_id:88}:{message_id:100+sent.length};
+    peer.send(JSON.stringify({echo,data,retcode:0,status:'ok'}));
+  });
+  await until(()=>panel.snapshot().phase==='online');
+  const push=async(id,message,user=11)=>{
+    const n=panel.snapshot().counts.received;
+    peer.send(JSON.stringify({time:Math.floor(Date.now()/1000),post_type:'message',message_type:'group',
+      self_id:88,user_id:user,group_id:22,message_id:id,sender:{card:'群友'+user},message}));
+    await until(()=>panel.snapshot().counts.received>n);
+  };
+  await push(1,[at,picture,text('未授权')]);
+  assert.deepEqual(downloads,[]);
+  assert.deepEqual(calls,[]);
+  await panel.action('send-mode',{enabled:true});
+  await push(2,[at,picture,text('看图 https://b23.tv/demo')]);
+  await panel.live.flush();
+  const first=calls.find(c=>c.role==='main');
+  assert.ok(first);
+  for(const name of ['profile_read','web_research','parse_share_card','inspect_image','reply_voice'])
+    assert.ok(first.tools.includes(name),name);
+  assert.equal(first.data.messages.at(-1).senderName,'群友11');
+  assert.equal(first.data.imageOptions[0].messageId,'2');
+  assert.equal(panel.live.messages.get(room,'2').attachments[0].description,'图片里有星星');
+  assert.equal(downloads.length,1);
+  assert.doesNotMatch(JSON.stringify(calls),/not-for-model/);
+  assert.ok(panel.snapshot().members.rows.some(r=>r.card==='群友11'));
+  await push(3,[{type:'reply',data:{id:101}},text('可以读出来吗')]);
+  await panel.live.flush();
+  const quote=calls.find(c=>c.role==='interest' && c.data.triggerIds.includes('3'));
+  assert.equal(quote.data.kind,'direct');
+  assert.equal(quote.data.messages.at(-1).repliesToBot,true);
+  assert.equal(sent[1].at(-1).type,'record');
+  const before=calls.length;
+  await push(4,[text('复读')]);await push(5,[text('复读')],12);
+  await panel.live.flush();
+  assert.equal(sent.at(-1).at(-1).data.text,'复读');
+  assert.equal(calls.length,before);
+  await panel.action('send-mode',{enabled:false});
+  await push(6,[at,picture,text('已撤销')]);
+  assert.equal(downloads.length,1);
+  assert.equal(calls.length,before);
+  assert.equal(panel.live.messages.get(room,'6'),undefined);
+});
+
+test('out-of-order worker snapshots cannot reinstate revoked sending or a disconnected OneBot grant',async()=>{
+  const {OneBotRecovery}=await import('../../bin/admin/runtime/ipc.js');
+  const recovery=new OneBotRecovery();
+  const stale={token:'fixture',binding:'user',grant:1,user:'88',sending:true};
+  recovery.update(stale);
+  recovery.requested(2,{kind:'post',action:'send-mode',body:{enabled:false}});
+  recovery.update(stale);
+  assert.equal(recovery.session.sending,false);
+  recovery.update({...stale,grant:3});
+  assert.equal(recovery.session.sending,true);
+  recovery.requested(4,{kind:'post',action:'disconnect',body:{}});
+  recovery.update({...stale,grant:3});
+  assert.equal(recovery.session,undefined);
+  recovery.update({...stale,grant:5,sending:false});
+  assert.equal(recovery.session.sending,false);
+  assert.equal(JSON.stringify(recovery),'{}');
+});

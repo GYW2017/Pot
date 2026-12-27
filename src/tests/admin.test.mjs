@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { spawn, execFileSync } from 'node:child_process';
 import { once } from 'node:events';
 import { createServer, request as httpRequest } from 'node:http';
-import { mkdtempSync, readFileSync, rmSync, existsSync, cpSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, existsSync, cpSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -149,13 +149,18 @@ test('a full admin restart restores separate Codex IDs and prefixes before the n
     await once(server,'listening');
     t.after(()=>{for(const ws of server.clients)ws.terminate();server.close();});
     const calls=[];
-    server.on('connection',ws=>login(ws,calls));
+    let socket;
+    server.on('connection',(ws,request)=>{
+      assert.equal(request.headers.authorization,'Bearer '+prefs.token);
+      socket=ws;
+      login(ws,calls);
+    });
     async function turn(id) {
-      const connection=once(server,'connection');
-      await api('connect',{...prefs,url:'ws://127.0.0.1:'+server.address().port+'/'});
-      const [socket]=await connection;
-      await until(s=>s.phase==='online');
-      await api('send-mode',{enabled:true});
+      if (id===31) await api('connect',{...prefs,url:'ws://127.0.0.1:'+server.address().port+'/'});
+      const state=await until(s=>s.phase==='online');
+      if (id===31) await api('send-mode',{enabled:true});
+      else assert.equal(state.sending,true);
+      assert.doesNotMatch(JSON.stringify(state),/demo-access/);
       socket.send(event(id));
       return until(s=>s.counts.sent===1);
     }
@@ -337,6 +342,7 @@ test('Host never replaces a control that was killed before confirming a complete
   const cwd=mkdtempSync(root+'bin/host-test-');
   t.after(()=>rmSync(cwd,{recursive:true,force:true}));
   cpSync(root+'bin/admin/host.js',cwd+'/host.js');
+  cpSync(root+'bin/admin/process-tree.js',cwd+'/process-tree.js');
   writeFileSync(cwd+'/server.js',[
     "import {appendFileSync,writeFileSync} from 'node:fs';",
     "appendFileSync('starts','1'); writeFileSync('control.pid',String(process.pid));",
@@ -361,6 +367,7 @@ test('Host never replaces a control that reports an unclean worker shutdown',asy
   const cwd=mkdtempSync(root+'bin/host-failed-stop-test-');
   t.after(()=>rmSync(cwd,{recursive:true,force:true}));
   cpSync(root+'bin/admin/host.js',cwd+'/host.js');
+  cpSync(root+'bin/admin/process-tree.js',cwd+'/process-tree.js');
   writeFileSync(cwd+'/server.js',[
     "import {appendFileSync} from 'node:fs'; appendFileSync('starts','1');",
     "process.send({type:'control-listening',port:45678});",
@@ -379,6 +386,7 @@ test('Host preserves a clean initial control exit code',async t=>{
   const cwd=mkdtempSync(root+'bin/host-clean-test-');
   t.after(()=>rmSync(cwd,{recursive:true,force:true}));
   cpSync(root+'bin/admin/host.js',cwd+'/host.js');
+  cpSync(root+'bin/admin/process-tree.js',cwd+'/process-tree.js');
   writeFileSync(cwd+'/server.js','process.exit(0);\n');
   const host=spawn(process.execPath,[cwd+'/host.js'],{cwd,env:fakeEnv});
   assert.equal((await once(host,'close'))[0],0);
@@ -447,7 +455,8 @@ function login(ws, out, online = true, userId = 88) {
   ws.on('message', data => {
     const f = JSON.parse(data);
     out.push(f);
-    const result = f.action === 'get_login_info' ? { user_id: userId, nickname: '测试号' } : { online };
+    const result = f.action === 'get_login_info' ? { user_id: userId, nickname: '测试号' } :
+      typeof online==='object' ? online : {online};
     ws.send(JSON.stringify({ echo: f.echo, status: 'ok', retcode: 0, data: result }));
   });
 }
@@ -490,17 +499,20 @@ test('forward OneBot probes identity and online status, filters and receives wit
   t.after(() => server.close());
   const calls = [];
   const connect = once(server, 'connection');
-  server.on('connection', ws => login(ws, calls));
+  server.on('connection', ws => login(ws, calls,{online:null,good:true}));
   await api('connect', { ...prefs, url: 'ws://127.0.0.1:' + server.address().port + '/' });
   const [ws, req] = await connect;
   assert.equal(req.headers.authorization, 'Bearer demo-access');
   const state = await until(s => s.phase === 'online');
   assert.equal(state.identity.id, '88');
+  ws.send(event(7101,{message:'[CQ:at,qq=88]test'}));
+  ws.send(event(7102,{message:'[CQ:image,file=base64://private]'}));
   ws.send(event(1, { group_id: 33 }));
   ws.send(event(2, { user_id: 88 }));
   ws.send(event(3));
   ws.send(event(3));
   const idle = await until(s => s.counts.received === 1);
+  assert.equal(idle.entries.log.filter(row=>row.text.includes('message_post_format')).length,1);
   assert.deepEqual(idle.counts, { received: 1, replies: 0, sent: 0 });
   assert.equal(idle.usage.session.calls, 0);
   assert.equal(idle.allowSend, false);
@@ -572,9 +584,14 @@ test('reverse Universal requires a token, confirms identity, disarms on disconne
   const body = { ...prefs, mode: 'reverse' };
   assert.equal((await raw('connect', { ...body, token: '' })).status, 400);
   const { reverse } = await api('connect', body);
-  const connect = token => new WebSocket(reverse, { headers: {
-    'X-Client-Role': 'Universal', 'X-Self-ID': '88', Authorization: 'Bearer ' + token,
-  } });
+  const connect = (token,localhost=true) => new WebSocket(localhost
+    ? reverse.replace('127.0.0.1','localhost') : reverse, {
+    ...(localhost && {lookup:(_host,options,callback)=>options.all
+      ? callback(null,[{address:'127.0.0.1',family:4}])
+      : callback(null,'127.0.0.1',4)}),headers:{
+      'X-Client-Role': 'Universal', 'X-Self-ID': '88', Authorization: 'Bearer ' + token,
+    },
+  });
   const denied = connect('wrong');
   const [error] = await once(denied, 'error');
   assert.match(error.message, /403/);
@@ -582,6 +599,9 @@ test('reverse Universal requires a token, confirms identity, disarms on disconne
   const calls = [];
   login(ws, calls);
   await until(s => s.phase === 'online');
+  ws.send(event(999,{group_id:33,message:[{type:'text',data:{text:'x'.repeat(140*1024)}}]}));
+  await delay(20);
+  assert.equal((await api()).phase,'online');
   await api('send-mode', { enabled: true });
   ws.send(event(4));
   await until(s => s.counts.sent === 1);
@@ -589,7 +609,7 @@ test('reverse Universal requires a token, confirms identity, disarms on disconne
   assert.equal(calls.at(-1).params.group_id, 22);
   ws.close();
   assert.equal((await until(s=>s.phase==='waiting')).sending,false);
-  const resumed = connect(prefs.token);
+  const resumed = connect(prefs.token,false);
   login(resumed, calls);
   assert.equal((await until(s=>s.phase==='online')).sending,true);
   resumed.send(event(4));
@@ -597,16 +617,16 @@ test('reverse Universal requires a token, confirms identity, disarms on disconne
   assert.equal((await until(s=>s.counts.sent>=2)).counts.received,2);
   resumed.close();
   await until(s=>s.phase==='waiting');
-  const wrongUser = connect(prefs.token);
+  const wrongUser = connect(prefs.token,false);
   login(wrongUser, [], true, 99);
   const stopped = await until(s=>s.phase==='error');
   assert.match(stopped.detail,/账号已变更/);
   assert.equal(stopped.sending,false);
   assert.equal((await api('disconnect', {})).sending, false);
   await api('connect', body);
-  login(connect(prefs.token), [], false);
+  login(connect(prefs.token,false), [], false);
   await until(s => s.phase === 'waiting' && s.detail.includes('未上线'));
-  const again = connect(prefs.token);
+  const again = connect(prefs.token,false);
   login(again, []);
   assert.equal((await until(s=>s.phase==='online')).sending,false);
   await api('disconnect',{});
@@ -1175,13 +1195,15 @@ test('supervisor kills an unresponsive worker at the 32 second deadline before s
     const {pathToFileURL}=await import('node:url');
     const dir=mkdtempSync(root+'bin/kill-deadline-');
     t.after(()=>rmSync(dir,{force:true,recursive:true}));
-    for(const file of ['supervisor.js','ipc.js'])cpSync(root+'bin/admin/runtime/'+file,dir+'/'+file);
+    mkdirSync(dir+'/runtime');
+    for(const file of ['supervisor.js','ipc.js'])cpSync(root+'bin/admin/runtime/'+file,dir+'/runtime/'+file);
+    cpSync(root+'bin/admin/process-tree.js',dir+'/process-tree.js');
     // An actual child that deliberately ignores drain, with only the parent clock virtualized.
-    writeFileSync(dir+'/worker.js',[
+    writeFileSync(dir+'/runtime/worker.js',[
       "process.on('message',msg=>{if(msg.type==='stop' && !msg.drain)process.exit(0);});",
       "process.send({type:'ready',health:{modelReady:false,profile:'test',model:'test',provider:'test'}});",
     ].join('\n'));
-    const {BotSupervisor}=await import(pathToFileURL(dir+'/supervisor.js').href);
+    const {BotSupervisor}=await import(pathToFileURL(dir+'/runtime/supervisor.js').href);
     t.mock.timers.enable({apis:['setTimeout']});
     const start=Promise.withResolvers(),restart=Promise.withResolvers();
     let launches=0;
@@ -1195,7 +1217,7 @@ test('supervisor kills an unresponsive worker at the 32 second deadline before s
     assert.equal(supervisor.child,first);
     assert.equal(first.killed,false);
     t.mock.timers.tick(1);
-    assert.equal(first.killed,true);
+    if(process.platform!=='win32')assert.equal(first.killed,true);
     await closed;
     await restart.promise;
     assert.equal(launches,2);
@@ -1263,12 +1285,14 @@ test('supervisor reports a nonzero worker shutdown instead of acknowledging a cl
   const {pathToFileURL}=await import('node:url');
   const dir=mkdtempSync(root+'bin/failed-worker-stop-');
   t.after(()=>rmSync(dir,{force:true,recursive:true}));
-  for(const file of ['supervisor.js','ipc.js'])cpSync(root+'bin/admin/runtime/'+file,dir+'/'+file);
-  writeFileSync(dir+'/worker.js',[
+  mkdirSync(dir+'/runtime');
+  for(const file of ['supervisor.js','ipc.js'])cpSync(root+'bin/admin/runtime/'+file,dir+'/runtime/'+file);
+  cpSync(root+'bin/admin/process-tree.js',dir+'/process-tree.js');
+  writeFileSync(dir+'/runtime/worker.js',[
     "process.on('message',message=>{if(message.type==='stop')process.exit(3);});",
     "process.send({type:'ready',health:{modelReady:false,profile:'test',model:'test',provider:'test'}});",
   ].join('\n'));
-  const {BotSupervisor}=await import(pathToFileURL(dir+'/supervisor.js').href);
+  const {BotSupervisor}=await import(pathToFileURL(dir+'/runtime/supervisor.js').href);
   const ready=Promise.withResolvers();
   const supervisor=new BotSupervisor(fakeEnv,[],ready.resolve);
   supervisor.start();
@@ -1426,4 +1450,48 @@ test('HTTP plugin CRUD and typed built-in settings reject stale edits, secret di
   const restored=await api('content-settings',{version:saved.version,resolvers:current.resolvers,cacheHours:current.cacheHours});
   const removed=await api('content-service',{version:restored.contentSettings.version,id:'processor',action:'remove'});
   assert.equal(removed.contentSettings.choices.image.includes('processor'),false);
+});
+
+test('reverse OneBot resumes on worker replacement, honors revocation and forgets its in-memory grant on disconnect',async t=>{
+  const {api,raw,until,cwd}=await instance(t,['--pi','--onebot-send'],'supervisor');
+  const {reverse}=await api('connect',{...prefs,mode:'reverse'});
+  const joinPeer=(id=88)=>{
+    const peer=new WebSocket(reverse,{headers:{'X-Client-Role':'Universal','X-Self-ID':String(id),Authorization:'Bearer '+prefs.token}});
+    login(peer,[],true,id);
+    peer.on('error',()=>{});
+    return peer;
+  };
+  joinPeer();
+  await until(s=>s.phase==='online');
+  await api('send-mode',{enabled:true});
+  const first=await api('health');
+  process.kill(Number(readFileSync(cwd+'/runtime.pid','utf8')),'SIGKILL');
+  await newInstance(api,first.instanceId);
+  const wait=await until(s=>s.phase==='waiting');
+  assert.equal(wait.suspendedSending,true);
+  assert.doesNotMatch(JSON.stringify(wait),/demo-access/);
+  assert.doesNotMatch(readFileSync(cwd+'/config/admin.local.json','utf8'),/token|demo-access/);
+  await api('send-mode',{enabled:false});
+  joinPeer();
+  assert.equal((await until(s=>s.phase==='online')).sending,false);
+  await api('disconnect',{});
+  const next=await api('health');
+  assert.equal((await raw('restart',{})).status,202);
+  await newInstance(api,next.instanceId);
+  assert.equal((await api()).phase,'idle');
+});
+
+test('edited OneBot endpoint or peer list prevents automatic reuse of a worker token',async t=>{
+  const {api,raw,cwd}=await instance(t,['--pi','--onebot-send'],'supervisor');
+  await api('connect',{...prefs,mode:'reverse'});
+  const first=await api('health');
+  const file=cwd+'/config/admin.local.json';
+  const config=JSON.parse(readFileSync(file));
+  writeFileSync(file,JSON.stringify({...config,groups:['1234']}));
+  await raw('restart',{});
+  await newInstance(api,first.instanceId);
+  const state=await api();
+  assert.equal(state.phase,'idle');
+  assert.equal(state.sending,false);
+  assert.doesNotMatch(JSON.stringify(state),/demo-access/);
 });

@@ -4,10 +4,15 @@ import { promisify } from 'node:util';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
-const controlFiles=['../server.js','../launch.js','../pi-session.js','./control-build.js','./supervisor.js','./ipc.js'];
+const controlFiles=['../server.js','../launch.js','../pi-session.js','../process-tree.js',
+  './control-build.js','./supervisor.js','./ipc.js'];
 const replacementFiles=[...controlFiles,'./worker.js','./bot.js','./cleanup.js'];
 
 const run=promisify(execFile);
+
+export function controlEnvironment(env:NodeJS.ProcessEnv=process.env) {
+  return {PATH:env.PATH,SystemRoot:env.SystemRoot,TEMP:env.TEMP,TMP:env.TMP};
+}
 
 function controlVersion(files=controlFiles) {
   const hash=createHash('sha256');
@@ -57,7 +62,7 @@ export class ControlBuild {
       const paths=replacementFiles.map(path=>fileURLToPath(new URL(path,import.meta.url)));
       await run(process.execPath,[
         '--experimental-vm-modules',fileURLToPath(new URL('./check-modules.js',import.meta.url)),...paths,
-      ],{signal,windowsHide:true,env:{}});
+      ],{signal,windowsHide:true,env:controlEnvironment()});
       // A second build during validation invalidates this handover.
       return revision===controlVersion(replacementFiles) && site===readSite().version;
     } catch { return false; }

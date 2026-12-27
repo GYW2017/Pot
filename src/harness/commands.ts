@@ -1,3 +1,4 @@
+import { cleanShareLinks } from '../shared/urls.js';
 import { maskMentions, redactCredentials } from '../shared/sensitive-text.js';
 import { maxEmbeddedText } from '../shared/channel.js';
 import type { DrawingRequest } from '../shared/drawing.js';
@@ -31,7 +32,7 @@ export function redactPrivateText(s:string) {
 // its token. All regular chat paths, including quotes and bot history,
 // share the same redaction before a conversation is indexed or repeated.
 export function redactConversation(message:Message, keepProfileSyntax=false) {
-  const clean=(value:string)=>redactCredentials(redactPrivateText(value));
+  const clean=(value:string)=>redactCredentials(cleanShareLinks(redactPrivateText(value)));
   const outer=clean(message.text);
   const text=keepProfileSyntax ? outer : maskMentions(outer);
   if (text!==message.text) message.noRepeat=true;

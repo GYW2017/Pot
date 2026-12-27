@@ -28,6 +28,7 @@ const { values } = parseArgs({ options: {
   profile: { type: 'string', default: 'deepseek' },
   onebot: { type: 'string' },
   'onebot-send': { type: 'boolean', default: false },
+  'stop-on-eof': { type: 'boolean', default: false },
   'enable-deepseek': { type: 'boolean', default: false },
   'enable-openai': { type: 'boolean', default: false },
 } });
@@ -66,9 +67,10 @@ async function run() {
   stickers?.start();
   const archive = memoryRoot ? new GroupArchive(memoryRoot,
     group => destinations.has(group), () => emit({type:'error',code:'MESSAGE_ARCHIVE'}),config.groupArchive.retentionDays) : undefined;
-  archive?.maintain();
   const schedules=values.onebot && !receiveOnly ?
     new ScheduledTasks(resolve(dirname(values.onebot),'scheduled-tasks.local.sqlite')) : undefined;
+  if (archive) archive.onHidden=(group,ids)=>schedules?.withdrawLinked(group,ids);
+  archive?.maintain();
   try {
     const models = new ModelRouter(config, profile, {
       deepseek: pi, openai: pi,
@@ -105,6 +107,12 @@ async function run() {
       const stop = () => controller.abort();
       process.once('SIGINT', stop);
       process.once('SIGTERM', stop);
+      // An unattended service can have stdin attached to /dev/null. Only a
+      // caller owning a control pipe should use EOF as a shutdown signal.
+      if (values['stop-on-eof']) {
+        process.stdin.once('end',stop);
+        process.stdin.resume();
+      }
       try {
         const receive = (message: Message,documents?:DocumentSource[]) => {
           if (archive && !archive.receive(message,undefined,receiveOnly?'archive':'model')) return;
@@ -126,7 +134,7 @@ async function run() {
             }, controller.signal,(group,id,user)=>{
               archive?.withdraw(group,id);
               bot.withdraw(group,id,user);
-            });
+            },code=>emit({type:'error',code:'ONEBOT_'+code}));
           } catch (error) {
             if (!(error instanceof BridgeError) || error.code !== 'ONEBOT_DISCONNECTED') throw error;
             if (onlineSince && Date.now() - onlineSince >= 60000) attempt = 0;
@@ -143,6 +151,7 @@ async function run() {
       } finally {
         process.off('SIGINT', stop);
         process.off('SIGTERM', stop);
+        if (values['stop-on-eof']) { process.stdin.off('end',stop);process.stdin.pause(); }
         schedules?.bind([]);
         await bot.stop();
       }

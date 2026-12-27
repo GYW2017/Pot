@@ -477,21 +477,34 @@ export class GroupProfiles {
     this.writeMD(s);
   }
   withdraw(messageId:string) {
-    const source=sourceKey(this.group,messageId);
-    let changed:State|undefined;
+    this.withdrawSources([sourceKey(this.group,messageId)]);
+  }
+
+  // One withdrawal may span several authors. Invalidate every affected
+  // draft before a queued refresh can publish, once per member.
+  withdrawSources(sources:readonly string[]) {
+    if (!sources.length) return;
+    const removed=new Set(sources);
+    const changed:State[]=[];
     this.transaction(()=>{
-      const hit=this.db.prepare('SELECT member FROM events WHERE source=?').get(source);
-      if(!hit)return;
-      const s=this.load(String(hit.member));
-      if(!s)return;
-      this.db.prepare("UPDATE events SET body='' WHERE source=?").run(source);
-      for(const f of s.profile.facts)f.evidence=f.evidence.filter(e=>e.source!==source);
-      s.profile.facts=s.profile.facts.filter(f=>f.evidence.length && (f.kind!=='replyInferred'||f.evidence.length>=2));
-      s.profile.summary=s.profile.summary.filter(id=>s.profile.facts.some(f=>f.ref===id));
-      this.invalidateState(s);
-      changed=s;
+      const rows=this.db.prepare("UPDATE events SET body='' WHERE source IN (SELECT value FROM json_each(?)) RETURNING member")
+        .all(JSON.stringify(sources));
+      for (const key of new Set(rows.map(row=>String(row.member)))) {
+        const s=this.load(key);
+        if (!s) continue;
+        for(const f of s.profile.facts)f.evidence=f.evidence.filter(e=>!removed.has(e.source));
+        s.profile.facts=s.profile.facts.filter(f=>f.evidence.length && (f.kind!=='replyInferred'||f.evidence.length>=2));
+        s.profile.summary=s.profile.summary.filter(id=>s.profile.facts.some(f=>f.ref===id));
+        for (const reason of Object.keys(s.requests) as Reason[]) {
+          const source=s.requests[reason]?.source;
+          if (source && removed.has(source)) delete s.requests[reason];
+        }
+        this.invalidateState(s);
+        changed.push(s);
+      }
     });
-    if(changed)this.writeMD(changed);
+    for (const member of changed) this.writeMD(member);
+    return changed.map(s=>s.key);
   }
   remove(key:string,revision:number) {
     const s=this.load(key);

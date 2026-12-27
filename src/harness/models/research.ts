@@ -77,7 +77,8 @@ export function createResearchModel(
         try {
           return await provider.search!(prompt, signal);
         } catch (error) {
-          if (!signal.aborted && error instanceof BridgeError) bindings.noteFailure(target.provider, error.code);
+          if (!signal.aborted && error instanceof BridgeError)
+            bindings.noteFailure(target.provider,error.code,error.transport,'web',target.model);
           throw error;
         }
       };

@@ -17,13 +17,16 @@ export const element = z.object({
   ark_data: z.unknown().optional(),
   nudge: z.unknown().optional(),
   msg_elements: z.array(z.unknown()).nullish(),
+  author:z.object({
+    member_openid:openid.optional(),user_openid:openid.optional(),bot:z.boolean().optional(),
+  }).optional(),
 });
 export const displayName = z.string().transform(text => safeText(text.replace(/[\p{Cc}\p{Cf}]/gu,' ').trim()))
   .pipe(z.string().min(1).max(96)).optional().catch(undefined);
 export const incoming = element.extend({
   id: z.string().min(1).max(512), timestamp: z.string(),
   group_openid: openid.optional(), content: z.string().default('').catch(''),
-  author: z.object({
+  author: element.shape.author.unwrap().extend({
     member_openid: openid.optional(), user_openid: openid.optional(), bot: z.boolean().optional(),
     username: displayName, member_nickname: displayName,
     member_role: z.enum(['owner','admin','member']).optional().catch(undefined),

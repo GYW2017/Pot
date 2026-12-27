@@ -27,7 +27,7 @@ export function toolStatus(message:Message,config:Config,ports:HarnessPorts,
   const ready=(ok:boolean)=>ok?'可用':'暂不可用';
   const media=(kind:'image'|'audio'|'document')=>ports.canSendMedia?.(kind)!==false;
   const profile=group && !!caps.profileEnabled && enabled('recall_memory');
-  add(ready(ports.models.ready),'聊天');
+  add(ready(ports.models.ready && ports.models.roleReady('main')),'聊天');
   if (channel.repeat && ruleFor(config.repeat,groupId).enabled) add('可用','自动复读');
   for (const [name,label] of [['image','图片识别'],['audio','语音转写']] as const) {
     const available=ports.inputReady?.(name);
@@ -42,7 +42,7 @@ export function toolStatus(message:Message,config:Config,ports:HarnessPorts,
       case 'reply_voice':
         if (!channel.voice) continue;
         ok=media('audio') && !!ports.voice && ports.voice.available?.()!==false;break;
-      case 'reply_mention': if (!group || !groupId.startsWith('qq:')) continue;ok=true;break;
+      case 'reply_mention': if (!group || !/^(?:qq|ob11):/.test(groupId)) continue;ok=true;break;
       case 'draw':
         if (!media('image') || !caps.drawEnabled) ok=false;
         else if (drawings.defaultModel && !access?.registered()) { add('需授权',title);continue; }

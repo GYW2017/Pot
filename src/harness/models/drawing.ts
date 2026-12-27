@@ -46,7 +46,7 @@ export function createDrawingModel(engine: DrawingExecutor) {
         } catch (error) {
           if (error instanceof BridgeError) {
             usage = error.usage;
-            if (!signal.aborted) bindings.noteFailure(target.provider, error.code);
+            if (!signal.aborted) bindings.noteFailure(target.provider,error.code,error.transport,'draw',target.model);
           }
           const code = error instanceof BridgeError ? error.code : '';
           drawError = signal.aborted

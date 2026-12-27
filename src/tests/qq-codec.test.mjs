@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createHash } from 'node:crypto';
+import { createRequire } from 'node:module';
 import { GateHistory } from '../../bin/harness/gate-history.js';
 import { buildContext } from '../../bin/harness/agents.js';
 import { loadConfig } from '../../bin/harness/config.js';
@@ -19,6 +20,7 @@ const groupId='qq:123:group:G';
 const base={groupId,replyToId:'a',sourceIds:['a']};
 const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=','base64');
 const photo={type:'image',data:png};
+const sharp=createRequire(new URL('../../bin/package.json',import.meta.url))('sharp');
 const text=value=>({type:'text',text:value});
 function incoming(extra) {
   const event=translate('123','GROUP_MESSAGE_CREATE',{id:'a',group_openid:'G',timestamp:new Date().toISOString(),
@@ -204,4 +206,19 @@ test('material URLs slide for one idle day, remain scoped and survive over a hun
   ambiguous.invalidate();
   assert.deepEqual(await render('A'),replacement);
   assert.equal(uploads,103);
+});
+
+test('Markdown material dimensions follow EXIF rotation',async()=>{
+  const {Materials}=await import('../../bin/plugin/qq/codec/materials.js');
+  const jpeg=await sharp({create:{width:3,height:2,channels:3,background:'white'}})
+    .jpeg().withMetadata({orientation:6}).toBuffer();
+  const io={signal:AbortSignal.timeout(1000),check(){},
+    async post(path){
+      if(path.endsWith('prepare'))return {upload_id:'id',presigned_url:'https://bucket.cos.test.myqcloud.com/img'};
+      return {url:'qqbot-media://image/v1/rotated'};
+    },
+    async put(_,data){return createHash('md5').update(data).digest('hex');}};
+  const batch=await new Materials().render('G',[jpeg],io);
+  assert.match(batch.items[0],/图片 #2px #3px/);
+  batch.invalidate();
 });

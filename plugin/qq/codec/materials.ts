@@ -48,7 +48,9 @@ async function inspect(data:Buffer):Promise<Image> {
   if (!mime || data.length>10*1024*1024) throw new BridgeError('QQ_IMAGE_SIZE','Invalid Markdown image.');
   const {default:sharp}=await import('sharp');
   const info=await sharp(data,{limitInputPixels:33554432,failOn:'error'}).metadata();
-  const width=info.width, height=info.pageHeight ?? info.height;
+  const rotated=(info.orientation ?? 0)>=5;
+  const width=rotated ? info.pageHeight ?? info.height : info.width;
+  const height=rotated ? info.width : info.pageHeight ?? info.height;
   if (!width || !height || 'image/'+info.format!==mime) throw invalid();
   return {data,mime,width,height,key:fingerprint(data)};
 }

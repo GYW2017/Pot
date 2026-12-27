@@ -43,7 +43,8 @@ export function stickerPanel(client, {scopeTitle}) {
       (row.seen ? ' · 收到 ' + row.seen + ' 次' : ''));
     const week = element('small','近 7 天发送 ' + row.week + ' 次');
     const last = element('small', row.lastUsed ? '上次发送 ' + prettyDate(row.lastUsed) : '尚未发送');
-    const expires = element('small','预计清理 ' + prettyDate(row.expires));
+    const expires = element('small',row.expires ? '预计清理 ' + prettyDate(row.expires) :
+      row.scope==='global' ? '手动导入 · 长期保留' : row.favorite ? '已收藏 · 长期保留' : '已停用 · 长期保留');
     const toolbar = element('div','','stickerActions');
     const target = {scope:row.scope,digest:row.digest};
     const save = async (change={}) => {

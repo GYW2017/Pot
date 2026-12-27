@@ -78,7 +78,7 @@ test('retry policy distinguishes admission failures from paid calls and unknown 
   assert.throws(()=>config({connectionRetries:4}));
 });
 
-test('long provider limits are shared, expire without a paid probe and cannot revive a retired binding',async t=>{
+test('same-model limits are shared, expire without a paid probe and cannot revive a retired binding',async t=>{
   t.mock.timers.enable({apis:['setTimeout']});
   const changes=[];
   let calls=0;
@@ -91,19 +91,55 @@ test('long provider limits are shared, expire without a paid probe and cannot re
   router.onAvailability(e=>changes.push(e.retryInMs));
   const ask=()=>router.ask('main',turn,new AbortController().signal);
   await assert.rejects(ask(),{code:'RATE_LIMITED'});
-  assert.equal(router.ready,false);
+  assert.equal(router.ready,true);
+  assert.equal(router.roleReady('main'),false);
+  assert.equal(router.roleReady('interest'),false);
   await assert.rejects(ask(),{code:'RATE_LIMITED'});
   t.mock.timers.tick(89999);
-  assert.equal(router.ready,false);
+  assert.equal(router.roleReady('main'),false);
   t.mock.timers.tick(1);
   assert.equal(router.ready,true);
   assert.equal(calls,1);
   assert.equal((await ask()).answer.text,'ok');
   router.noteFailure('deepseek','INSUFFICIENT_BALANCE');
+  assert.equal(router.ready,false);
   router.refreshPi({provider:'deepseek',model:'new',ready:true,reasoning:'none',images:true,search:false},{deepseek:provider});
   t.mock.timers.tick(300000);
   assert.deepEqual(changes,[90000,0,300000]);
   assert.equal(router.ready,true);
+});
+
+test('model limits isolate siblings while account failures still pause the provider',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  const cfg=config();
+  cfg.profiles.deepseek.main.model='heavy';
+  cfg.profiles.deepseek.interest.model='light';
+  const calls=[],changes=[];
+  const provider={async complete(request,target){
+    calls.push([request.role,target.model]);
+    if(request.role==='main')throw new BridgeError('RATE_LIMITED','private',undefined,
+      {kind:'rate_limit',status:429,retryAfterMs:20000,retryable:true});
+    return gate(false,'普通闲聊');
+  }};
+  const router=new ModelRouter(cfg,'deepseek',{deepseek:provider});
+  router.onAvailability(change=>changes.push(change));
+  await assert.rejects(router.ask('main',turn,AbortSignal.timeout(1000)),{code:'RATE_LIMITED'});
+  assert.equal(router.ready,true);
+  assert.equal(router.roleReady('main'),false);
+  assert.equal(router.roleReady('interest'),true);
+  assert.deepEqual(router.pauses.map(({provider,model,code})=>({provider,model,code})),
+    [{provider:'deepseek',model:'heavy',code:'RATE_LIMITED'}]);
+  await router.ask('interest',turn,AbortSignal.timeout(1000));
+  await assert.rejects(router.ask('main',turn,AbortSignal.timeout(1000)),{code:'RATE_LIMITED'});
+  assert.deepEqual(calls,[['main','heavy'],['interest','light']]);
+  t.mock.timers.tick(20000);
+  assert.equal(router.ready,true);
+  assert.deepEqual(changes.map(({model,retryInMs})=>[model,retryInMs]),[['heavy',20000],['heavy',0]]);
+  router.noteFailure('deepseek','AUTH_FAILED');
+  assert.equal(router.ready,false);
+  assert.equal(router.roleReady('main'),false);
+  assert.equal(router.roleReady('interest'),false);
+  assert.equal(router.pauses.at(-1).model,undefined);
 });
 
 async function managed(t,complete){
@@ -231,7 +267,9 @@ test('repeated temporary rejection stops after the configured limit and reopens 
   const router=new ModelRouter(config({connectionRetries:1}),'deepseek',{deepseek:provider},e=>events.push(e));
   const ask=()=>router.ask('main',turn,AbortSignal.timeout(5000));
   await assert.rejects(ask(),{code:'PROVIDER_ERROR'});
-  assert.equal(router.ready,false);
+  assert.equal(router.ready,true);
+  assert.equal(router.roleReady('main'),false);
+  assert.equal(router.roleReady('interest'),false);
   await assert.rejects(ask(),{code:'PROVIDER_ERROR'});
   assert.equal(calls.length,2);
   assert.equal(events[0].transport.kind,'overload');

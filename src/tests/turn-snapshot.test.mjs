@@ -8,7 +8,9 @@ test('routed channel metadata never grants a private chat group permissions',()=
   assert.equal(messageSchema.safeParse({...input,scopeKind:'group'}).success,false);
   assert.equal(messageSchema.safeParse({...input,scopeKind:'private'}).success,true);
   assert.equal(channelFor(input.groupId).repeat,false);
-  assert.equal(channelFor('ob11:1:private:2').voice,false);
+  assert.equal(channelFor('ob11:1:private:2').voice,true);
+  assert.equal(channelFor('ob11:1:private:2').repeat,false);
+  assert.equal(channelFor('ob11:1:group:2').repeat,true);
   assert.equal(channelFor('ob11:1:group:2').scopeKind,'group');
   assert.equal(channelFor('qq:123:group:x:other').scopeKind,'unknown');
   assert.equal(channelFor('qq:123:group:x').passiveWindowMs,300000);

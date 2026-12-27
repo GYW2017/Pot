@@ -114,7 +114,7 @@ export class MessageBatches {
   accept(message: Message, prepare?: Prepare, drawAccess?: DrawAccess) {
     const { groupId, userId } = message;
     // Admission limits apply to work, not to deduplication or the input history.
-    const direct = message.mentionedBot || message.explicit;
+    const direct = message.mentionedBot || message.explicit || !!message.repliesToBot;
     // Already in the conversation and gate history. An opaque recording
     // breaks repeat adjacency but cannot start a turn or reset the timer.
     if (!direct && isGroup(groupId) && !this.supplements.has(message) && !prepare && unsupportedMediaOnly(message)) {

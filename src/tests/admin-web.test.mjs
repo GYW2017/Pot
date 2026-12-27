@@ -73,7 +73,7 @@ test('the sticker page loads only when visible, edits scoped tags and clears pre
     requests.push([url,options.body]);
     return url.endsWith('/sticker-list')
       ? Response.json({more:false,items:[{digest,tags,scope:'global',enabled:1,favorite:0,
-          uses:3,week:1,seen:2,format:'png',expires:Date.now()+10000}]}) : new Response('preview');
+          uses:3,week:1,seen:2,format:'png'}]}) : new Response('preview');
   });
   const render=stickerPanel({act:async(...args)=>{actions.push(args);return true;}},createLabels());
   const state={archiveGroups:[],instanceId:'one',stickerRevision:1,
@@ -89,6 +89,7 @@ test('the sticker page loads only when visible, edits scoped tags and clears pre
   assert.equal(grid.querySelector('b'),null);
   assert.match(grid.textContent,/发送 3 次/);
   assert.match(grid.textContent,/近 7 天发送 1 次/);
+  assert.match(grid.textContent,/手动导入 · 长期保留/);
   const input=grid.querySelector('input');
   assert.equal(input.value,tags);
   input.value='开心';
@@ -1020,10 +1021,10 @@ test('paused models show a local reason and leave the existing reply grant revoc
     config:{mode:'forward',url:'ws://127.0.0.1:6700/',groups:[],friends:[]},qq:{appId:'123'},
     counts:{received:0,sent:0,replies:0},peers:[],observations:[],saved:{},
     dialogues:[{id:'G',kind:'group',read:true,requestedReply:true,reply:false,noticeOnly:true}],
-    modelPauses:[{provider:'fixture',code:'RATE_LIMITED',retryAt:Date.now()+30000}]};
+    modelPauses:[{provider:'fixture',model:'heavy',code:'RATE_LIMITED',retryAt:Date.now()+30000}]};
   labels.refresh(data.dialogues);
   render(data,true);
-  assert.match($('liveHint').textContent,/fixture.*限流.*按需再试/);
+  assert.match($('liveHint').textContent,/fixture\/heavy.*限流.*按需再试/);
   assert.match($('dialogues').textContent,/每分钟最多一次/);
   const reply=$('dialogues').querySelectorAll('button')[1];
   assert.equal(reply.disabled,false);
@@ -1031,6 +1032,8 @@ test('paused models show a local reason and leave the existing reply grant revoc
   assert.deepEqual(actions[0].slice(0,2),['qq-mode',{appId:'123',kind:'group',id:'G',read:true,reply:false}]);
   render({...data,modelRecovering:true},false);
   assert.match($('liveHint').textContent,/自动恢复/);
+  render({...data,modelReady:true,allowSend:true},false);
+  assert.match($('liveHint').textContent,/局部模型暂不可用.*fixture\/heavy/);
   render({...data,modelReady:true,allowSend:true,modelPauses:[]},false);
   assert.doesNotMatch($('liveHint').textContent,/限流|自动恢复/);
 });

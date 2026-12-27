@@ -59,7 +59,7 @@ export class Supplements {
       if (window.items[0]!.message.groupId !== group) continue;
       window.items = window.items.filter(p => !ids.has(p.message.id));
       if (!window.items.length) this.take(id);
-      else if (!window.items.some(p => p.message.mentionedBot || p.message.explicit))
+      else if (!window.items.some(p => p.message.mentionedBot || p.message.explicit || p.message.repliesToBot))
         window.kind = 'batch';
     }
   }

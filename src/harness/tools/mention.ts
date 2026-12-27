@@ -22,7 +22,7 @@ export function registerMention(tools:MainToolRegistry) {
       const check=()=>{
         ctx.signal.throwIfAborted();
         if (!host.active() || !actionSource(m) || m.groupId!==ctx.groupId || m.id!==host.sourceIds[source] ||
-            !m.groupId.startsWith('qq:') || !isGroup(m.groupId) || (target==='mentioned' && !m.mentionTarget))
+            !/^(?:qq|ob11):/.test(m.groupId) || !isGroup(m.groupId) || (target==='mentioned' && !m.mentionTarget))
           throw new BridgeError('QQ_DENIED','Missing current group mention target.');
       };
       check();

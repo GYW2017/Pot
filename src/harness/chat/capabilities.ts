@@ -49,9 +49,10 @@ export function prepareReply(
   const { context, last } = turn;
   const { userId } = last;
   context.tools = ports.tools;
-  if (last.groupId.startsWith('qq:') && isGroup(last.groupId)) {
+  if (/^(?:qq|ob11):/.test(last.groupId) && isGroup(last.groupId)) {
     context.mentionOptions=context.triggers.flatMap((message,source)=>
-      message.groupId===last.groupId && message.scopeKind==='group' && message.segments && actionSource(message)
+      message.groupId===last.groupId && message.scopeKind==='group' &&
+        (message.groupId.startsWith('ob11:') || message.segments) && actionSource(message)
         ? [{source,...(message.mentionTarget && {mentioned:true as const})}] : []);
   }
   context.shareEnabled = !!ports.readCard && ports.cardAvailable?.()!==false && ports.researchAvailable?.(true)!==false;

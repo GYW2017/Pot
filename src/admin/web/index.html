@@ -291,7 +291,7 @@
     <section class="card" data-pages="stickers" hidden>
       <div class="cardTitle"><h2>表情包库</h2><button class="outline" id="stickerRefresh">刷新图库</button></div>
       <p id="stickerStats" class="hint"></p>
-      <p class="hint">识图确认适合接梗且有明确使用场景的图片才会自动收录，仅限来源群使用。手动导入的可在所有已授权会话使用。像素相同的图片共用首份原文件。连续 30 天未发送会自动清理，收藏只提高选用概率。</p>
+          <p class="hint">识图确认适合接梗且有明确使用场景的图片才会自动收录，仅限来源群使用。手动导入的全局素材长期保留。群内自动素材连续 30 天未发送会清理，收藏或停用时暂停清理。取消收藏或重新启用后从当天重新计算 30 天。像素相同的图片共用首份原文件。</p>
       <form id="stickerImport" class="stickerBar">
         <input type="file" id="stickerFile" accept="image/png,image/jpeg,image/webp,image/gif" required aria-label="选择表情包">
         <input id="stickerTags" required maxlength="240" placeholder="描述或标签，例如 白猫捂脸 无语" aria-label="导入标签">
@@ -487,7 +487,7 @@
         <fieldset id="fields">
           <label for="url" id="urlLabel">协议端地址</label>
           <div class="input"><i data-i="link"></i><input type="text" id="url" autocomplete="off" spellcheck="false" required placeholder="ws://127.0.0.1:6700/"><button type="button" id="copy" hidden title="复制反向地址"><i data-i="copy"></i></button></div>
-          <label for="token">访问令牌 <small id="optional">可选 · 仅本次连接使用</small></label>
+          <label for="token">访问令牌 <small id="optional">可选 · 仅在内存中保留</small></label>
           <div class="input"><i data-i="key"></i><input type="password" id="token" placeholder="OneBot Access Token" autocomplete="off" maxlength="512"><button type="button" id="reveal" title="显示或隐藏令牌"><i data-i="eye"></i></button></div>
           <div class="access">
             <div><label for="groups">群聊白名单</label><div class="input"><i data-i="users"></i><input id="groups" placeholder="输入群号" autocomplete="off"></div></div>
@@ -548,10 +548,10 @@
     <h3>QQ 官方机器人</h3><p>在 QQ 开放平台选择 WebSocket 事件订阅，确认没有其他程序在使用该机器人。首次扫码或填写 AppID 和 AppSecret，成功上线后自动加密保存。手动断开会暂停自动登录，点「免扫码连接」可恢复。「清除登录」会删除本地凭据，保留白名单。</p>
     <p>连接后先发一条私聊或在群内 @机器人。新会话默认不读不回。开启读取后按会话保存发言增量、更新画像，相关上下文与图片可能发给模型服务并计费。需要回复时再打开允许回复。停止读取会暂停画像和发送。群消息接收范围由群主设置。</p>
     <p>门控和主回复的上下文按会话分别加密保存在本机，重启后按需恢复。关闭读取会删除对应的上下文。恢复条数可在用量统计中查看。</p>
-    <p>自动复读仅用于允许回复的 QQ 群。两位不同成员连续发送相同文字、单张图片或相同图文时，机器人跟发一次。静态图片可识别跨格式压缩副本，动图要求原文件相同。指令、@、引用和转发不参与复读。</p>
-    <h3>兴趣门控</h3><p>在运行概览或兴趣门控页拖动滑块，点击保存设置。主动接话与延续对话低于门槛会跳过。群内 @ 和点名只提高基础兴趣，主模型仍可保持安静。私聊或明确请求的低分仅作提示。</p><h3>聊天指令</h3><p>在允许回复的会话发送 /model 查看模型列表，/status 查看在线时长和可用状态，/help 查看指令。普通绘图可发送 /draw 提示词，也可直接让主 Agent 画图或修改引用图。指定模型需先发送 /draw auth Token 注册，再发送 /draw #anima 1024x1024 提示词 或 /draw #krea2 1024x1024 提示词，参考尺寸最多 160 万像素。只有首次注册成功才回复。未接入绘图服务时会明确提示。</p>
+    <p>官方 QQ 和 OneBot 只在允许回复的群里自动复读。两位不同成员连续发送相同文字、单张图片或相同图文时，机器人跟发一次。静态图片可识别跨格式压缩副本，动图要求原文件相同。指令、@、引用和转发不参与复读。</p>
+    <h3>兴趣门控</h3><p>在运行概览或兴趣门控页拖动滑块，点击保存设置。主动接话与延续对话低于门槛会跳过。群内 @ 和点名只提高基础兴趣，主模型仍可保持安静。私聊或明确请求的低分仅作提示。</p><h3>聊天指令</h3><p>在允许回复的会话发送 /model 查看模型列表，/status 查看在线时长和可用状态，/tool 查看当前会话可用的能力，/help 查看指令。普通绘图可发送 /draw 提示词，也可直接让主 Agent 画图或修改引用图。指定模型需先发送 /draw auth Token 注册，再发送 /draw #anima 1024x1024 提示词 或 /draw #krea2 1024x1024 提示词，参考尺寸最多 160 万像素。只有首次注册成功才回复。未接入绘图服务时会明确提示。</p>
     <h3>1　准备 OneBot 11 协议端</h3><p>如果使用 OneBot 模式，请在协议端完成 QQ 登录，开启通用 WebSocket 和数组消息段。</p>
-    <h3>2　选择连接方向</h3><p>正向模式下，填写本机协议端的地址和访问令牌。反向模式下，点击开始监听，将显示的地址和相同的令牌配置到协议端，选择 Universal。</p>
+    <h3>2　选择连接方向</h3><p>正向模式下，填写本机协议端的地址和访问令牌。反向模式下，点击开始监听，将显示的地址和相同的令牌配置到协议端，选择 Universal。令牌只保留在管理进程内存中。机器人重启时会重新核对账号和白名单，再恢复已有授权。手动断开或完整退出后请重新连接。</p>
     <h3>3　限定会话</h3><p>只填写允许处理的群号或好友 QQ 号。留空时仍可检查账号状态，但不会接收对应消息。连接后请在实时消息中查看。</p>
     <h3>4　配置 Pi 与自动回复</h3><p>在「模型设置」中打开「登录与默认模型」完成登录。点击角色旁的「调整」可直接选择提供商、模型和推理级别，也可一次调整多个角色。确认保存后机器人会重启。无凭据时自动回复暂停。已允许读取的会话可能将消息、显示名、上下文和原图交给所选模型并产生费用。请核对每个会话的读取和回复权限。</p>
   </div>

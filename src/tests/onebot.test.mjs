@@ -10,6 +10,11 @@ import { decode, encode, settings } from '../../bin/plugin/onebot11/codec.js';
 import { OneBot } from '../../bin/plugin/onebot11/index.js';
 import { EventEmitter } from 'node:events';
 import { InMemoryMessages } from '../../bin/harness/services.js';
+import { sharedText,userText } from '../../bin/shared/content.js';
+import { cardSummaries } from '../../bin/harness/chat/card-summaries.js';
+import { prepareReply } from '../../bin/harness/chat/capabilities.js';
+import { mainTools } from '../../bin/harness/main-tools.js';
+import { toolPolicy } from '../../bin/harness/tool-policy.js';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const { WebSocketServer } = createRequire(root + 'bin/package.json')('ws');
@@ -35,19 +40,42 @@ test('only selected accounts, groups and direct friends can reach the host', () 
   assert.equal(msg.groupId, 'ob11:900:private:5');
   assert.equal(msg.explicit, true);
   assert.equal(decode(config, group('echo', { user_id: 900 })).isSelf, true);
-  assert.equal(decode(config, group('[CQ:at,qq=900]test')), undefined);
+  const diagnostics=[];
+  assert.equal(decode(config, group('[CQ:at,qq=900]test'),undefined,{diagnostic:code=>diagnostics.push(code)}), undefined);
+  assert.deepEqual(diagnostics,['CQ_STRING']);
 });
 
 test('structured mentions, replies, opaque attachments and text-only output', () => {
+  const images=[],audio=[],sender={};
   const m = decode(config, group([at('900'), text('hi'), { type: 'reply', data: { id: '22' } },
-    { type: 'image', data: { url: 'private-media-url' } }]));
+    { type: 'image', data: { url: 'https://gchat.qpic.cn/image',size:12 } },
+    { type: 'record', data: { url: 'https://multimedia.nt.qq.com.cn/audio',file_size:34 } },
+    { type: 'image', data: { url: 'file:///tmp/private' } }],
+    {sender:{nickname:'昵称',card:'群名片',role:'admin'}}),undefined,{images,audio,sender});
   assert.equal(m.groupId, 'ob11:900:group:3');
   assert.equal(m.mentionedBot, true);
   assert.equal(m.timestamp, 123456000);
   assert.equal(m.replyToId, '22');
-  assert.deepEqual(m.attachments, [{ id: '-6.3', kind: 'image' }]);
-  assert.doesNotMatch(JSON.stringify(m), /private-media-url/);
-  assert.equal(decode(config, group([at('all'), at(5), text('@900')])).mentionedBot, false);
+  assert.deepEqual(m.attachments, [{id:'-6.3',kind:'image'},{id:'-6.4',kind:'record'},{id:'-6.5',kind:'image'}]);
+  assert.equal(m.senderName,'群名片');
+  assert.deepEqual(images,[{id:'-6.3',url:'https://gchat.qpic.cn/image',size:12}]);
+  assert.deepEqual(audio,[{id:'-6.4',url:'https://multimedia.nt.qq.com.cn/audio',size:34}]);
+  assert.deepEqual(sender,{username:'昵称',card:'群名片',role:'admin'});
+  assert.doesNotMatch(JSON.stringify(m), /qpic|multimedia|private-media-url/);
+  const other=decode(config,group([at(8),text('你怎么看')],{sender:{nickname:'昵称',card:'群名片'}}));
+  assert.equal(other.text,'〔@群成员〕你怎么看');
+  assert.equal(other.mentionTarget,true);
+  assert.equal(other.senderName,'群名片');
+  const context={kind:'direct',triggers:[other]};
+  prepareReply({context,last:other,access:new Map()}, {}, {current:()=>[]}, {});
+  assert.deepEqual(context.mentionOptions,[{source:0,mentioned:true}]);
+  assert.equal(mainTools.resolve(context,toolPolicy.parse({}),'model').has('reply_mention'),true);
+  const sticker=mainTools.resolve({...context,stickerEnabled:true},toolPolicy.parse({}),'model');
+  assert.ok(sticker.bind({name:'reply_sticker',arguments:{mood:'开心',additionalMoods:['无语']}}));
+  const all=decode(config, group([at('all'), at(5), text('@900')]));
+  assert.equal(all.mentionedBot,false);
+  assert.equal(all.mentionTarget,undefined);
+  assert.equal(all.text,'〔@全体成员〕〔@群成员〕@900');
   const reply = { groupId: m.groupId, replyToId: m.id, segments: [{ type: 'text', text: '[CQ:at,qq=all]' }] };
   assert.deepEqual(encode(config, reply), {
     action: 'send_group_msg',
@@ -59,6 +87,32 @@ test('structured mentions, replies, opaque attachments and text-only output', ()
   const drawing=encode(config,{...reply,segments:[{type:'image',data}]});
   assert.deepEqual(drawing.params.message.map(r=>r.type),['reply','image']);
   assert.equal(drawing.params.message[1].data.file,'base64://'+data.toString('base64'));
+});
+
+test('JSON cards, mface and outbound multi-media preserve structured semantics',()=>{
+  const card=JSON.stringify({ark_type:'video_share',fields:{desc:'视频分享'},meta:{detail_1:{
+    qqdocurl:'https://www.bilibili.com/video/BV1abcdefghi?share_source=copy_web',
+  }}});
+  const message=decode(config,group([{type:'json',data:{data:card}},{type:'mface',data:{}}]));
+  assert.equal(userText(message),'');
+  assert.equal(sharedText(message),'https://www.bilibili.com/video/BV1abcdefghi');
+  assert.equal(message.attachments[0].kind,'sticker');
+  assert.equal(cardSummaries([message],1000).length,1);
+  const base={groupId:'ob11:900:group:3',replyToId:'-6'};
+  const one=Buffer.from('one'),two=Buffer.from('two');
+  const multi=encode(config,{...base,segments:[
+    {type:'text',text:'一起看'},
+    {type:'image',data:one,sticker:{digest:'a'.repeat(64),description:'开心'}},
+    {type:'image',data:two},
+  ]});
+  assert.deepEqual(multi.params.message.map(row=>row.type),['reply','text','image','image']);
+  assert.equal(multi.params.message[2].data.subType,1);
+  assert.equal(multi.params.message[2].data.summary,'[动画表情]');
+  const mention=encode(config,{...base,segments:[{type:'mention',target:'mentioned'},{type:'text',text:' 收到'}]},
+    {sender:'5',mentioned:'8'});
+  assert.deepEqual(mention.params.message.slice(1),[{type:'at',data:{qq:'8'}},text(' 收到')]);
+  const voice=encode(config,{...base,segments:[{type:'voice',data:Buffer.from('silk'),transcript:'测试'}]});
+  assert.deepEqual(voice.params.message.map(row=>row.type),['reply','record']);
 });
 
 test('independent OneBot deliveries match out-of-order echoes and fail pending sends on close',async()=>{
@@ -73,6 +127,61 @@ test('independent OneBot deliveries match out-of-order echoes and fail pending s
   const failed=Promise.all([a,c].map(p=>assert.rejects(p,{code:'ONEBOT_DISCONNECTED'})));
   socket.emit('close');
   await failed;
+});
+
+test('scoped mentions resolve only from the replied event and explicit reply rejection retries without quote once',async()=>{
+  const frames=[],received=[],diagnostics=[];
+  const socket=Object.assign(new EventEmitter(),{readyState:1,send(line){frames.push(JSON.parse(line));}});
+  const bot=OneBot.attach(config,socket,m=>received.push(m),undefined,undefined,code=>diagnostics.push(code));
+  socket.emit('message',JSON.stringify(group([at(8),text('提醒一下')],{message_id:-10})));
+  socket.emit('message',JSON.stringify(group('[CQ:at,qq=8]one',{message_id:-11})));
+  socket.emit('message',JSON.stringify(group('[CQ:at,qq=8]two',{message_id:-12})));
+  socket.emit('message',JSON.stringify(group([at(999),text('replay')],{message_id:-10,user_id:6})));
+  assert.equal(received[0].mentionTarget,true);
+  assert.deepEqual(diagnostics,['CQ_STRING']);
+  let checks=0;
+  const sent=bot.send({groupId:'ob11:900:group:3',replyToId:'-10',sourceIds:['-10'],
+    segments:[{type:'mention',target:'mentioned'},{type:'text',text:' 好的'}]},AbortSignal.timeout(1000),()=>checks++);
+  assert.equal(frames[0].params.message[1].data.qq,'8');
+  socket.emit('message',JSON.stringify({echo:frames[0].echo,status:'failed',retcode:100,
+    wording:'reply message not found'}));
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(frames[1].params.message.map(row=>row.type),['at','text']);
+  socket.emit('message',JSON.stringify({echo:frames[1].echo,status:'ok',retcode:0,data:{message_id:-20}}));
+  assert.deepEqual(await sent,{id:'-20'});
+  assert.equal(checks,1);
+  socket.emit('message',JSON.stringify({post_type:'notice',notice_type:'group_recall',self_id:900,
+    group_id:3,user_id:5,message_id:-10}));
+  await assert.rejects(()=>bot.send({groupId:'ob11:900:group:3',replyToId:'-10',sourceIds:['-10'],
+    segments:[{type:'mention',target:'sender'},{type:'text',text:'test'}]},AbortSignal.timeout(1000)));
+  await assert.rejects(()=>bot.send({groupId:'ob11:900:group:3',replyToId:'unknown',sourceIds:['unknown'],
+    segments:[{type:'mention',target:'sender'},{type:'text',text:'test'}]},AbortSignal.timeout(1000)));
+  socket.emit('close');
+});
+
+test('only confirmed reply loss may retry and every confirmed document rejection uses the safe fallback',async()=>{
+  const frames=[];
+  const socket=Object.assign(new EventEmitter(),{readyState:1,send(line){frames.push(JSON.parse(line));}});
+  const bot=OneBot.attach(config,socket,()=>{});
+  const textReply={groupId:'ob11:900:group:3',replyToId:'1',sourceIds:['1'],segments:[{type:'text',text:'test'}]};
+  const ordinary=bot.send(textReply,AbortSignal.timeout(1000));
+  socket.emit('message',JSON.stringify({echo:frames[0].echo,status:'failed',retcode:100,wording:'send failed'}));
+  await assert.rejects(ordinary,{code:'ONEBOT_SEND'});
+  assert.equal(frames.length,1);
+  const document=bot.send({...textReply,segments:[{type:'document',name:'a.txt',data:Buffer.from('a')}]},
+    AbortSignal.timeout(1000));
+  socket.emit('message',JSON.stringify({echo:frames[1].echo,status:'failed',retcode:1200,wording:'base64 unsupported'}));
+  await assert.rejects(document,{code:'DOCUMENT_UPLOAD'});
+  assert.equal(frames.length,2);
+  const fallback=bot.send(textReply,AbortSignal.timeout(1000));
+  socket.emit('message',JSON.stringify({echo:frames[2].echo,status:'failed',retcode:100,
+    wording:'quoted reply expired'}));
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(frames[3].params.message.map(row=>row.type),['text']);
+  socket.emit('message',JSON.stringify({echo:frames[3].echo,status:'failed',retcode:100,wording:'send failed'}));
+  await assert.rejects(fallback,{code:'ONEBOT_SEND'});
+  assert.equal(frames.length,4);
+  socket.emit('close');
 });
 
 test('bounded message store evicts old IDs, preserves group order and respects cutoffs across wraparound', () => {
@@ -97,7 +206,7 @@ async function openPeer(t, send) {
   const {personaFile, ...defaults} = JSON.parse(readFileSync(root+'config/harness.defaults.json','utf8'));
   const harness = dir + '/harness.json';
   writeFileSync(harness,JSON.stringify({...defaults,persona:'OneBot transport fixture',directWindowMs:0}));
-  const args = ['bin/harness/cli.js', '--config', harness, '--onebot', path];
+  const args = ['bin/harness/cli.js', '--config', harness, '--onebot', path, '--stop-on-eof'];
   if (send) args.push('--onebot-send', '--enable-deepseek');
   const connected = once(server, 'connection');
   const proc = spawn(process.execPath, args, { cwd: root, timeout: 8000,
@@ -142,7 +251,7 @@ test('OneBot CLI only receives by default and sends no actions', { timeout: 1000
   peer.socket.send('not json');
   peer.push(group([at(900), text('测试')]));
   assert.equal((await peer.next('received')).id, '-6');
-  peer.proc.kill('SIGTERM');
+  peer.proc.stdin.end();
   assert.equal((await peer.closed)[0], 0);
   assert.equal(peer.actions.length, 0);
 });
@@ -177,7 +286,7 @@ test('local WebSocket reuses one connection, correlates echoes and does not retr
   again.send(JSON.stringify(group([at(900),text('after')],{message_id:-9})));
   await peer.next('task','completed');
   assert.deepEqual(frames.map(f=>f.params.message[0].data.id),['-9']);
-  peer.proc.kill('SIGTERM');
+  peer.proc.stdin.end();
   // The earlier failed delivery still controls the CLI's exit status.
   assert.equal((await peer.closed)[0], 1);
 });

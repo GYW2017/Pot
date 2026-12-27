@@ -4,7 +4,7 @@ import { attachmentName, inputBytes, inputFormat, type DocumentSource } from '..
 import { imageUrl } from '../media-url.js';
 import { attachment, type Attachment } from './schema.js';
 
-type ContentParser = (raw:Attachment, asset:AssetRef, origin:SegmentOrigin) => void;
+type ContentParser = (raw:Attachment, asset:AssetRef, origin:SegmentOrigin, trustedQuote:boolean) => void;
 const mime = /^[a-z0-9][a-z0-9!#$&^_.+-]*(?:\/[a-z0-9][a-z0-9!#$&^_.+-]*)?$/;
 
 // Keep download handles outside Message. Registering a handle performs no I/O.
@@ -42,21 +42,21 @@ export class Attachments {
         } catch { /* Skip an invalid handle. Never use platform transcripts. */ }
       }
     },
-    file: (raw, asset, origin) => {
+    file: (raw, asset, origin, trustedQuote) => {
       const format=inputFormat(attachmentName(raw.filename,raw.file_name),asset.kind);
       if (!format) asset.description='文件不支持解析';
-      else if (origin!=='author') asset.description='嵌套文件不支持解析';
+      else if (origin!=='author' && !trustedQuote) asset.description='嵌套文件不支持解析';
       else if ((raw.size ?? 0)>inputBytes) asset.description='文件超出读取上限';
       else {
         try {
           const url=imageUrl(raw.url ?? '').href;
-          this.documents.push({id:asset.id,format,url,size:raw.size});
+          this.documents.push({id:asset.id,format,url,size:raw.size,...(trustedQuote && {quoted:true as const})});
         } catch { asset.description='文件缺少可用来源'; }
       }
     },
   };
 
-  add(input:unknown, path:string, origin:SegmentOrigin, skipInline=false) {
+  add(input:unknown, path:string, origin:SegmentOrigin, skipInline=false,trustedQuote=false) {
     if (this.assets.length>=32) { this.clipped=true; return; }
     const raw=attachment.safeParse(input).data ?? {};
     const type=raw.content_type?.split(';',1)[0]?.trim().toLowerCase() || 'file';
@@ -67,7 +67,7 @@ export class Attachments {
     const asset:AssetRef = {id:this.id+'.'+this.assets.length,kind};
     if (path) asset.path=path;
     if (origin==='quoted' || origin==='forwarded') asset.quoted=true;
-    this.parsers[media](raw,asset,origin);
+    this.parsers[media](raw,asset,origin,trustedQuote);
     this.assets.push(asset);
     return {type:media,origin,assetId:asset.id,...(path && {path})};
   }

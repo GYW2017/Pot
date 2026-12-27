@@ -45,7 +45,7 @@ export function parseCard(value:unknown, format:ParsedCard['format']) {
     if (raw.length>2048 || raw.length>chars) {clipped=true;return null;}
     chars-=raw.length;
     if (/^(?!https?:)[a-z][a-z\d+.-]*:(?:\/\/|[^ ]+;base64)|^(?:javascript:|data:|file:|base64:)/i.test(raw)) return hide;
-    if (/^(?:https?:)?\/\//i.test(raw)) return publicPage.safeParse(raw).data ?? hide;
+    if (/^(?:https?:)?\/\//i.test(raw)) return shareTarget(raw)?.url ?? publicPage.safeParse(raw).data ?? hide;
     return maskMentions(redactCredentials(safeText(raw)));
   }
   const data=copy(value,0,false);

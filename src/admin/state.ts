@@ -87,7 +87,7 @@ export function projectState(view:StateSources,includeMembers:boolean,cursor?:Po
     dialogues: access
       .dialogues(true)
       .map(({ groupId, ...d }) => ({ ...d, profiles: includeMembers && access.canRead(groupId) ? profiles.list(groupId) : [] })),
-    profileRefresh: includeMembers && access.managed ? { ...profiles.snapshot(), editable: view.configEditable } : undefined,
+    profileRefresh: includeMembers && (access.managed || (!access.official && !!identity)) ? { ...profiles.snapshot(), editable: view.configEditable } : undefined,
     config: view.onebot.prefs,
     official: access.official,
     qq: access.qq,
@@ -115,11 +115,11 @@ export function projectState(view:StateSources,includeMembers:boolean,cursor?:Po
     monitoring: access.monitoring && view.models.ready,
     canMonitor: access.canMonitor(),
     observations: access.observations(events.decisions),
-    members: includeMembers ? view.members.snapshot(access.official && identity ? access.knownGroups() : []) : undefined,
+    members: includeMembers ? view.members.snapshot(identity ? access.official ? access.knownGroups() : access.activeGroups() : []) : undefined,
     audio:view.chat.audioStats,
     images: view.models.ready || view.images?.imageReady() || view.images?.detailReady()
       ? view.images?.snapshot() : undefined,
-    webSearch: access.official ? view.research.stats : undefined,
+    webSearch: access.official || identity ? view.research.stats : undefined,
     drawTokens: view.drawTokens.snapshot(),
     drawings: view.drawings.snapshot(),
   };

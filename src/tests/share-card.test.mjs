@@ -195,3 +195,26 @@ test('card deadline releases a stuck adapter, preserving cancellation and access
   await assert.rejects(agent.readCard('demo',post,signal(),()=>false),{code:'QQ_DENIED'});
   pending.resolve();
 });
+
+test('tracking parameters on allowlisted shares are removed before card storage, model input and fetch',async()=>{
+  const {cleanShareLinks}=await import('../../bin/shared/urls.js');
+  const {parseCard,cardLink}=await import('../../bin/plugin/qq/parser/cards.js');
+  for (const source of [short,bili,post]) {
+    const value=source+'?share_token=opaque&auth_key=private#private';
+    assert.equal(shareTarget(value)?.url,source);
+    assert.equal(cleanShareLinks('看 '+value),'看 '+source);
+    const card=parseCard({meta:{detail_1:{qqdocurl:value}}},'legacy');
+    assert.equal(cardLink(card),source);
+    assert.doesNotMatch(JSON.stringify(card),/opaque|private/);
+  }
+  assert.equal(shareTarget(post+'?share_token=x&token=private'),undefined);
+  assert.equal(shareTarget('https://x.com.evil.net/example/status/123?share_token=bad'),undefined);
+  assert.equal(shareTarget('https://abc@x.com/a/status/123?auth_key=bad'),undefined);
+  const seen=[];
+  await parseShareCard(bili+'?share_token=do-not-send',transport(async url=>{
+    seen.push(url.href);
+    return json({code:0,data:{bvid:id,title:'ok'}});
+  }),signal());
+  assert.equal(seen.length,1);
+  assert.doesNotMatch(JSON.stringify(seen),/do-not-send|share_token/);
+});

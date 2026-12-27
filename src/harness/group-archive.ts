@@ -1,4 +1,5 @@
 import { inheritVisibility,installVisibility,recordWithdrawal } from './archive-visibility.js';
+import { cleanShareLinks } from '../shared/urls.js';
 import { inlineText } from '../shared/reply-content.js';
 import { displayText } from '../shared/content.js';
 import { isGroup } from '../shared/channel.js';
@@ -68,7 +69,7 @@ function kind(type: string) {
 // Copy only the outer text. Never serialize an adapter event, model caption,
 // embedded transcript, signed attachment URL, file path or transport payload.
 function body(text: string) {
-  return redactCredentials(redactPrivateText(text)
+  return redactCredentials(redactPrivateText(cleanShareLinks(text))
     .replace(/(?:data:[\w.+/-]+(?:;[\w=-]+)*;base64,|base64:\/\/)[^\s]+/gi, '〔附件已移除〕')
     .replace(/\[CQ:[^\]]*\]/gi, '〔附件已移除〕')
     .replace(/(?:https?:)?\/\/[^\s<>"']+/gi, url =>
@@ -144,8 +145,7 @@ class RoomLog {
   }
 
   withdraw(id:string) {
-    recordWithdrawal(this.db,id);
-    this.refreshMarkdown(0);
+    return recordWithdrawal(this.db,id);
   }
 
   cutoff() {
@@ -184,9 +184,9 @@ class RoomLog {
         const add = db.prepare('INSERT INTO media(message,position,kind,id,sha256,quoted) VALUES(?,?,?,?,?,?)');
         entry.media.forEach((m,i) => add.run(id, i, kind(m.kind), scoped(id, m.id), m.sha256 ?? null, Number(!!m.quoted)));
       }
-      const hidden=inserted && reply && inheritVisibility(db,id,reply);
+      const hidden=inserted && reply ? inheritVisibility(db,id,reply) : undefined;
       db.exec('COMMIT');
-      if (hidden) return 'hidden' as const;
+      if (hidden) return hidden;
       return !!inserted;
     } catch (error) {
       db.exec('ROLLBACK');
@@ -261,6 +261,7 @@ class RoomLog {
 // The archive never feeds a received event back into the live chat pipeline.
 export class GroupArchive {
   private readonly rooms = new Map<string, RoomLog>();
+  onHidden?: (group:string, sources:readonly string[])=>void;
   private warned = false;
   private readonly searches = new Map<string, Set<AbortController>>();
 
@@ -355,8 +356,17 @@ export class GroupArchive {
   withdraw(group:string,messageId:string) {
     if (!isGroup(group) || !this.allowed(group)) return;
     this.invalidate(group);
-    try { this.room(group).withdraw(scoped(group,messageId)); }
-    catch { this.failure(); }
+    try {
+      const room=this.room(group);
+      const root=scoped(group,messageId);
+      const removed=room.withdraw(root);
+      // The root is withdrawn through its owner-checked handler. Descendants
+      // may have different authors and only scoped IDs survive a restart.
+      const descendants=removed.filter(id=>id!==root);
+      if (descendants.length) this.onHidden?.(group,descendants);
+      room.refreshMarkdown(room.cutoff());
+      return new Set(descendants);
+    } catch { this.failure(); }
   }
 
   boundary(group:string) {
@@ -450,9 +460,11 @@ export class GroupArchive {
       const room=this.room(entry.group);
       const inserted=room.append(entry);
       this.warned = false;
-      if (inserted==='hidden') {
+      if (Array.isArray(inserted)) {
         this.invalidate(entry.group);
+        try { this.onHidden?.(entry.group,inserted); } catch { this.failure(); }
         try { room.refreshMarkdown(room.cutoff()); } catch { this.failure(); }
+        return 'hidden' as const;
       }
       return inserted;
     } catch {

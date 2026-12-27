@@ -127,6 +127,9 @@ test('read permission, scope, cancellation and idle expiry are checked before tr
 
 test('the decoder accepts valid PCM but rejects malformed media, overlong voice and pre-cancelled requests',async()=>{
   assert.deepEqual(await speechSamples(wave(),signal()),wave().subarray(44));
+  const silk=await qqVoice(fixture(),signal());
+  const decoded=await speechSamples(silk,signal());
+  assert.ok(decoded.length>0 && decoded.length<=60*16000*2 && decoded.length%2===0);
   for (const bytes of [Buffer.from('not audio data'),Buffer.from('#!SILK_V3\u0000'),Buffer.alloc(7*1024*1024)])
     await assert.rejects(speechSamples(bytes,signal()));
   await assert.rejects(speechSamples(wave(),AbortSignal.abort()),{name:'AbortError'});

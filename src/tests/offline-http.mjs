@@ -94,9 +94,16 @@ globalThis.fetch = async (url, options) => {
     const system = body.messages[0].content;
     if (system.includes('自然回复') && body.response_format?.type!=='json_object') {
       const tools=body.tools?.map(t=>t.function?.name);
-      const permitted=/^(?:schedule_(?:create|list|cancel|result|update)|history_(?:exact|fuzzy)|document_(?:create|read|send))$/;
+      const permitted=/^(?:schedule_(?:create|list|cancel|result|update)|history_(?:exact|fuzzy)|document_(?:create|read|send)|profile_read|recall_memory|reply_mention)$/;
       if(!tools?.length || !tools.every(name=>permitted.test(name)))
         throw Error('Missing JSON mode or unexpected chat tool');
+      for(const name of tools.filter(n=>['profile_read','recall_memory','reply_mention'].includes(n))) {
+        const spec=body.tools.find(t=>t.function.name===name).function.parameters;
+        const fields={profile_read:'target',recall_memory:'acknowledgement,refs',reply_mention:'source,target,text'};
+        if (spec.additionalProperties!==false || Object.keys(spec.properties).sort().join()!==fields[name] ||
+            (name==='reply_mention' && !data.mentionOptions?.length))
+          throw Error('Unexpected profile or mention declaration');
+      }
       for(const name of tools.filter(n=>n.startsWith('document_'))) {
         const spec=body.tools.find(t=>t.function.name===name).function.parameters;
         const fields=name==='document_create'?['content','format','send','title']:

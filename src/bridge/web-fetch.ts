@@ -11,6 +11,7 @@ import { createRequire } from 'node:module';
 import ipaddr from 'ipaddr.js';
 import Turndown from 'turndown';
 import { BridgeError, publicPage, webFetchResult, webFetchTask, type WebFetchTask } from './protocol.js';
+import { allowedBili,biliHosts,xHosts } from '../shared/urls.js';
 
 const { createDocument } = createRequire(import.meta.url)('@mixmark-io/domino') as {
   createDocument(html: string): Document;
@@ -57,12 +58,13 @@ function headerValue(res: Page, key: string) {
 }
 
 async function socksPage(
-  proxy: URL, url: URL, address: string, headers: Record<string,string>, signal: AbortSignal,
+  proxy: URL, url: URL, address: string|undefined, headers: Record<string,string>, signal: AbortSignal,
 ): Promise<Page> {
-  if (proxy.protocol === 'socks5h:') proxy.protocol = 'socks5:';
-  const agent = new Socks5ProxyAgent(proxy, { maxHeaderSize, requestTls: { servername: url.hostname } });
+  const endpoint=new URL(proxy);
+  if (endpoint.protocol === 'socks5h:') endpoint.protocol = 'socks5:';
+  const agent = new Socks5ProxyAgent(endpoint, { maxHeaderSize, requestTls: { servername: url.hostname } });
   const pinned = new URL(url);
-  pinned.hostname = address.includes(':') ? '[' + address + ']' : address;
+  if (address) pinned.hostname = address.includes(':') ? '[' + address + ']' : address;
   try {
     const response = await request(pinned, { dispatcher: agent, method: 'GET', headers, signal });
     const {body, statusCode} = response;
@@ -87,8 +89,39 @@ async function socksPage(
   }
 }
 
-// A proxy must CONNECT to a checked numeric address, not resolve the name again.
-// Host and TLS servername still identify the original site.
+const remoteDnsHosts=new Set([...allowedBili,...biliHosts,...xHosts,'api.bilibili.com','publish.x.com']);
+
+function loopbackProxy(proxy:URL) {
+  return ['localhost','127.0.0.1','::1','[::1]'].includes(proxy.hostname.toLowerCase());
+}
+
+function proxyAuthorization(proxy:URL) {
+  if (!proxy.username && !proxy.password) return;
+  const user=decodeURIComponent(proxy.username),password=decodeURIComponent(proxy.password);
+  return 'Basic '+Buffer.from(user+':'+password).toString('base64');
+}
+
+// Plain HTTP uses absolute-form forwarding. Untrusted destinations retain
+// their checked numeric target in the request URI, while Host identifies the
+// public site. This avoids relying on CONNECT :80 support.
+function forwardPage(proxy:URL,url:URL,address:string|undefined,headers:Record<string,string>,signal:AbortSignal) {
+  const target=new URL(url);
+  if (address) target.hostname=address.includes(':') ? '['+address+']' : address;
+  const auth=proxyAuthorization(proxy);
+  const client=proxy.protocol==='https:' ? https : http;
+  return new Promise<Page>((resolve,reject)=>{
+    const req=client.get({
+      hostname:proxy.hostname,port:proxy.port ? Number(proxy.port) : proxy.protocol==='https:' ? 443 : 80,
+      path:target.href,agent:false,signal,maxHeaderSize,
+      headers:{...headers,...(auth && {'Proxy-Authorization':auth})},
+    },resolve);
+    req.on('error',reject);
+  });
+}
+
+// Direct and general-purpose proxy traffic remains pinned to a locally
+// validated public IP. Exact card hosts may delegate DNS to a loopback proxy
+// or to an explicitly remote-resolving socks5h endpoint.
 async function getPage(url: URL, signal: AbortSignal): Promise<Page> {
   const configured = proxyFor(url);
   const proxy = configured ? new URL(configured) : undefined;
@@ -96,17 +129,23 @@ async function getPage(url: URL, signal: AbortSignal): Promise<Page> {
   if (proxy && !socks && !['http:', 'https:'].includes(proxy.protocol)) {
     throw new BridgeError('WEBFETCH_PROXY', 'Unsupported proxy protocol.');
   }
-  const records = await new Promise<LookupAddress[]>((resolve, reject) => {
-    const abort = () => reject(signal.reason);
-    signal.addEventListener('abort', abort, { once: true });
-    void dns.lookup(url.hostname, { all: true }).then(resolve, reject).finally(() => signal.removeEventListener('abort', abort));
-  });
-  signal.throwIfAborted();
-  if (!records.length || records.some(r => !publicAddress(r.address))) throw blocked();
-  const address = (records.find(r => r.family === 4) ?? records[0]!).address;
+  const remoteDns=!!proxy && remoteDnsHosts.has(url.hostname) &&
+    (proxy.protocol==='socks5h:' || loopbackProxy(proxy));
+  let address:string|undefined;
+  if (!remoteDns) {
+    const records = await new Promise<LookupAddress[]>((resolve, reject) => {
+      const abort = () => reject(signal.reason);
+      signal.addEventListener('abort', abort, { once: true });
+      void dns.lookup(url.hostname, { all: true }).then(resolve, reject).finally(() => signal.removeEventListener('abort', abort));
+    });
+    signal.throwIfAborted();
+    if (!records.length || records.some(r => !publicAddress(r.address))) throw blocked();
+    address = (records.find(r => r.family === 4) ?? records[0]!).address;
+  }
   const headers = { Host: url.host, Accept:'text/html, text/plain, text/markdown, application/json, application/xml',
     'User-Agent':'Pot-WebFetch/1.0', 'Accept-Encoding':'gzip, deflate, br' };
   if (proxy && socks) return socksPage(proxy, url, address, headers, signal);
+  if (proxy && url.protocol==='http:') return forwardPage(proxy,url,address,headers,signal);
   const client = url.protocol === 'https:' ? https : http;
   const direct = { keepAlive: false, proxyEnv: {} };
   const agent = proxy
@@ -114,7 +153,8 @@ async function getPage(url: URL, signal: AbortSignal): Promise<Page> {
     : new client.Agent(direct);
   return new Promise<Page>((resolve, reject) => {
     const req = client.get({
-      hostname: address, servername: url.hostname, port: url.port ? Number(url.port) : url.protocol === 'https:' ? 443 : 80,
+      hostname: address ?? url.hostname, servername: url.hostname,
+      port: url.port ? Number(url.port) : url.protocol === 'https:' ? 443 : 80,
       path: url.pathname + url.search, agent, signal, maxHeaderSize,
       headers,
     }, resolve);

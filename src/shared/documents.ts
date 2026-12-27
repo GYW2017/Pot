@@ -5,7 +5,12 @@ export const inputBytes=4*1024*1024;
 export const outputBytes=32*1024;
 export const outputFormats=z.enum(['txt','md','csv','json']);
 export type InputFormat=z.infer<typeof outputFormats> | 'pdf' | 'docx';
-export type DocumentSource={id:string;format:InputFormat;size?:number;url:string};
+// Transport handles stay in volatile session memory. A source may carry a
+// validated QQ CDN URL or a scoped loader bound to the current adapter.
+export type DocumentSource={
+  id:string;format:InputFormat;size?:number;url?:string;quoted?:true;
+  load?:(signal:AbortSignal)=>Promise<Buffer>;
+};
 export type DocumentOption={
   id:string;format:InputFormat;size?:number;generated:boolean;title?:string;source?:number;attachment?:number;
 };

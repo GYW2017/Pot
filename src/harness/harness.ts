@@ -1,3 +1,4 @@
+import { sourceKey } from '../shared/storage.js';
 import { BridgeError } from '../shared/errors.js';
 import type { DocumentSource } from '../shared/documents.js';
 import { permitted } from './tool-policy.js';
@@ -114,6 +115,13 @@ export class Harness {
         taskId: this.commands.enqueue(this.scheduler, message, command, drawAccess),
       };
     }
+    // Only a verified self message in this room can accelerate a quote.
+    // Do not count it as a real @ or give it an unconditional reply.
+    delete message.repliesToBot;
+    if (groupId.startsWith('ob11:') && !message.isSelf && message.replyToId && !message.mentionTarget) {
+      const parent=this.messages.get(groupId,message.replyToId);
+      if (parent?.isSelf || (!parent && this.ports.archive?.quote(message)?.self)) message.repliesToBot=true;
+    }
     if (!this.conversations.append(message)) return { status: 'duplicate' };
     if (this.ports.documents && !message.isSelf && this.ports.gateOnly?.(groupId)===undefined &&
         (this.ports.canReply?.(groupId)??true)) {
@@ -160,6 +168,9 @@ export class Harness {
     // Check the entire withdrawal before considering one clean replacement.
     this.batches.withdraw(groupId,ids,mayContain);
     if (userId) this.ports.schedules?.withdraw(groupId,messageId,userId);
+    const descendants=[...ids].filter(id=>id!==messageId);
+    if (descendants.length) this.ports.schedules?.withdrawLinked(groupId,descendants.map(id=>sourceKey(groupId,id)),descendants);
+    return ids;
   }
 
   forget(groupId: string) {

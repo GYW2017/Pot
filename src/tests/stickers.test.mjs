@@ -158,7 +158,8 @@ test('imports share storage without inheriting group tags, edits and disabled st
   assert.equal(files().length,1);
   advance(unusedMs);
   await library.prune();
-  assert.equal(files().length,0);
+  assert.equal(files().length,1);
+  assert.equal(library.list('global').items[0].tags,'鼓掌');
 });
 
 test('learning excludes ordinary photos, private chats and quoted content; a withdrawn source loses its grant',async t=>{
@@ -179,6 +180,22 @@ test('learning excludes ordinary photos, private chats and quoted content; a wit
   assert.equal(library.available(group),true);
   library.withdraw(group,'b');
   assert.equal(library.available(group),false);
+});
+
+test('withdrawal removes the final learned grant even when it was curated',async t=>{
+  const {library,files}=setup(t);
+  const favorite=await png('#112233'),disabled=await png('#445566');
+  library.learn(message('favorite'),favorite,approved('收藏'),yes);
+  library.learn(message('disabled'),disabled,approved('停用'),yes);
+  await library.idle();
+  const scope=hash(group);
+  const starred=library.list(scope,'收藏').items[0],off=library.list(scope,'停用').items[0];
+  library.update(scope,starred.digest,starred.tags,true,true);
+  library.update(scope,off.digest,off.tags,false,false);
+  library.withdraw(group,'favorite');
+  library.withdraw(group,'disabled');
+  assert.deepEqual(library.list(scope).items,[]);
+  assert.deepEqual(files(),[]);
 });
 
 test('read verifies hash, rejects tampered files and never returns a guessed path',async t=>{
@@ -347,34 +364,54 @@ test('shutdown stops admission, drains earlier uploads and repeat receipts, and 
   assert.deepEqual(warnings,[]);
 });
 
-test('expired stickers disappear from search and preview before hourly file cleanup',async t=>{
+test('automatic expiry excludes global, favorite and disabled grants and restarts after curation ends',async t=>{
   const {library,advance,files}=setup(t);
-  await library.upload(await png(),'开心');
-  const [row]=library.list('global').items;
+  await library.upload(await png(),'全局');
+  const global=library.list('global').items[0];
+  const local=async(id,color,tags)=>{
+    library.learn(message(id),await png(color),approved(tags),yes);
+    await library.idle();
+    return library.list(hash(group),tags).items[0];
+  };
+  const expired=await local('expired','#111111','过期');
+  const favorite=await local('favorite','#222222','收藏');
+  const disabled=await local('disabled','#333333','停用');
+  library.update(hash(group),favorite.digest,favorite.tags,true,true);
+  library.update(hash(group),disabled.digest,disabled.tags,false,false);
   advance(unusedMs);
-  assert.deepEqual(library.list('global','开心').items,[]);
-  assert.equal(await library.preview('global',row.digest),undefined);
-  assert.equal(files().length,1);
+  assert.equal(library.list('global').items[0].expires,undefined);
+  assert.equal(library.list(hash(group),'收藏').items[0].expires,undefined);
+  assert.equal(library.list(hash(group),'停用').items[0].expires,undefined);
+  assert.deepEqual(library.list(hash(group),'过期').items,[]);
+  assert.ok(await library.preview('global',global.digest));
+  assert.ok(await library.preview(hash(group),favorite.digest));
+  assert.ok(await library.preview(hash(group),disabled.digest));
   await library.prune();
-  assert.deepEqual(files(),[]);
+  assert.equal(files().length,3);
+  library.update(hash(group),favorite.digest,favorite.tags,false,true);
+  library.update(hash(group),disabled.digest,disabled.tags,false,true);
+  const rows=library.list(hash(group)).items;
+  assert.ok(rows.every(row=>row.expires>0));
+  advance(unusedMs-1);
+  assert.equal(library.list(hash(group)).items.length,2);
+  advance(1);
+  assert.deepEqual(library.list(hash(group)).items,[]);
+  await library.prune();
+  assert.deepEqual(files(),[global.digest+'.'+global.format]);
 });
 
-test('expired grants can be imported and learned again before pruning without touching live grants',async t=>{
+test('expired automatic grants can be learned again before pruning without touching live grants',async t=>{
   const {library,advance,files}=setup(t);
   const bytes=await png(),digest=fingerprint(bytes);
   const webp=await sharp(bytes).webp({lossless:true}).toBuffer();
-  await library.upload(bytes,'无语');
   library.learn(message('old'),bytes,approved('惊讶'),yes);
   await library.idle();
   const old=await library.pick(group,'惊讶',signal());
   advance(unusedMs-1);
   library.learn(message('live',other),bytes,approved('吃瓜'),yes);
   await library.idle();
-  await library.upload(webp,'还没过期');
-  assert.equal(library.list('global').items[0].tags,'无语');
   advance(1);
   assert.equal(library.available(group),false);
-  await library.upload(webp,'期待');
   library.learn(message('new'),webp,approved('开心'),yes);
   await library.idle();
   library.withdraw(group,'old');
@@ -384,9 +421,8 @@ test('expired grants can be imported and learned again before pruning without to
   const [local]=library.list(hash(group)).items;
   assert.equal(local.seen,1);
   assert.equal(local.uses,0);
-  assert.deepEqual(library.moods(group),['开心','期待']);
-  assert.deepEqual(library.moods(other),['吃瓜','期待']);
-  assert.equal((await library.pick(group,'期待',signal())).digest,digest);
+  assert.deepEqual(library.moods(group),['开心']);
+  assert.deepEqual(library.moods(other),['吃瓜']);
   assert.equal((await library.pick(group,'开心',signal())).digest,digest);
 });
 
@@ -901,12 +937,16 @@ test('a legacy sticker reindexes in place and an empty placeholder can be disabl
   await library.close();
   const db=openDatabase(join(root,'stickers.sqlite'));
   try {
-    db.exec('DELETE FROM terms; PRAGMA user_version=0;');
+    db.exec('DELETE FROM terms; DROP INDEX unused; ALTER TABLE stickers DROP COLUMN retentionAt; '+
+      'CREATE INDEX unused ON stickers(coalesce(lastUsed,created)); PRAGMA user_version=0;');
     db.prepare('UPDATE stickers SET tags=? WHERE digest=?').run('表情包',fingerprint(old));
   } finally {db.close();}
   const again=open();
   again.start();
   await again.idle();
+  assert.ok(again.index.db.prepare('PRAGMA table_info(stickers)').all().some(c=>c.name==='retentionAt'));
+  assert.match(again.index.db.prepare("SELECT sql FROM sqlite_master WHERE name='unused'").get().sql,
+    /WHERE scope<>'global' AND favorite=0 AND enabled=1/);
   assert.equal((await again.pick(group,'猫',signal())).digest,digest);
   assert.equal(again.list('global','猫咪').items[0].uses,1);
   const legacy=again.list('global','表情包').items[0];

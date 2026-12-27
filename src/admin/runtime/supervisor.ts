@@ -2,7 +2,8 @@ import { fork, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import type { IncomingHttpHeaders } from 'node:http';
 import type { Socket } from 'node:net';
-import { mutationTimeoutMs, shutdownBudget, workerLimit, Unavailable, type ControlMessage, type Health, type Query, type Result, type RuntimeMessage } from './ipc.js';
+import { mutationTimeoutMs, shutdownBudget, workerLimit, Unavailable, type ControlMessage, OneBotRecovery, type Health, type Query, type Result, type RuntimeMessage } from './ipc.js';
+import { forceKill } from '../process-tree.js';
 
 type Phase='starting'|'ready'|'draining'|'saving'|'backoff'|'stopping';
 type Pending={resolve:(r:Result)=>void; reject:(e:Error)=>void; timer:NodeJS.Timeout};
@@ -13,6 +14,7 @@ const entry=new URL('./worker.js',import.meta.url);
 // event can admit a replacement. Requests never migrate between workers.
 export class BotSupervisor {
   private child?:ChildProcess;
+  readonly #onebot=new OneBotRecovery();
   private phase:Phase='starting';
   private readonly controlId=randomUUID();
   private generation=randomUUID();
@@ -80,7 +82,7 @@ export class BotSupervisor {
     this.deadline=setTimeout(()=>{
       if (child!==this.child) return;
       this.record('机器人进程未按时响应，正在终止旧实例。');
-      child.kill('SIGKILL');
+      forceKill(child);
     },ms);
   }
 
@@ -110,6 +112,16 @@ export class BotSupervisor {
     child.on('message',(message:RuntimeMessage)=>{
       if (this.child!==child || this.phase==='stopping') return;
       switch(message.type) {
+        case 'boot': {
+          if (this.phase!=='starting') return;
+          const restore:ControlMessage={type:'restore',onebot:this.#onebot.session};
+          if (child.connected) child.send(restore,()=>{ /* the startup deadline owns failure */ });
+          break;
+        }
+        case 'onebot':
+          if (this.phase==='ready' || this.phase==='starting' || this.phase==='draining')
+            this.#onebot.update(message.session);
+          break;
         case 'ready':
           if (this.phase!=='starting') return;
           clearTimeout(this.deadline);
@@ -199,8 +211,8 @@ export class BotSupervisor {
     this.expire(child,workerLimit(drain)+shutdownBudget.margin);
     try {
       const stop:ControlMessage={type:'stop',drain};
-      if (child.connected) child.send(stop,err=>{ if (err) child.kill('SIGKILL'); });
-    } catch { child.kill('SIGKILL'); }
+      if (child.connected) child.send(stop,err=>{ if (err) forceKill(child); });
+    } catch { forceKill(child); }
   }
 
   stop(drain=false) {
@@ -209,6 +221,7 @@ export class BotSupervisor {
       return this.closed;
     }
     this.phase='stopping';
+    this.#onebot.update();
     clearTimeout(this.wake);
     this.failRequests();
     const child=this.child;
@@ -228,6 +241,7 @@ export class BotSupervisor {
     if (!this.ready || !child?.connected || this.pending.size>=maxPending)
       return Promise.reject<Result>(new Unavailable());
     const id=++this.nextId;
+    this.#onebot.requested(id,query);
     return new Promise<Result>((resolve,reject)=>{
       const fail=()=>{
         const call=this.pending.get(id);

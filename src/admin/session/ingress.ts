@@ -92,18 +92,19 @@ export class MessageIngress {
         return;
       }
       // Only the local profile command handler needs the outer mention syntax.
-      const profileCommand = policy.managed && isProfileCommand(message.text);
+      const profileActive=policy.managed || (!policy.official && active && policy.canRead(message.groupId));
+      const profileCommand = profileActive && isProfileCommand(message.text);
       redactConversation(message,profileCommand);
       // Persist before the gate, profile extraction and overload checks. A
       // replay after reconnect or restart must not trigger a second answer.
       if (draining && profileCommand) return;
       if (!profileCommand &&
           !this.options.archive.receive(message, sender?.refs,'model')) return;
-      const member = policy.official
+      const member = policy.official || profileActive
         ? members.observe(message.groupId, message.userId, message.timestamp ?? Date.now(), sender)
         : undefined;
       if (member?.name) message.senderName = member.name;
-      if (!draining && policy.managed && profiles.accept(message, sender)) {
+      if (!draining && profileActive && profiles.accept(message, sender)) {
         host.repeater.interrupt(message.groupId);
         this.remember(key);
         events.counts.received++;
@@ -113,7 +114,7 @@ export class MessageIngress {
       const digest = active && policy.official ? media.quotes.route(message, sender?.refs) ?? archivedImage() : undefined;
       const views: ImageView[] = [];
       if (active) {
-        const prepare = policy.official ? media.prepare(host, message, sources, observing, views,sender?.audio) : undefined;
+        const prepare = media.prepare(host, message, sources, observing, views,sender?.audio);
         const access =
           policy.official && policy.allowedReply(message.groupId)
             ? drawings.regularAvailable

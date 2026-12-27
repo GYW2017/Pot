@@ -170,7 +170,7 @@ export class ModelExecutor {
     let outputRetries=0, connectionRetries=0;
     for (let attempt = 1; ; attempt++) {
       signal.throwIfAborted();
-      const provider = bindings.require(role, target.provider);
+      const provider = bindings.require(role, target.provider,target.model);
       options.beforeAttempt?.(attempt);
       const routing = this.routing(target, request.cacheSessionId);
       const started = performance.now();
@@ -205,7 +205,7 @@ export class ModelExecutor {
             if (correctOutput) retryDelayMs=0;
             else if (!usage) retryDelayMs=connectionDelay(err, original, connectionRetries, this.config.connectionRetries ?? 2);
             if (retryDelayMs===undefined && role!=='outbound' && role!=='stt') {
-              bindings.noteFailure(target.provider, err.code, err.transport, role);
+              bindings.noteFailure(target.provider, err.code, err.transport, role,target.model);
             }
           }
         }

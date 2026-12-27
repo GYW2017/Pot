@@ -80,7 +80,9 @@ test('voice transport rejects ambiguous segments, honours cancellation after upl
   const reply={groupId:room,sourceIds:['m'],replyToId:'m',segments:[voice]};
   for(const extra of [voice,{type:'text',text:'x'},{type:'image',data:Buffer.alloc(4)}])
     await assert.rejects(gateway.send({...reply,segments:[voice,extra]},signal()),{code:'QQ_MEDIA'});
-  assert.throws(()=>onebot({selfId:'1',groups:['2']},{...reply,groupId:'ob11:1:group:2'}));
+  const recorded=onebot({selfId:'1',groups:['2']},{...reply,groupId:'ob11:1:group:2'});
+  assert.deepEqual(recorded.params.message.at(-1),{type:'record',data:{file:'base64://'+voice.data.toString('base64')}});
+  assert.throws(()=>onebot({selfId:'1',groups:['2']},{...reply,groupId:'ob11:1:group:2',segments:[voice,voice]}));
   await assert.rejects(gateway.send(reply,signal()),{code:'QQ_DENIED'});
   allowed=true;
   mode='upload';

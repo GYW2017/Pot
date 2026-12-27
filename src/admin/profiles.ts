@@ -281,8 +281,17 @@ export class ProfileManager {
     return ok;
   }
   withdraw(group:string,messageId:string) {
-    this.targets.withdraw(group,messageId);
-    try{this.store(group)?.withdraw(messageId);}catch{this.warn();}
+    this.withdrawSources(group,[sourceKey(group,messageId)]);
+  }
+
+  withdrawSources(group:string,sources:readonly string[]) {
+    this.targets.withdrawSources(sources);
+    try {
+      const changed=this.store(group)?.withdrawSources(sources);
+      const task=this.scheduled;
+      if (task?.group===group && changed?.includes(task.key)) task.host.background.cancel(task.id);
+      if (changed?.length) this.hooks.changed();
+    } catch {this.warn();}
   }
 
   private kick(){setImmediate(()=>this.tick()).unref();}

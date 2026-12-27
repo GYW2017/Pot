@@ -8,6 +8,7 @@ import { inputBytes,validDocument } from '../../bin/shared/documents.js';
 import { downloadDocument } from '../../bin/plugin/qq/images.js';
 import { QQGateway, translate } from '../../bin/plugin/qq/gateway.js';
 import { decode,encode } from '../../bin/plugin/onebot11/codec.js';
+import { downloadOneBotFile,fileUrl } from '../../bin/plugin/onebot11/files.js';
 import { configSchema } from '../../bin/harness/contracts.js';
 import { Harness } from '../../bin/harness/harness.js';
 import { ModelRouter } from '../../bin/harness/models.js';
@@ -292,6 +293,77 @@ test('a quote can carry a new outer upload but never authorizes an embedded file
   }
 });
 
+test('an official direct quote exposes only a same-author document handle',async t=>{
+  const file={url,filename:'notes.pdf',content_type:'application/pdf'};
+  const quoted=author=>translate('123','GROUP_AT_MESSAGE_CREATE',{
+    id:'quote-'+(author??'missing'),group_openid:'G',timestamp:new Date().toISOString(),
+    author:{member_openid:'alice'},content:'请总结',message_type:103,
+    mentions:[{is_you:true}],msg_elements:[{msg_idx:'unseen',author:author&&{member_openid:author},attachments:[file]}],
+  });
+  const own=quoted('alice');
+  assert.ok(own.sender.refs?.parent);
+  assert.equal(own.message.attachments[0].quoted,true);
+  assert.equal(own.message.attachments[0].path,'1');
+  assert.equal(own.message.attachments[0].description,undefined);
+  assert.equal(own.sender.documents[0].quoted,true);
+  const store=new SessionDocuments(async()=>pdf('quoted document'));
+  t.after(()=>store.clear(()=>true));
+  store.observe(own.message,own.sender.documents);
+  const options=store.options(own.message,[own.message]);
+  assert.equal(options.length,1);
+  assert.match((await store.read(own.message,options[0].id,undefined,signal())).excerpt,/quoted document/);
+  for(const other of [quoted('bob'),quoted(undefined)]) {
+    assert.equal(other.sender.documents,undefined);
+    assert.match(other.message.attachments[0].description,/嵌套文件/);
+  }
+  assert.doesNotMatch(JSON.stringify([own.message,options]),/notes\.pdf|multimedia|rkey/);
+});
+
+test('OneBot resolves opaque file IDs on demand and accepts only bounded FTN bytes',async t=>{
+  const {EventEmitter}=await import('node:events');
+  const {PassThrough}=await import('node:stream');
+  const {OneBot}=await import('../../bin/plugin/onebot11/index.js');
+  const frames=[],received=[];
+  const socket=Object.assign(new EventEmitter(),{readyState:1,send(line){frames.push(JSON.parse(line));}});
+  OneBot.attach({selfId:'1',groups:['2'],friends:['4']},socket,
+    (message,documents)=>received.push({message,documents}));
+  t.after(()=>socket.emit('close'));
+  socket.emit('message',JSON.stringify({self_id:1,post_type:'message',message_type:'group',time:1,
+    user_id:3,group_id:2,message_id:8,message:[{type:'file',data:{file_id:'opaque-id',file_name:'a.csv',file_size:'42',busid:7}}]}));
+  assert.equal(received.length,1);
+  assert.doesNotMatch(JSON.stringify(received),/opaque-id|file_name|busid/);
+  const loading=received[0].documents[0].load(signal());
+  assert.deepEqual(frames[0],{action:'get_group_file_url',params:{group_id:2,file_id:'opaque-id',busid:7},echo:'1'});
+  socket.emit('message',JSON.stringify({echo:'1',status:'ok',retcode:0,data:{url:'https://example.org/file'}}));
+  await assert.rejects(loading,/ONEBOT_FILE_URL/);
+
+  socket.emit('message',JSON.stringify({self_id:1,post_type:'message',message_type:'private',sub_type:'friend',time:2,
+    user_id:4,message_id:9,message:[{type:'file',data:{file_id:'private-id',file_name:'a.txt'}}]}));
+  const controller=new AbortController();
+  const cancelled=received[1].documents[0].load(controller.signal);
+  assert.deepEqual(frames[1],{action:'get_private_file_url',params:{user_id:4,file_id:'private-id'},echo:'2'});
+  controller.abort();
+  await assert.rejects(cancelled,{code:'CANCELLED'});
+
+  socket.emit('message',JSON.stringify({post_type:'notice',notice_type:'group_upload',self_id:1,time:2,
+    user_id:3,group_id:2,file:{id:'notice-id',name:'report.pdf',size:9,busid:2}}));
+  assert.match(received[2].message.id,/^upload:[a-f0-9]{16}$/);
+  assert.equal(received[2].documents.length,1);
+  assert.doesNotMatch(JSON.stringify(received[2]),/notice-id|report\.pdf|busid/);
+
+  assert.equal(fileUrl('http://gzc-download.ftn.qq.com/file').hostname,'gzc-download.ftn.qq.com');
+  for(const value of ['file:///tmp/private','http://127.0.0.1/file','https://qq.com.example.org/file'])
+    assert.throws(()=>fileUrl(value),/ONEBOT_FILE_URL/);
+  const open=async()=>{
+    const stream=new PassThrough();
+    stream.statusCode=200;stream.headers={'content-length':'4'};
+    stream.end('safe');
+    return stream;
+  };
+  assert.equal((await downloadOneBotFile('http://gzc-download.ftn.qq.com/file',4,signal(),open)).toString(),'safe');
+  await assert.rejects(downloadOneBotFile('http://gzc-download.ftn.qq.com/file',inputBytes+1,signal(),open),/ONEBOT_FILE_SIZE/);
+});
+
 test('rejected document bytes are unavailable during review and absent from later tool choices',async t=>{
   const entered=Promise.withResolvers(),release=Promise.withResolvers();
   const {store,ask,tasks,sent,requests}=chat(t,data=>data.triggerIds[0]==='file'
@@ -473,4 +545,18 @@ test('disabling the document sender allows staging and later sending, including 
   await ask(msg('switch',{text:'生成文件并发送'}));
   assert.equal(sent[2].segments[0].type,'text');
   assert.match(sent[2].segments[0].text,/暂存.*没有开启文件发送/);
+});
+
+test('a direct FTN HTTP handle stays out of messages, with opaque IDs available if a local URL is unusable',()=>{
+  const docs=[];
+  const one=decode({selfId:'1',groups:['2'],friends:[]},{self_id:1,post_type:'message',message_type:'group',time:1,
+    user_id:3,group_id:2,message_id:8,message:[
+      {type:'file',data:{file:'file.csv',url:'http://gzc-download.ftn.qq.com/name?token=private'}},
+      {type:'file',data:{file_name:'other.pdf',file_id:'handle',url:'file:///tmp/other.pdf'}},
+      {type:'file',data:{file:'unsafe.txt',url:'http://127.0.0.1/private'}},
+    ]},docs);
+  assert.equal(docs.length,2);
+  assert.equal(typeof docs[0].load,'function');
+  assert.equal(docs[1].format,'pdf');
+  assert.doesNotMatch(JSON.stringify([one,docs]),/ftn\.qq|127\.0|file:|token|private|handle|other\.pdf/);
 });

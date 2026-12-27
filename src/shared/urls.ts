@@ -5,7 +5,11 @@ export const xHosts=['x.com','www.x.com','twitter.com','www.twitter.com','mobile
 export const allowedBili=['b23.tv',...biliHosts];
 
 export function shareTarget(raw:string) {
-  const href=publicPage.safeParse(raw).data;
+  // Only fixed share paths are reconstructed below. Do not weaken publicPage
+  // for arbitrary URLs or pass any signatures to the network.
+  if (raw.length>2048 || /[\s\\\p{Cc}\p{Cf}]/u.test(raw)) return;
+  const clean=raw.replace(/([?&])(?:share_token|auth_key)=[^&#]*/gi,'$1');
+  const href=publicPage.safeParse(clean).data;
   if (!href) return;
   const u=new URL(href);
   if (u.port) return;
@@ -30,4 +34,14 @@ export function pagesIn(text: string) {
 export function includesPage(text: string, url: string) {
   const target = publicPage.safeParse(url).data;
   return !!target && pagesIn(text).some((raw) => publicPage.safeParse(raw).data === target);
+}
+
+// Discard tracking data before display, storage and model selection. Preserve
+// ordinary prose and URLs that are outside the supported share families.
+export function cleanShareLinks(text:string) {
+  if (!/(?:share_token|auth_key)=/i.test(text)) return text;
+  return text.replace(/https?:\/\/[^\s<>"'，。！？、；）】》]+/giu,raw=>{
+    const target=shareTarget(raw);
+    return target?.url ?? raw.replace(/([?&](?:share_token|auth_key)=)[^&#]*/gi,'$1[redacted]');
+  });
 }

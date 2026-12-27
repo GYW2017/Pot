@@ -18,6 +18,7 @@ export interface StickerRow {
   seen:number;
   uses:number;
   created:number;
+  retentionAt:number|null;
   lastUsed:number|null;
 }
 
@@ -45,7 +46,6 @@ export class StickerIndex {
           favorite INTEGER NOT NULL DEFAULT 0,enabled INTEGER NOT NULL DEFAULT 1,
           seen INTEGER NOT NULL DEFAULT 0,uses INTEGER NOT NULL DEFAULT 0,
           created INTEGER NOT NULL,lastUsed INTEGER,PRIMARY KEY(scope,digest));
-        CREATE INDEX IF NOT EXISTS unused ON stickers(coalesce(lastUsed,created));
         CREATE INDEX IF NOT EXISTS files ON stickers(digest);
         CREATE TABLE IF NOT EXISTS sticker_files(
           pixels TEXT PRIMARY KEY,digest TEXT UNIQUE NOT NULL,format TEXT NOT NULL);
@@ -65,6 +65,12 @@ export class StickerIndex {
           PRIMARY KEY(scope,digest,day),
           FOREIGN KEY(scope,digest) REFERENCES stickers(scope,digest) ON DELETE CASCADE);
         CREATE INDEX IF NOT EXISTS usage_age ON usage_days(day);`);
+      if (!db.prepare('PRAGMA table_info(stickers)').all().some(column=>column.name==='retentionAt'))
+        db.exec('ALTER TABLE stickers ADD COLUMN retentionAt INTEGER');
+      const unused=db.prepare("SELECT sql FROM sqlite_master WHERE type='index' AND name='unused'").get();
+      if (unused && !String(unused.sql).includes('retentionAt')) db.exec('DROP INDEX IF EXISTS unused');
+      db.exec("CREATE INDEX IF NOT EXISTS unused ON stickers("+
+        "max(coalesce(lastUsed,0),coalesce(retentionAt,created))) WHERE scope<>'global' AND favorite=0 AND enabled=1");
       this.handle=db;
       return db;
     } catch(error) {db.close();throw error;}
@@ -131,7 +137,8 @@ export class StickerIndex {
       this.db.prepare('INSERT OR IGNORE INTO sticker_aliases VALUES(?,?)').run(image.digest,digest);
       // Expiry is effective before the hourly sweep. Replace only this grant
       // and its dependent rows, keeping the shared file and its aliases.
-      this.db.prepare('DELETE FROM stickers WHERE scope=? AND digest=? AND coalesce(lastUsed,created)<=?')
+      this.db.prepare("DELETE FROM stickers WHERE scope=? AND digest=? AND scope<>'global' AND favorite=0 AND enabled=1 "+
+        'AND max(coalesce(lastUsed,0),coalesce(retentionAt,created))<=?')
         .run(scope,digest,now-unusedMs);
       const added=this.db.prepare('INSERT OR IGNORE INTO stickers(scope,digest,format,tags,created) VALUES(?,?,?,?,?)')
         .run(scope,digest,format,tags,now);
@@ -158,22 +165,26 @@ export class StickerIndex {
     const day=dayNumber(now);
     return this.db.prepare(`SELECT s.*,coalesce((SELECT sum(sends) FROM usage_days d
       WHERE d.scope=s.scope AND d.digest=s.digest AND d.day BETWEEN ? AND ?),0) AS week
-      FROM (SELECT * FROM stickers WHERE scope=? AND coalesce(lastUsed,created)>? AND instr(lower(tags),lower(?))>0
+      FROM (SELECT * FROM stickers WHERE scope=? AND (scope='global' OR favorite=1 OR enabled=0 OR
+        max(coalesce(lastUsed,0),coalesce(retentionAt,created))>?) AND instr(lower(tags),lower(?))>0
         ORDER BY favorite DESC,created DESC,digest LIMIT 25 OFFSET ?) s`)
       .all(day-6,day,scope,now-unusedMs,query,offset) as unknown as (StickerRow & {week:number})[];
   }
 
-  update(scope:string,digest:string,tags:string,favorite:boolean,enabled:boolean) {
+  update(scope:string,digest:string,tags:string,favorite:boolean,enabled:boolean,now:number) {
     this.change(()=>{
-      if (!this.db.prepare('UPDATE stickers SET tags=?,favorite=?,enabled=? WHERE scope=? AND digest=?')
-        .run(tags,Number(favorite),Number(enabled),scope,digest).changes) throw new InputError('表情包已移除。');
+      if (!this.db.prepare(`UPDATE stickers SET tags=?,favorite=?,enabled=?,retentionAt=CASE
+          WHEN scope<>'global' AND (favorite=1 AND ?=0 OR enabled=0 AND ?=1) THEN ? ELSE retentionAt END
+          WHERE scope=? AND digest=?`).run(tags,Number(favorite),Number(enabled),Number(favorite),Number(enabled),now,scope,digest).changes)
+        throw new InputError('表情包已移除。');
       this.index(scope,digest,tags);
     });
   }
 
   available(scope:string,now:number) {
     return this.exists && !!this.db.prepare('SELECT 1 FROM stickers WHERE scope IN (?,?) AND enabled=1 '+
-      'AND coalesce(lastUsed,created)>? AND EXISTS (SELECT 1 FROM terms WHERE terms.scope=stickers.scope '+
+      "AND (stickers.scope='global' OR favorite=1 OR max(coalesce(lastUsed,0),coalesce(retentionAt,created))>?) "+
+      'AND EXISTS (SELECT 1 FROM terms WHERE terms.scope=stickers.scope '+
       'AND terms.digest=stickers.digest) LIMIT 1').get(scope,'global',now-unusedMs);
   }
 
@@ -186,7 +197,7 @@ export class StickerIndex {
       SELECT term FROM moods WHERE EXISTS (
         SELECT 1 FROM terms t CROSS JOIN stickers s USING(scope,digest)
         WHERE t.scope IN (?,?) AND t.term=moods.term AND s.enabled=1
-          AND coalesce(s.lastUsed,s.created)>?
+          AND (s.scope='global' OR s.favorite=1 OR max(coalesce(s.lastUsed,0),coalesce(s.retentionAt,s.created))>?)
       ) ORDER BY term LIMIT 16`).all(...moodTerms,scope,'global',now-unusedMs);
     return rows.map(row=>String(row.term).replace(/^@/,''));
   }
@@ -196,7 +207,8 @@ export class StickerIndex {
     if (!words.length || !this.exists) return [];
     const placeholders=words.map(()=>'?').join(',');
     return this.db.prepare(`SELECT s.*,count(*) AS score FROM terms t CROSS JOIN stickers s USING(scope,digest)
-      WHERE t.scope IN (?,?) AND t.term IN (${placeholders}) AND s.enabled=1 AND coalesce(s.lastUsed,s.created)>?
+      WHERE t.scope IN (?,?) AND t.term IN (${placeholders}) AND s.enabled=1 AND
+        (s.scope='global' OR s.favorite=1 OR max(coalesce(s.lastUsed,0),coalesce(s.retentionAt,s.created))>?)
       GROUP BY s.scope,s.digest ORDER BY score DESC,s.favorite DESC,min(s.seen,10) DESC,s.lastUsed LIMIT 32`)
       .all(scope,'global',...words,now-unusedMs) as unknown as (StickerRow & {score:number})[];
   }
@@ -247,8 +259,14 @@ export class StickerIndex {
 
   expired(now:number) {
     if (!this.exists) return [];
-    return this.db.prepare('SELECT * FROM stickers WHERE coalesce(lastUsed,created)<=? LIMIT 64')
+    return this.db.prepare("SELECT * FROM stickers WHERE scope<>'global' AND favorite=0 AND enabled=1 AND "+
+      'max(coalesce(lastUsed,0),coalesce(retentionAt,created))<=? LIMIT 64')
       .all(now-unusedMs) as unknown as StickerRow[];
+  }
+
+  retained(row:StickerRow,now:number) {
+    return row.scope==='global' || !!row.favorite || !row.enabled ||
+      Math.max(row.lastUsed??0,row.retentionAt??row.created)>now-unusedMs;
   }
 
   remove(row:Pick<StickerRow,'scope'|'digest'|'format'>,unlink:()=>void) {

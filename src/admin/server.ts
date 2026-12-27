@@ -19,6 +19,7 @@ let authority='';
 let stopping=false;
 let validating=false;
 let announced=false;
+let upgradeWarning=0;
 const build=new ControlBuild();
 const runtime=new BotSupervisor(launchEnv,process.argv.slice(2),()=>{
   if (announced) return;
@@ -166,9 +167,15 @@ const server = createServer({ requestTimeout: importTransferMs, headersTimeout: 
 
 server.on('upgrade',(req,socket,head)=>{
   socket.on('error',()=>socket.destroy());
+  const host=req.headers.host;
+  const local=host===authority || host===authority.replace('127.0.0.1','localhost');
   if (!(socket instanceof Socket) || req.method!=='GET' || req.url!=='/onebot' ||
-      req.headers.host!==authority || req.headers.origin ||
+      !local || req.headers.origin ||
       String(req.headers['x-client-role']).toLowerCase()!=='universal') {
+    if (req.url?.startsWith('/onebot') && Date.now()-upgradeWarning>60000) {
+      upgradeWarning=Date.now();
+      console.warn('OneBot 反向连接被拒绝，请使用 /onebot、Universal 角色和 Authorization Bearer 请求头。');
+    }
     socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
     return;
   }

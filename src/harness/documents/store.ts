@@ -26,11 +26,14 @@ export class SessionDocuments {
   private readonly entries=new Map<string,Entry>();
   private readonly grants=new WeakMap<Message,string[]>();
   private readonly deliveries=new WeakMap<DocumentSegment,Entry>();
+  private readonly quoted=new WeakSet<Message>();
   private timer?:NodeJS.Timeout;
   constructor(private readonly load:Loader,private readonly now=Date.now,
       private readonly content=new ContentRegistry()) {}
 
   get canRead() { return !!this.content.get('document'); }
+
+  accepts(m:Message) { return acceptsDocuments(m) || this.quoted.has(m); }
 
   private prune() {
     const now=this.now();
@@ -53,14 +56,20 @@ export class SessionDocuments {
   // Freeze the visible handles at arrival, so a delayed turn cannot select
   // a newer upload or a file belonging to another member.
   observe(m:Message,sources:readonly DocumentSource[]) {
-    if (!acceptsDocuments(m) || channelFor(m.groupId).scopeKind==='unknown') return;
+    if (m.isSelf || m.clipped) return;
+    const quoted=sources.some(source=>source.quoted) && m.embedded?.every(row=>row.kind==='quote')!==false;
+    if ((!acceptsDocuments(m) && !quoted) || channelFor(m.groupId).scopeKind==='unknown') return;
     this.prune();
+    let acceptedQuote=false;
     for (const source of sources.slice(0,4)) {
-      const attachment=m.attachments.findIndex(a=>a.id===source.id && mediaType(a.kind)==='file' && currentAttachment(m,a));
+      const attachment=m.attachments.findIndex(a=>a.id===source.id && mediaType(a.kind)==='file' &&
+        (currentAttachment(m,a) || !!source.quoted && !!a.quoted && a.path==='1'));
       if (attachment<0 || (source.size??0)>inputBytes) continue;
+      acceptedQuote ||= !!source.quoted;
       this.add({group:m.groupId,owner:m.userId,sourceIds:[m.id],original:{...source},
         option:{id:token(),format:source.format,attachment,size:source.size,generated:false},expires:this.now()+hour});
     }
+    if (acceptedQuote) this.quoted.add(m);
     const visible=[...this.entries.values()].filter(e=>e.group===m.groupId && e.owner===m.userId &&
       (!m.replyToId || e.sourceIds.includes(m.replyToId) || e.sourceIds.includes(m.id)));
     this.grants.set(m,visible.slice(-8).map(e=>e.option.id));
@@ -68,9 +77,9 @@ export class SessionDocuments {
 
   options(m:Message,triggers:Message[]) {
     this.prune();
-    const attached=triggers.some(hasCurrentDocument);
+    const attached=triggers.some(t=>hasCurrentDocument(t) || this.quoted.has(t));
     if (triggers.at(-1)!==m || !this.grants.has(m) ||
-        triggers.some(t=>t.groupId!==m.groupId || t.userId!==m.userId || !acceptsDocuments(t))) return [];
+        triggers.some(t=>t.groupId!==m.groupId || t.userId!==m.userId || !this.accepts(t))) return [];
     // Only carry forward files actually attached to these turns. A later
     // quote must not hide a new upload or grant an unrelated older one.
     if (attached) {

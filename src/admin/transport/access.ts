@@ -46,6 +46,7 @@ export class ConversationAccess {
   monitoring = false;
   peers: Peer[] = [];
   readonly scopes = new Map<string, ReceiveScope>();
+  private onebotRooms:PeerPolicy[]=[];
   private readonly blocked = new Set<string>();
   private readonly groupNames = new IdleCache<string, { name?: string; refreshAt: number }>(24*hour);
   private readonly index = new Map<string, PeerPolicy>();
@@ -105,6 +106,7 @@ export class ConversationAccess {
       this.suspended ??= { sending: this.sending, monitoring: this.monitoring };
     }
     this.gateway = undefined;
+    this.onebotRooms=[];
     this.groupNames.clear();
     this.scopes.clear();
     this.peers = [];
@@ -114,6 +116,11 @@ export class ConversationAccess {
   setEnabled(mode: 'monitoring' | 'sending', enabled: boolean) {
     this[mode] = enabled;
     if (this.suspended && !enabled) this.suspended[mode] = false;
+  }
+
+  stageOneBotReply(enabled:boolean) {
+    if (!this.official && enabled && this.sendEnabled())
+      this.suspended={sending:true,monitoring:false};
   }
 
   resume() {
@@ -153,12 +160,27 @@ export class ConversationAccess {
     return row.read && !this.blocked.has(row.groupId) && !(this.privateOnly && row.kind === 'group');
   }
 
+  // Only install destinations after the protocol endpoint has proved its
+  // identity. Keep them separate from the saved official QQ grants.
+  setOneBotRooms(destinations:readonly string[]) {
+    this.onebotRooms=destinations.flatMap(groupId=>{
+      const match=/^ob11:\d+:group:(\d+)$/.exec(groupId);
+      if (!match) return [];
+      const key=hash(groupId);
+      return [{kind:'group' as const,id:match[1]!,groupId,key,scope:key.slice(0,12),read:true,requestedReply:false}];
+    });
+  }
+
   canRead(groupId: string) {
+    if (!this.official) return !this.privateOnly && this.onebotRooms.some(r=>r.groupId===groupId) && !this.isBlocked(groupId);
     const row = this.index.get(groupId);
     return this.managed && !!this.gateway && !!row && this.readable(row);
   }
 
   dialogues(includeSuspended = false) {
+    if (!this.official) return this.onebotRooms.filter(row=>this.canRead(row.groupId)).map(row=>({
+      ...row,requestedReply:this.sending,reply:this.allowedReply(row.groupId),name:undefined,
+    }));
     if (!this.managed || (!this.gateway && !(includeSuspended && this.revocationOnly))) return [];
     const send = !!this.gateway && this.canSend();
     return Array.from(this.index.values(), (row) => {
@@ -174,6 +196,7 @@ export class ConversationAccess {
   }
 
   activeGroups() {
+    if (!this.official) return this.dialogues().map(row=>row.groupId);
     return this.knownGroups().filter((id) => this.canRead(id));
   }
 

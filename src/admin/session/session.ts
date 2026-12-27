@@ -1,3 +1,4 @@
+import { sourceKey } from '../../shared/storage.js';
 import { ModelNotices } from './model-notices.js';
 import { SessionDocuments } from '../../harness/documents/store.js';
 import { downloadDocument } from '../../plugin/qq/images.js';
@@ -84,12 +85,16 @@ export class ChatSession {
     );
     this.profiles = new ProfileManager(memoryRoot, config.profileRefresh, models, {
       host: () => this.host,
-      groups: () => access.activeGroups(),
+      groups: () => !access.official && !access.sending ? [] : access.activeGroups(),
       canRead: (group) => access.canRead(group),
       resolveMember:(group,name)=>members.resolveProfile(group,name),
       report: (text) => events.record('log', 'system', text),
       changed: events.changed,
     });
+    this.archive.onHidden=(group,sources)=>{
+      this.options.schedules.withdrawLinked(group,sources);
+      if (access.managed || !access.official) this.profiles.withdrawSources(group,sources);
+    };
     this.inbox = new MessageIngress({
       access,
       events,
@@ -126,7 +131,7 @@ export class ChatSession {
   get audioStats() { return this.media.speech?.snapshot(); }
 
   get voiceEnabled() {
-    return this.options.access.official && (!this.options.content || !!this.options.content.sender('audio')) && !!this.options.voice && this.options.voice.available?.() !== false;
+    return (this.options.access.official || !!this.adapter) && (!this.options.content || !!this.options.content.sender('audio')) && !!this.options.voice && this.options.voice.available?.() !== false;
   }
 
   get live() {
@@ -153,10 +158,13 @@ export class ChatSession {
   withdraw(group:string,id:string,user:string) {
     const {access,contexts,events}=this.options;
     if (!this.host || !(access.official ? access.canRead(group) : this.destinations.includes(group))) return;
-    this.archive.withdraw(group,id);
-    this.stickers.withdraw(group,id);
-    this.host.withdraw(group,id,user);
-    if (access.managed) this.profiles.withdraw(group,id);
+    const archived=this.archive.withdraw(group,id);
+    const removed=this.host.withdraw(group,id,user);
+    for (const source of removed) this.stickers.withdraw(group,source);
+    if (access.managed || !access.official) {
+      const unarchived=[...removed].map(message=>sourceKey(group,message)).filter(key=>!archived?.has(key));
+      this.profiles.withdrawSources(group,unarchived);
+    }
     void contexts?.flush();
     events.record('log','note',gateLabel(group)+' · 收到撤回通知，已停止关联任务。');
   }
@@ -177,6 +185,7 @@ export class ChatSession {
     } = this.options;
     const { official, managed } = access;
     this.destinations = destinations;
+    if (!official) access.setOneBotRooms(destinations);
     this.adapter = adapter;
     const paused = this.paused;
     this.paused = undefined;
@@ -211,7 +220,7 @@ export class ChatSession {
       models,
       drawings,
       tools:this.options.tools,
-      voice: official ? this.options.voice : undefined,
+      voice: this.options.voice,
       canSendMedia:kind=>!this.options.content || !!this.options.content.sender(kind),
       stickers:this.stickers,
       documents:new SessionDocuments(downloadDocument,Date.now,this.options.content),
@@ -221,28 +230,28 @@ export class ChatSession {
       schedules,
       onlineSince: () => connection.onlineSince,
       openHistory: contexts?.open.bind(contexts),
-      profiles: managed ? this.profiles : undefined,
+      profiles: managed || !official ? this.profiles : undefined,
       profileEnabled: (group) => access.canRead(group),
       profileHint: (m) => this.profiles.suggest(m),
       personality: (message) => personality?.permit(message),
       gateOnly: (group) => (access.gateOnly(group) ? gateLabel(group) : undefined),
       canReply,
       canDraw:group=>canReply(group) && (!this.options.content || !!this.options.content.sender('image')),
-      ...research.forSession(official, canReply),
+      ...research.forSession(official || destinations.length>0, canReply),
       repeatImage:
-        official && images
+        images
           ? async (message, signal) => {
               if (canReply(message.groupId) && (!this.options.content || this.options.content.sender('image')))
                 return this.media.repeat(message, signal);
             }
           : undefined,
       inputReady:kind=>{
-        if (!official || !this.options.content?.get(kind)) return;
+        if (!this.options.content?.get(kind)) return;
         return kind==='image' ? !!images?.imageReady() : !!this.media.speech?.enabled();
       },
       detailReady:()=>!!images?.detailReady(),
       inspect:
-        official && images
+        images
           ? async (current, plan, signal) => {
               if (!canReply(current.groupId)) return { status: 'unavailable', basis: '会话不允许回复' };
               if (!images.detailReady()) return { status: 'unavailable', basis: '原图解析器未就绪' };
@@ -268,7 +277,7 @@ export class ChatSession {
   sync() {
     const { access, connection, schedules } = this.options;
     access.sync();
-    if (access.managed) this.profiles.sync();
+    if (access.managed || !access.official) this.profiles.sync();
     if (!this.host || !connection.identity || connection.phase !== 'online') return schedules.bind([],undefined,connection.phase==='retrying');
     const groups = access.official ? access.knownGroups() : this.destinations;
     schedules.bind(

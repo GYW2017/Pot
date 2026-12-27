@@ -16,6 +16,7 @@ export function registerShareCard(tools:MainToolRegistry) {
     },
     execute:({url},ctx)=>{
       const host=lookup(ctx.host);
+      const canonical=shareTarget(url)!.url;
       const view=host.view();
       const name='parse_share_card';
       return {
@@ -23,7 +24,7 @@ export function registerShareCard(tools:MainToolRegistry) {
         run:async (abort,progress)=>{
           host.check(name,abort);
           progress('fetch');
-          const card=await host.ports.readCard!(ctx.groupId,url,abort).catch(error=>{
+          const card=await host.ports.readCard!(ctx.groupId,canonical,abort).catch(error=>{
             host.check(name,abort);
             if (cancelledLookup(error)) throw error;
             return undefined;

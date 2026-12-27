@@ -362,7 +362,7 @@ test('distinguish no search, incomplete search, empty results, failed pages and 
   assert.doesNotMatch(JSON.stringify(logs),/secret/);
 });
 
-test('real WebFetch sockets pin DNS through CONNECT, recheck redirects, respect NO_PROXY and decode bounded pages',
+test('plain HTTP proxying pins general hosts without CONNECT, rechecks redirects, respects NO_PROXY and bounds pages',
   {timeout:5000}, async t=>{
   const proxy=http.createServer();
   const direct=http.createServer((req,res)=>{
@@ -380,63 +380,76 @@ test('real WebFetch sockets pin DNS through CONNECT, recheck redirects, respect 
     process.env[name]=value;
     t.after(()=>{if(old==null)delete process.env[name];else process.env[name]=old;});
   }
-  const hosts=[], connections=[];
+  const hosts=[], forwarded=[];
   t.mock.method(dns,'lookup',async host=>{
     hosts.push(host);
-    const records=[{address:'1.1.1.1',family:4}];
+    if(host==='b23.tv')throw Error('local DNS must not run');
+    const records=[{address:host==='private.example.org'?'127.0.0.1':'1.1.1.1',family:4}];
     if(host==='mixed.example.org')records.push({address:'127.0.0.1',family:4});
     return records;
   });
+  const createConnection=http.Agent.prototype.createConnection;
   t.mock.method(http.Agent.prototype,'createConnection',function(opts){
+    if(opts.host==='127.0.0.1')return createConnection.call(this,opts);
     assert.equal(opts.host,'1.1.1.1');
     return net.connect(direct.address().port,'127.0.0.1');
   });
-  proxy.on('connect',(req,socket)=>{
-    connections.push(req.url);
-    socket.on('error',()=>{});
-    socket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
-    socket.once('data',data=>{
-      const head=data.toString();
-      assert.match(head,/host: docs.example.org/i);
-      const path=head.split(' ')[1];
-      if(path==='/redirect'){
-        socket.end('HTTP/1.1 302 Found\r\nLocation: http://mixed.example.org/private\r\nContent-Length: 0\r\n\r\n');
-        return;
-      }
-      const encoding=path==='/br'?'br':path==='/deflate'?'deflate':'gzip';
-      const zip=encoding==='gzip'?gzipSync:encoding==='br'?brotliCompressSync:deflateSync;
-      const body=zip(path==='/large'?Buffer.alloc(2097153):'文档正文');
-      socket.end(Buffer.concat([Buffer.from('HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=unknown-42\r\nContent-Encoding: '+
-        encoding+'\r\nContent-Length: '+body.length+'\r\n\r\n'),body]));
-    });
+  proxy.on('request',(req,res)=>{
+    forwarded.push(req.url);
+    assert.equal(req.headers.host,req.url.includes('b23.tv')?'b23.tv':
+      req.url.includes(':8080')?'docs.example.org:8080':'docs.example.org');
+    assert.equal(req.headers['proxy-authorization'],undefined);
+    const path=new URL(req.url).pathname;
+    if(path==='/escape'){
+      res.writeHead(302,{location:'http://private.example.org/'}).end();
+      return;
+    }
+    if(path==='/redirect'){
+      res.writeHead(302,{location:'http://mixed.example.org/private'}).end();
+      return;
+    }
+    const encoding=path==='/br'?'br':path==='/deflate'?'deflate':'gzip';
+    const zip=encoding==='gzip'?gzipSync:encoding==='br'?brotliCompressSync:deflateSync;
+    const body=zip(path==='/large'?Buffer.alloc(2097153):'文档正文');
+    res.writeHead(200,{'content-type':'text/plain; charset=unknown-42',
+      'content-encoding':encoding,'content-length':body.length}).end(body);
   });
   const page=path=>webFetch({url:'http://docs.example.org/'+path,timeout:2},signal());
   for(const encoding of ['gzip','br','deflate'])assert.equal((await page(encoding)).content,'文档正文');
   await assert.rejects(page('large'),{code:'WEBFETCH_SIZE'});
   await assert.rejects(page('redirect'),{code:'WEBFETCH_BLOCKED'});
   assert.equal((await webFetch({url:'http://bypass.example.org/'},signal())).content,'direct');
-  assert.deepEqual(connections,Array(5).fill('1.1.1.1:80'));
+  assert.deepEqual(forwarded,[
+    'http://1.1.1.1/gzip','http://1.1.1.1/br','http://1.1.1.1/deflate',
+    'http://1.1.1.1/large','http://1.1.1.1/redirect',
+  ]);
   assert.deepEqual(hosts.slice(-2),['mixed.example.org','bypass.example.org']);
   await webFetch({url:'http://docs.example.org:8080/zip'},signal());
-  assert.equal(connections.at(-1),'1.1.1.1:8080');
+  assert.equal(forwarded.at(-1),'http://1.1.1.1:8080/zip');
   process.env.no_proxy='docs.example.org:8080';
   assert.equal((await webFetch({url:'http://docs.example.org:8080/plain'},signal())).content,'direct');
-  assert.equal(connections.length,6);
+  assert.equal(forwarded.length,6);
+  assert.equal((await webFetch({url:'http://b23.tv/card'},signal())).content,'文档正文');
+  assert.equal(forwarded.at(-1),'http://b23.tv/card');
+  assert.ok(!hosts.includes('b23.tv'));
+  await assert.rejects(webFetch({url:'http://b23.tv/escape'},signal()),{code:'WEBFETCH_BLOCKED'});
+  assert.equal(forwarded.at(-1),'http://b23.tv/escape');
+  assert.equal(hosts.at(-1),'private.example.org');
 });
 
 test('HTTPS through a local WebFetch proxy preserves TLS SNI and Host without forwarding proxy credentials',
   {timeout:5000},async t=>{
+  let expectedSite='docs.example.org',expectedConnect='1.1.1.1',nextPort='443';
   const fixture=await localTls(t,(req,res)=>{
-    assert.equal(req.socket.servername,'docs.example.org');
-    assert.equal(req.headers.host,req.url==='/alt'?'docs.example.org:8443':'docs.example.org');
+    assert.equal(req.socket.servername,expectedSite);
+    assert.equal(req.headers.host,nextPort==='8443'?expectedSite+':8443':expectedSite);
     assert.equal(req.headers['proxy-authorization'],undefined);
     res.writeHead(200,{'content-type':'text/plain'}).end('trusted page');
   });
   if(!fixture)return;
   const proxy=http.createServer();
-  let nextPort='443';
   proxy.on('connect',(req,client)=>{
-    assert.equal(req.url,nextPort==='8443'?'1.1.1.1:8443':'1.1.1.1:443');
+    assert.equal(req.url,expectedConnect+':'+nextPort);
     assert.ok(req.headers['proxy-authorization']);
     const upstream=net.connect(fixture.server.address().port,'127.0.0.1',()=>{
       client.write('HTTP/1.1 200 Connection Established\r\n\r\n');
@@ -453,15 +466,22 @@ test('HTTPS through a local WebFetch proxy preserves TLS SNI and Host without fo
     process.env[name]=value;
     t.after(()=>{if(old==null)delete process.env[name];else process.env[name]=old;});
   }
-  t.mock.method(dns,'lookup',async()=>[{family:4,address:'1.1.1.1'}]);
+  t.mock.method(dns,'lookup',async host=>{
+    if(host==='publish.x.com')throw Error('local DNS must not run');
+    return [{family:4,address:'1.1.1.1'}];
+  });
   const connect=tls.connect;
-  const mocked=t.mock.method(tls,'connect',options=>connect({...options,ca:fixture.ca}));
+  const mocked=t.mock.method(tls,'connect',options=>connect({...options,ca:fixture.ca,
+    checkServerIdentity:()=>undefined}));
   syncBuiltinESMExports();
   t.after(()=>{mocked.mock.restore();syncBuiltinESMExports();});
   const result=await webFetch({url:'https://docs.example.org/test',timeout:2},signal());
   assert.equal(result.content,'trusted page');
   nextPort='8443';
   assert.equal((await webFetch({url:'https://docs.example.org:8443/alt',timeout:2},signal())).content,'trusted page');
+  expectedSite=expectedConnect='publish.x.com';nextPort='443';
+  assert.equal((await webFetch({url:'https://publish.x.com/oembed',timeout:2},signal())).content,'trusted page');
+  expectedSite='docs.example.org';
   const socks=net.createServer(socket=>{
     socket.once('data',()=>{
       socket.write(Buffer.from([5,0]));
@@ -486,6 +506,7 @@ test('HTTPS through a local WebFetch proxy preserves TLS SNI and Host without fo
 test('ALL_PROXY SOCKS5 keeps the checked address and HTTP host, and rejects private destinations',
   {timeout:5000}, async t=>{
   const requests=[],sockets=new Set();
+  let expectedHost='docs.example.org';
   const server=net.createServer(socket=>{
     sockets.add(socket);
     socket.on('close',()=>sockets.delete(socket));
@@ -497,7 +518,7 @@ test('ALL_PROXY SOCKS5 keeps the checked address and HTTP host, and rejects priv
         requests.push([...destination]);
         socket.write(Buffer.from([5,0,0,1,127,0,0,1,0,80]));
         socket.once('data',data=>{
-          assert.match(data.toString(),/host: docs.example.org/i);
+          assert.match(data.toString(),new RegExp('host: '+expectedHost,'i'));
           assert.doesNotMatch(data.toString(),/proxy-authorization/i);
           if (data.toString().startsWith('GET /redirect ')) {
             socket.end('HTTP/1.1 302 Found\r\nLocation: http://private.example.org/\r\nContent-Length: 1\r\n\r\nx');
@@ -516,7 +537,10 @@ test('ALL_PROXY SOCKS5 keeps the checked address and HTTP host, and rejects priv
     delete process.env[key];
     t.after(()=>{if(old==null)delete process.env[key];else process.env[key]=old;});
   }
-  t.mock.method(dns,'lookup',async host=>[{family:4,address:host==='docs.example.org'?'1.1.1.1':'127.0.0.1'}]);
+  t.mock.method(dns,'lookup',async host=>{
+    if(host==='x.com')throw Error('local DNS must not run');
+    return [{family:4,address:host==='docs.example.org'?'1.1.1.1':'127.0.0.1'}];
+  });
   const page=(host,path='/')=>webFetch({url:'http://'+host+path,timeout:2},signal());
   for(const protocol of ['socks5','socks5h']){
     process.env.ALL_PROXY=protocol+'://127.0.0.1:'+server.address().port;
@@ -524,10 +548,18 @@ test('ALL_PROXY SOCKS5 keeps the checked address and HTTP host, and rejects priv
     assert.equal(result.content,'socks!');
     await assert.rejects(page('private.example.org'),{code:'WEBFETCH_BLOCKED'});
   }
+  expectedHost='x.com';
+  process.env.ALL_PROXY='socks5h://127.0.0.1:'+server.address().port;
+  assert.equal((await page('x.com')).content,'socks!');
+  expectedHost='docs.example.org';
   await assert.rejects(page('docs.example.org','/redirect'),{code:'WEBFETCH_BLOCKED'});
   process.env.ALL_PROXY='socks4://127.0.0.1:'+server.address().port;
   await assert.rejects(page('docs.example.org'),{code:'WEBFETCH_PROXY'});
-  assert.deepEqual(requests,Array(3).fill([5,1,0,1,1,1,1,1,0,80]));
+  assert.deepEqual(requests,[
+    ...Array(2).fill([5,1,0,1,1,1,1,1,0,80]),
+    [5,1,0,3,5,120,46,99,111,109,0,80],
+    [5,1,0,1,1,1,1,1,0,80],
+  ]);
 });
 
 test('only supported alternate ports and literal public documentation filters pass URL checks',async()=>{

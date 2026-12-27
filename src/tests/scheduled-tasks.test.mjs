@@ -725,3 +725,34 @@ for (const stage of ['arm','tick','pause']) test('schedule storage recovery with
     assert.equal(sent.length,stage==='pause'?0:1);
   } finally {db.close();}
 });
+
+test('archive recall cancels another speaker’s retimed frozen prompt after restart but not the same ID in another room',async t=>{
+  const {GroupArchive}=await import('../../bin/harness/group-archive.js');
+  const root=workspace(t),file=join(root,'schedule.sqlite');
+  t.mock.timers.enable({apis:['Date','setTimeout'],now:start});
+  const other='qq:123:group:other',sent=[];
+  const run=async job=>{sent.push([job.groupId,job.text]);};
+  const first=new ScheduledTasks(file);
+  const archive=new GroupArchive(root,()=>true,()=>assert.fail());
+  t.after(()=>archive.close());
+  first.bind([room,other],run);
+  const child=sender('child',{userId:'bob',replyToId:'middle',text:'定时查天气',attachments:[]});
+  archive.receive(sender('root',{text:'地点',attachments:[]}));
+  archive.receive(sender('middle',{text:'引用',attachments:[],replyToId:'root'}));
+  archive.receive(child);
+  const created=first.invoke(child,create({afterSeconds:10},'agent','天气'));
+  assert.ok(created.id);
+  first.invoke(sender('edit',{userId:'bob'}),{...op('update',created.id),when:{afterSeconds:15}});
+  first.invoke({...child,groupId:other},create({afterSeconds:10},'agent','另一个群'));
+  await first.close();
+  archive.close();
+  const reopened=new ScheduledTasks(file);
+  t.after(()=>reopened.close());
+  reopened.bind([room,other],run);
+  archive.onHidden=(g,sources)=>reopened.withdrawLinked(g,sources);
+  archive.withdraw(room,'root');
+  t.mock.timers.tick(20000);
+  await reopened.idle();
+  assert.deepEqual(sent,[[other,'另一个群']]);
+  assert.equal(reopened.snapshot().rows.find(r=>r.id===created.id).status,'cancelled');
+});

@@ -1410,3 +1410,17 @@ test('opaque voice and video alone do not add empty member profile events',t=>{
   assert.ok(store.append({...input('typed'),attachments:[{id:'a',kind:'voice'}]},undefined,now));
   assert.equal(store.detail(key).pending,1);
 });
+
+test('a cascaded recall erases pending events and rejects each affected member’s in-flight profile work',t=>{
+  const store=new GroupProfiles(profileDir(),group,6,7);
+  t.after(()=>store.close());
+  const bob=memberKey(group,'bob');
+  store.append(input(1,'不应记下的引用'),undefined,now);
+  store.append(input(2,'另一位成员的引用','bob'),undefined,now);
+  store.append(input(3,'正常内容','bob'),undefined,now);
+  const workA=store.prepare(key,now+six),workB=store.prepare(bob,now+six);
+  const keys=store.withdrawSources(['1','2'].map(id=>sourceKey(group,id)));
+  assert.deepEqual(new Set(keys),new Set([key,bob]));
+  for(const work of [workA,workB]) assert.equal(store.commit(work,result(),now+six),'stale');
+  assert.deepEqual(store.db.prepare('SELECT body FROM events ORDER BY rowid').all().map(r=>r.body),['','','正常内容']);
+});

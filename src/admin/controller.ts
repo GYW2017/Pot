@@ -20,6 +20,7 @@ import { drawingActions, personalityActions, profileActions, settingsActions } f
 import type { ImageCache } from './images.js';
 import { MemberDirectory } from './members.js';
 import type { ModelContexts } from './model-contexts.js';
+import type { OneBotHandoff } from './runtime/ipc.js';
 import { OneBotConnection } from './transport/onebot.js';
 import { PersonalityUpdates } from './personality.js';
 import { QQConnection } from './transport/qq.js';
@@ -155,10 +156,10 @@ export class Controller {
       schedules: this.schedules,
       research: this.research,
     });
-    this.stopWatchingModels=models.onAvailability(({provider,code,retryInMs})=>{
+    this.stopWatchingModels=models.onAvailability(({provider,model,code,retryInMs})=>{
       if (this.closing) return;
       this.chat.sync();
-      events.record('log',retryInMs ? 'error' : 'system',provider+' · '+code+
+      events.record('log',retryInMs ? 'error' : 'system',provider+(model?'/'+model:'')+' · '+code+
         (retryInMs ? ' · 暂停 '+Math.ceil(retryInMs/1000)+' 秒，之后按需再试。' : ' · 等待下次请求验证恢复。'));
     });
     const link: TransportContext = {
@@ -215,7 +216,9 @@ export class Controller {
     return this.chat.profiles;
   }
 
-  restore(startup = true) {
+  restore(startup = true, session?:OneBotHandoff, publish?:(session?:OneBotHandoff)=>void) {
+    if (publish) this.onebot.handoff=publish;
+    if (session) return this.onebot.restore(session);
     this.qq.restore(startup);
   }
   accepts(auth: string | undefined) {
@@ -245,7 +248,7 @@ export class Controller {
     );
   }
 
-  async action(name: string, body: unknown, deadline?:number) {
+  async action(name: string, body: unknown, deadline?:number, commandId?:number) {
     const handler = this.handlers.get(name);
     if (!handler) throw new InputError('未知操作。');
     if (this.closing) throw new InputError('服务正在关闭。');
@@ -255,6 +258,7 @@ export class Controller {
       while (this.connection.phase === 'disconnecting' && this.cleanups.size) await Promise.all(this.cleanups);
       if (this.closing) throw new InputError('服务正在关闭。');
       await handler(body,deadline);
+      if (!this.access.official && (name==='connect' || name==='send-mode')) this.onebot.publish(commandId);
     });
     this.mutations = result.catch(() => {});
     await result;
@@ -304,7 +308,7 @@ export class Controller {
     this.resume = resume;
     this.connection.stop(reason, resume ? 'retrying' : 'disconnecting');
     this.qq.close();
-    this.onebot.close();
+    this.onebot.close(!!resume || this.closing);
     this.access.disconnect(!!resume);
     const stopped = this.chat.stop(!!resume);
     this.events.record('log', reason ? 'error' : 'system', reason || '已停止连接。');

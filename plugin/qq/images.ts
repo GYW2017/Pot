@@ -20,7 +20,13 @@ export function downloadAudio(source:import('../../shared/audio.js').AudioSource
 }
 
 export function downloadDocument(source:DocumentSource,signal:AbortSignal) {
-  return download(source,signal,inputBytes);
+  if (source.load) return source.load(signal).then(bytes=>{
+    signal.throwIfAborted();
+    if (!Buffer.isBuffer(bytes) || !bytes.length || bytes.length>inputBytes) throw new Error('IMAGE_SIZE');
+    return bytes;
+  });
+  if (!source.url) throw new Error('IMAGE_URL');
+  return download({...source,url:source.url},signal,inputBytes);
 }
 
 async function download(source:QQImage,signal:AbortSignal,limit:number) {

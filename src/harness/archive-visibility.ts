@@ -10,9 +10,10 @@ function exclude(db:DatabaseSync,root?:string) {
   const update=db.prepare(`WITH RECURSIVE hidden(id) AS (
     ${seeds}
     UNION SELECT m.id FROM messages m JOIN hidden h ON m.reply=h.id
-  ) UPDATE messages SET model_hidden=1 WHERE model_hidden=0 AND id IN (SELECT id FROM hidden)`);
-  if (root===undefined) update.run();
-  else update.run(root);
+  ) UPDATE messages SET model_hidden=1 WHERE model_hidden=0 AND id IN (SELECT id FROM hidden)
+    ${root===undefined ? '' : 'RETURNING id'}`);
+  if (root===undefined) { update.run();return []; }
+  return update.all(root).map(row=>String(row.id));
 }
 
 export function installVisibility(db:DatabaseSync) {
@@ -38,9 +39,8 @@ export function inheritVisibility(db:DatabaseSync,id:string,parent:string) {
   const hidden=db.prepare(`SELECT 1 FROM messages WHERE id=? AND model_hidden=1
     UNION ALL SELECT 1 FROM archive_receipts WHERE id=? AND withdrawn=1
       AND (expires IS NULL OR expires>unixepoch()) LIMIT 1`).get(parent,parent);
-  if (!hidden) return false;
-  exclude(db,id);
-  return true;
+  if (!hidden) return;
+  return exclude(db,id);
 }
 
 export function recordWithdrawal(db:DatabaseSync,id:string) {
@@ -48,7 +48,8 @@ export function recordWithdrawal(db:DatabaseSync,id:string) {
   try {
     db.prepare('INSERT OR REPLACE INTO archive_receipts VALUES(?,1,'+
       'CASE WHEN EXISTS(SELECT 1 FROM messages WHERE id=?) THEN NULL ELSE unixepoch()+604800 END)').run(id,id);
-    exclude(db,id);
+    const removed=exclude(db,id);
     db.exec('COMMIT');
+    return removed;
   } catch (error) { db.exec('ROLLBACK'); throw error; }
 }

@@ -240,14 +240,16 @@ export class StickerLibrary implements StickerProvider {
     if (this.closed) throw new InputError('图库正在关闭。');
     // A legacy placeholder may still be disabled or starred before retagging.
     if (this.index.find(scope,digest)?.tags!==tags) checkTags(tags);
-    this.index.update(scope,digest,tags,favorite,enabled);
+    this.index.update(scope,digest,tags,favorite,enabled,this.now());
     this.notify(scope);
   }
 
   list(scope:string,query='',offset=0) {
     const rows=this.index.list(scope,query,offset,this.now());
     return {items:rows.slice(0,24).map(row=>({
-      ...row,needsTags:!keywords(row.tags).length || undefined,expires:(row.lastUsed ?? row.created)+unusedMs,
+      ...row,needsTags:!keywords(row.tags).length || undefined,
+      expires:row.scope==='global' || row.favorite || !row.enabled ? undefined :
+        Math.max(row.lastUsed??0,row.retentionAt??row.created)+unusedMs,
     })),more:rows.length>24};
   }
 
@@ -255,7 +257,7 @@ export class StickerLibrary implements StickerProvider {
     const current=()=>{
       if (this.closed) return;
       const row=this.index.find(scope,digest);
-      if (row && (row.lastUsed ?? row.created)>this.now()-unusedMs) return row;
+      if (row && this.index.retained(row,this.now())) return row;
     };
     const row=current();
     if (!row) return;
@@ -277,7 +279,7 @@ export class StickerLibrary implements StickerProvider {
       .map(item=>({key:sourceKey(group,item.id),digest:item.digest}));
     const record=()=>{
       try {
-        const scope=hash(group),cutoff=this.now()-unusedMs;
+        const scope=hash(group);
         const digests=new Set<string>();
         for (const source of sources) {
           const local=this.index.bySource(source.key);
@@ -288,7 +290,7 @@ export class StickerLibrary implements StickerProvider {
         // then the shared library. Never inspect another room's grants.
         for (const owner of [scope,'global']) for (const digest of digests) {
           const row=this.index.find(owner,digest);
-          if (row?.enabled && (row.lastUsed ?? row.created)>cutoff) return this.used(scope,row);
+          if (row?.enabled && this.index.retained(row,this.now())) return this.used(scope,row);
         }
       } catch {this.warn();}
     };
@@ -331,7 +333,7 @@ export class StickerLibrary implements StickerProvider {
         if (!this.available(group)) return false;
         const current=this.index.find(row.scope,row.digest);
         return !!current?.enabled && current.created===row.created && current.tags===row.tags &&
-          (current.lastUsed ?? current.created)>this.now()-unusedMs;
+          this.index.retained(current,this.now());
       };
       try {
         const data=await forDelivery(await this.files.read(row.digest,row.format));

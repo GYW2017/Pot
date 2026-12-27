@@ -4,9 +4,10 @@ import { WebSocket } from 'ws';
 import { z } from 'zod';
 import { qqAgent } from '../../network/qq.js';
 import { OneBot } from '../../plugin/onebot11/index.js';
-import { account, settings } from '../../plugin/onebot11/codec.js';
+import { account, oneBotMaxPayload, settings } from '../../plugin/onebot11/codec.js';
 import { InputError, type Identity, type History } from './lifecycle.js';
-import { atomicText } from '../../shared/storage.js';
+import type { OneBotHandoff } from '../runtime/ipc.js';
+import { atomicText, hash } from '../../shared/storage.js';
 
 const ids = z
   .array(account)
@@ -53,6 +54,9 @@ export class OneBotConnection {
   private socket?: WebSocket;
   private timer?: NodeJS.Timeout;
   private onebot?: OneBotSession;
+  private persisted=false;
+  private grant=0;
+  handoff?:(session?:OneBotHandoff)=>void;
   prefs: z.infer<typeof options>;
 
   constructor(
@@ -65,10 +69,35 @@ export class OneBotConnection {
       this.prefs = existsSync(file)
         ? options.parse(JSON.parse(readFileSync(file,'utf8')))
         : fallback;
+      this.persisted=existsSync(file);
     } catch {
       this.prefs=fallback;
       this.link.events.record('log','error','OneBot 本机配置无法读取，已保留原文件并暂用默认设置。');
     }
+  }
+
+  publish(commandId?:number) {
+    if (commandId!==undefined) this.grant=commandId;
+    const state=this.onebot;
+    if (!state || !this.handoff) return;
+    const {access}=this.link;
+    this.handoff({grant:this.grant,token:state.token,binding:hash(JSON.stringify(this.prefs)),user:state.user,
+      sending:!!state.user && (access.sending || access.suspendedSending)});
+  }
+
+  restore(saved:OneBotHandoff) {
+    this.link.state.requireIdle();
+    if (!this.persisted || hash(JSON.stringify(this.prefs))!==saved.binding ||
+        (this.prefs.mode==='reverse' && !saved.token)) {
+      this.handoff?.();
+      this.link.events.record('log','error','OneBot 配置已变更，请重新确认连接。');
+      return;
+    }
+    this.link.access.official=false;
+    this.grant=saved.grant;
+    this.onebot={token:saved.token,user:saved.user,attempt:0};
+    this.link.access.stageOneBotReply(!!saved.user && saved.sending);
+    this.connectOneBot();
   }
 
   configure(body: unknown, start: boolean) {
@@ -81,6 +110,7 @@ export class OneBotConnection {
     atomicText(this.file, JSON.stringify(config, null, 2) + '\n');
     this.link.access.official = false;
     this.prefs = config;
+    this.persisted=true;
     this.link.events.record('log', 'system', '接入配置已保存，令牌未写入文件。');
     if (!start) {
       this.link.state.stop('');
@@ -90,7 +120,8 @@ export class OneBotConnection {
     this.connectOneBot();
   }
 
-  close() {
+  close(preserve=false) {
+    if (!preserve) this.handoff?.();
     clearTimeout(this.timer);
     const socket = this.socket;
     this.socket = undefined;
@@ -114,7 +145,7 @@ export class OneBotConnection {
       new WebSocket(url, {
         agent: qqAgent(url),
         handshakeTimeout: 6000,
-        maxPayload: 131072,
+        maxPayload: oneBotMaxPayload,
         perMessageDeflate: false,
         headers: token ? { Authorization: 'Bearer ' + token } : {},
       }),
@@ -183,7 +214,9 @@ export class OneBotConnection {
         if (frame?.status !== 'ok' || frame.retcode !== 0)
           return fail('协议端拒绝账号检查，请确认已登录。', false);
         if (frame.echo === 'get_status') {
-          if (frame.data?.online !== true) return fail('协议端报告账号未上线，请先在协议端登录。');
+          const {online:statusOnline,good}=frame.data ?? {};
+          if (statusOnline!==true && !(statusOnline==null && good===true))
+            return fail('协议端报告账号未上线，请先在协议端登录。');
           online = true;
         } else {
           const result = account.safeParse(String(frame.data?.user_id));
@@ -196,8 +229,10 @@ export class OneBotConnection {
         clearTimeout(this.timer);
         socket.off('message', read);
 
+        session.user=identity.id;
         this.link.state.online(identity);
         this.link.access.resume();
+        this.publish();
         this.link.events.record(
           'log',
           'system',
@@ -206,12 +241,16 @@ export class OneBotConnection {
         const adapter = OneBot.attach(
           { ...this.prefs, selfId: identity.id },
           socket,
-          (m,documents) => {
-            if (this.socket === socket) this.link.chat.receive(m,undefined,documents && {documents});
+          (m,documents,images,sender) => {
+            if (this.socket === socket) this.link.chat.receive(m,images,{...sender,...(documents && {documents})});
           },
           () => fail('协议端报告账号已离线。'),
           (group,id,user)=>{
             if (this.socket===socket) this.link.chat.withdraw(group,id,user);
+          },
+          code=>{
+            if (this.socket===socket && code==='CQ_STRING') this.link.events.record('log','error',
+              'OneBot 使用了 CQ 码字符串上报，含媒体或 @ 的消息已跳过。请将 message_post_format 改为 array。');
           },
         );
 

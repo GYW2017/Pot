@@ -1,3 +1,4 @@
+import { sourceKey } from '../shared/storage.js';
 import { openDatabase } from './sqlite.js';
 import {createHash,randomBytes} from 'node:crypto';
 import {existsSync,mkdirSync} from 'node:fs';
@@ -66,6 +67,8 @@ export class ScheduledTasks {
         CREATE INDEX IF NOT EXISTS jobs_owner ON jobs(scope,owner);
         CREATE TABLE IF NOT EXISTS receipts(event TEXT PRIMARY KEY,created INTEGER NOT NULL,job TEXT NOT NULL);`);
       const columns=db.prepare('PRAGMA table_info(jobs)').all().map(row=>row.name);
+      if (!columns.includes('archive_source')) db.exec('ALTER TABLE jobs ADD COLUMN archive_source TEXT');
+      if (!columns.includes('prompt_archive_source')) db.exec('ALTER TABLE jobs ADD COLUMN prompt_archive_source TEXT');
       if (!columns.includes('prompt_source')) db.exec('ALTER TABLE jobs ADD COLUMN prompt_source TEXT');
       if (!columns.includes('prompt')) db.exec('ALTER TABLE jobs ADD COLUMN prompt TEXT');
       if (!columns.includes('source')) db.exec('ALTER TABLE jobs ADD COLUMN source TEXT');
@@ -111,6 +114,32 @@ export class ScheduledTasks {
         .get(Date.now(),scope,owner,source,source);
       if (!row) return;
       this.running.get(String(row.id))?.controller.abort();
+      this.notify();
+      this.arm();
+    } catch { this.storageError(); }
+  }
+
+  // Only trusted recall paths pass scoped IDs, never model arguments. Keep
+  // the source of frozen instructions even after another message retimes them.
+  withdrawLinked(group:string,sources:readonly string[],liveIds:readonly string[]=[]) {
+    if (!sources.length || (!this.db && !existsSync(this.file))) return;
+    const scope=hash(group);
+    try {
+      const db=this.open();
+      const keys=JSON.stringify(sources);
+      const legacy=new Set<string>();
+      if (liveIds.length) {
+        for (const row of db.prepare('SELECT DISTINCT owner FROM jobs WHERE scope=? AND (archive_source IS NULL OR (prompt IS NOT NULL AND prompt_archive_source IS NULL))').all(scope))
+          for (const id of liveIds) legacy.add(hash(scope,String(row.owner),id));
+      }
+      const previous=JSON.stringify([...legacy]);
+      const rows=db.prepare(`UPDATE jobs SET due=NULL,status='cancelled',last=?,body='',prompt=NULL,result=NULL,reply=NULL
+        WHERE scope=? AND status<>'cancelled' AND (archive_source IN (SELECT value FROM json_each(?))
+        OR prompt_archive_source IN (SELECT value FROM json_each(?))
+        OR source IN (SELECT value FROM json_each(?)) OR prompt_source IN (SELECT value FROM json_each(?)))
+        RETURNING id`).all(Date.now(),scope,keys,keys,previous,previous);
+      if (!rows.length) return;
+      for (const row of rows) this.running.get(String(row.id))?.controller.abort();
       this.notify();
       this.arm();
     } catch { this.storageError(); }
@@ -239,9 +268,12 @@ export class ScheduledTasks {
           response=report((row?'改好啦，':'记下啦，')+detail+'，'+(kind==='agent'?'我会处理':'我会提醒你')+'「'+clean(body)+'」',{id,due,repeat,committed:true});
         }
         if (tool.action!=='cancel') {
+          const key=sourceKey(sender.groupId,sender.id);
           db.prepare('UPDATE jobs SET prompt_source=CASE WHEN prompt IS NULL THEN NULL '+
-            'WHEN ? THEN ? ELSE coalesce(prompt_source,source) END,source=? WHERE id=?')
-            .run(Number(!!tool.prompt),event,event,id);
+            'WHEN ? THEN ? ELSE coalesce(prompt_source,source) END,source=?,'+
+            'prompt_archive_source=CASE WHEN ? THEN ? ELSE coalesce(prompt_archive_source,archive_source) END,'+
+            'archive_source=? WHERE id=?')
+            .run(Number(!!tool.prompt),event,event,Number(!!(tool.prompt || tool.text)),key,key,id);
         }
         db.prepare('INSERT INTO receipts VALUES(?,?,?)').run(event,now,id);
         db.exec('COMMIT');

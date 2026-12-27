@@ -51,6 +51,8 @@ function encode(message: Message, seq: number, text = message.text, minimal = fa
     senderName: minimal ? undefined : message.senderName,
     timestamp: minimal ? undefined : timestamp,
     isSelf: message.isSelf || undefined,
+    repliesToBot: message.repliesToBot,
+    mentionedBot: message.mentionedBot || undefined,
     unresolvedQuote: message.unresolvedQuote,
     replyToId: minimal ? undefined : reply,
     embedded: minimal ? undefined : message.embedded,

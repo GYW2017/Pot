@@ -41,7 +41,7 @@ export const mentionBonus = 1;
 export function requiresAnswer(turn: Turn, reason?: Decision['reason']) {
   return reason === '直接请求' ||
     turn.triggers.some(m => m.explicit || channelFor(m.groupId).scopeKind==='private') ||
-    (turn.kind === 'direct' && !turn.triggers.some(m => m.mentionedBot));
+    (turn.kind === 'direct' && !turn.triggers.some(m => m.mentionedBot || m.repliesToBot));
 }
 
 export function considersReply(turn: Turn, decision: Decision) {

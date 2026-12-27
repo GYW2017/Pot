@@ -1,5 +1,6 @@
 import { fork, type ChildProcess } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { forceKill } from './process-tree.js';
 
 type ControlMessage =
   | {type:'control-listening';port:number}
@@ -31,13 +32,13 @@ function requestStop(target:ChildProcess,drain:boolean) {
   clearTimeout(deadline);
   // Keep this protocol and budget independent of the replaceable Control's
   // IPC module. A graceful replacement reports control-stopped first.
-  deadline=setTimeout(()=>target.kill('SIGKILL'),drain ? 36_000 : 14_000);
+  deadline=setTimeout(()=>forceKill(target),drain ? 36_000 : 14_000);
   try {
     if(target.connected) target.send({type:'shutdown-control',drain},error=>{
-      if(error)target.kill('SIGKILL');
+      if(error)forceKill(target);
     });
     else target.kill('SIGTERM');
-  } catch {target.kill('SIGKILL');}
+  } catch {forceKill(target);}
 }
 
 function launch() {
@@ -87,7 +88,7 @@ function launch() {
 }
 
 function stop() {
-  if(stopping){child?.kill('SIGKILL');return;}
+  if(stopping && child){forceKill(child);return;}
   stopping=true;
   replacing=false;
   if(child)requestStop(child,false);

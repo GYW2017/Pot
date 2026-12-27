@@ -7,14 +7,21 @@ import { silk,unpack } from './voice.js';
 const limit=60*16000*2;
 const invalid=()=>Error('Invalid speech recording.');
 async function decodeSilk(bytes:Buffer,signal:AbortSignal) {
+  // Give the decoder its own exact backing store. Transferring a slice of the
+  // gateway buffer could detach unrelated data retained by the caller.
+  const input=Uint8Array.from(silk(bytes));
   const worker=new Worker(new URL('./voice-decoder.js',import.meta.url),{
-    workerData:silk(bytes),execArgv:[],env:{},
+    workerData:{input,limit},transferList:[input.buffer],execArgv:[],env:{},
+    resourceLimits:{maxOldGenerationSizeMb:64,maxYoungGenerationSizeMb:8,stackSizeMb:2},
+    stdout:true,stderr:true,
   });
+  worker.stdout.resume();worker.stderr.resume();
   try {
     return await untilAborted(signal,()=>new Promise<Buffer>((resolve,reject)=>{
-      worker.once('message',data=>resolve(Buffer.from(data)));
+      worker.once('message',data=>data instanceof Uint8Array && data.byteLength<=limit
+        ? resolve(Buffer.from(data.buffer,data.byteOffset,data.byteLength)) : reject(invalid()));
       worker.once('exit',()=>reject(invalid()));
-      worker.once('error',reject);
+      worker.once('error',()=>reject(invalid()));
     }));
   } finally { await worker.terminate(); }
 }

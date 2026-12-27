@@ -10,7 +10,7 @@ const labels:Partial<Record<IncomingSegment['type'],string>>={quote:'〔引用�
 
 // All parsers in a single envelope share the same budgets. Traversing a
 // nested element cannot create a new trigger, routing identity or grant.
-export function parseContent(id:string, root:Element) {
+export function parseContent(id:string, root:Element,owner?:string) {
   const media=new Attachments(id);
   const embedded:EmbeddedMessage[]=[];
   const segments:IncomingSegment[]=[];
@@ -72,9 +72,11 @@ export function parseContent(id:string, root:Element) {
         offset=Math.max(offset,Number(head));
       }
     }
+    const quotedOwner=item.author?.member_openid ?? item.author?.user_openid;
+    const trustedQuote=inQuote && path==='1' && !!owner && quotedOwner===owner && !item.author?.bot;
     for (const raw of item.attachments ?? []) {
       if (media.clipped) break;
-      const segment=media.add(raw,path,inQuote ? 'quoted' : historical ?? 'author',!!bundle);
+      const segment=media.add(raw,path,inQuote ? 'quoted' : historical ?? 'author',!!bundle,trustedQuote);
       if (segment) segments.push(segment);
     }
     for (const [index,raw] of (item.msg_elements ?? []).entries()) {
@@ -91,11 +93,12 @@ export function parseContent(id:string, root:Element) {
   // A parallel upload is current only in an unambiguous parallel envelope.
   if (media.documents.length && embedded.some(row=>row.kind!=='parallel')) {
     const nested=new Set(media.assets.filter(a=>a.path).map(a=>a.id));
+    const trusted=new Set(media.documents.filter(d=>d.quoted).map(d=>d.id));
     for (const doc of media.documents) {
       if (!nested.has(doc.id)) continue;
-      media.assets.find(a=>a.id===doc.id)!.description='嵌套文件不支持解析';
+      if (!trusted.has(doc.id)) media.assets.find(a=>a.id===doc.id)!.description='嵌套文件不支持解析';
     }
-    media.documents.splice(0,media.documents.length,...media.documents.filter(d=>!nested.has(d.id)));
+    media.documents.splice(0,media.documents.length,...media.documents.filter(d=>d.quoted || !nested.has(d.id)));
   }
   const fallback=type==='text' && !embedded.length ? '' : labels[type] ?? '';
   return {text:text || fallback,type,segments,embedded,media,clipped:clipped || media.clipped};

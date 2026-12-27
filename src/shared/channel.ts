@@ -11,7 +11,7 @@ export interface ChannelCapabilities {
 
 function scope(scopeKind:ChannelCapabilities['scopeKind'], official=false):ChannelCapabilities {
   return Object.freeze({
-    scopeKind,voice:official,repeat:official && scopeKind==='group',maskSender:official,
+    scopeKind,voice:scopeKind!=='unknown',repeat:scopeKind==='group',maskSender:official,
     passiveWindowMs:official ? (scopeKind==='group' ? 300_000 : 3_600_000) : undefined,
   });
 }
@@ -101,6 +101,7 @@ export const messageSchema = z.strictObject({
   // The inbound trigger behind a quoted, confirmed bot reply. Host routing only.
   quoteSourceId: messageId.optional(),
   mentionTarget:z.literal(true).optional(),
+  repliesToBot:z.literal(true).optional(),
   mentionedBot: z.boolean().default(false), explicit: z.boolean().default(false),
   isSelf: z.boolean().default(false), attachments: z.array(asset).max(32).default([]),
 })

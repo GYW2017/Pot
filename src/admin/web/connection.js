@@ -19,7 +19,7 @@ export function connectionPanel({ act, poll }, { peerTitle, scopeTitle }) {
     $('url').readOnly = reverse;
     $('copy').hidden = !reverse;
     $('urlLabel').textContent = reverse ? '本机接收地址' : '协议端地址';
-    $('optional').textContent = reverse ? '必填 · 与协议端设置一致' : '可选 · 仅本次连接使用';
+    $('optional').textContent = reverse ? '必填 · 与协议端设置一致' : '可选 · 仅在内存中保留';
     connectionView();
   }
 
@@ -340,16 +340,17 @@ export function connectionPanel({ act, poll }, { peerTitle, scopeTitle }) {
           : '仅接收，请检查模型开关、密钥和余额。';
     if (data.managed && data.modelReady)
       $('liveHint').textContent='读取与回复按会话独立控制。只读会话仍更新画像。';
+    const pauses=data.modelPauses ?? [];
+    const reason={
+      AUTH_FAILED:'认证失败',NO_KEY:'缺少凭据',INSUFFICIENT_BALANCE:'余额不足',
+      RATE_LIMITED:'请求限流',NETWORK_ERROR:'网络连接失败',PROVIDER_ERROR:'服务暂不可用',
+    };
+    const hints=pauses.map(p=>p.provider+(p.model?'/'+p.model:'')+' · '+
+      (reason[p.code] ?? '暂停')+' · '+stamp(p.retryAt)+' 后按需再试');
     if (!data.modelReady) {
-      const pauses=data.modelPauses ?? [];
-      const reason={
-        AUTH_FAILED:'认证失败',NO_KEY:'缺少凭据',INSUFFICIENT_BALANCE:'余额不足',
-        RATE_LIMITED:'请求限流',NETWORK_ERROR:'网络连接失败',PROVIDER_ERROR:'服务暂不可用',
-      };
-      const hints=pauses.map(p=>p.provider+' · '+(reason[p.code] ?? '暂停')+' · '+stamp(p.retryAt)+' 后按需再试');
       $('liveHint').textContent=data.modelRecovering ? 'Pi 连接中断，正在自动恢复。' :
         hints.length ? hints.join('。') :
         data.profile==='pi' ? '模型未就绪，请检查 Pi 登录与模型设置。' : '模型未就绪，请检查模型开关、密钥和余额。';
-    }
+    } else if(hints.length) $('liveHint').textContent+=' 局部模型暂不可用：'+hints.join('。');
   };
 }

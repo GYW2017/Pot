@@ -34,14 +34,45 @@ export type Result =
   | {kind:'unchanged'}
   | {kind:'error'; status:number; error:string};
 
-// The browser cannot supply process arguments, executable paths or arbitrary
-// RPC methods. Runtime actions still use Controller's allowlist.
+// Lives only on the private IPC pipe and in the current supervisor. Never
+// include this value in Query, Result, Health, a launch argument or an event.
+export type OneBotHandoff = { token:string; binding:string; user?:string; sending:boolean; grant:number };
+
+// Core -> worker commands and worker -> core snapshots travel independently.
+// A queued snapshot cannot roll back a revocation if that worker then exits.
+export class OneBotRecovery {
+  #session?:OneBotHandoff;
+  #disconnect=0;
+  #mute=0;
+
+  get session() { return this.#session; }
+  update(session?:OneBotHandoff) {
+    if (!session) {this.#session=undefined;return;}
+    if (session.grant<=this.#disconnect) return;
+    this.#session={...session,sending:session.sending && session.grant>this.#mute};
+  }
+  requested(id:number,query:Query) {
+    if (query.kind!=='post') return;
+    if (query.action==='disconnect') {
+      this.#disconnect=id;
+      this.#session=undefined;
+    } else if (query.action==='send-mode' && (query.body as {enabled?:unknown}|null)?.enabled===false) {
+      this.#mute=id;
+      if (this.#session) this.#session.sending=false;
+    }
+  }
+}
+// Runtime actions still use the controller allowlist. The browser never sets
+// process arguments or constructs a worker initialization message.
 export type ControlMessage =
+  | {type:'restore'; onebot?:OneBotHandoff}
   | {type:'request'; id:number; query:Query}
   | {type:'upgrade'; headers:IncomingHttpHeaders; head:Buffer}
   | {type:'stop'; drain:boolean};
 
 export type RuntimeMessage =
+  | {type:'boot'}
+  | {type:'onebot'; session?:OneBotHandoff}
   | {type:'ready'|'health'; health:Health}
   | {type:'response'; id:number; result:Result}
   | {type:'restart'}

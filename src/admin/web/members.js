@@ -190,7 +190,7 @@ export function memberPanel({ act }, { scopeTitle }) {
   function showMembers() {
     const rows = state.members?.rows ?? [];
     const warning = state.members?.warning;
-    $('members').hidden = !state.official || (!rows.length && !warning);
+    $('members').hidden = !rows.length && !warning;
     const named = rows.filter((r) => r.card || r.username).length;
     $('memberStatus').textContent = '发言者 · ' + rows.length + ' 人 · 已知名称 ' + named + ' 人';
     $('memberHint').textContent = warning || '机器人线索仅供人工核对。确认后把成员短 ID 填入 config/repeat.local.json 的 ignoredMembers，重启后生效。';
@@ -240,7 +240,7 @@ export function memberPanel({ act }, { scopeTitle }) {
       const grant = grants.get(memberKey(r.scope, r.id));
       if (grant)
         access.append(control('撤销', () => act('personality-revoke', { grant: grant.grant }, '授权已撤销')));
-      else if (d?.read && personalityBot() && state.personality?.available && !state.personality.warning)
+      else if (state.official && d?.read && personalityBot() && state.personality?.available && !state.personality.warning)
         access.append(
           control('授权', () =>
             authorizePersonality(

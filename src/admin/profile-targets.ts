@@ -21,7 +21,8 @@ export class ProfileTargets {
     this.mentions.set(sourceKey(m.groupId,m.id),key);
   }
 
-  withdraw(group:string,id:string) {this.mentions.delete(sourceKey(group,id));}
+  withdraw(group:string,id:string) { this.withdrawSources([sourceKey(group,id)]); }
+  withdrawSources(sources:readonly string[]) { for (const source of sources) this.mentions.delete(source); }
   clear() {this.mentions.clear();}
 
   private candidates(messages:readonly Message[]) {
