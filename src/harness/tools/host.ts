@@ -32,6 +32,13 @@ export interface LookupHost {
   readonly check: (name:string, signal:AbortSignal)=>void;
 }
 
+export type LookupRequest={
+  image?:Exclude<import('../image-query.js').ImageHint,string|null|undefined>;
+  memory:boolean;
+  refs?:string[];
+  acknowledgement:string;
+};
+
 export type ChatHost = LookupHost & {
   phase:'initial';
   sourceIds:string[];
@@ -41,10 +48,11 @@ export type ChatHost = LookupHost & {
   active:()=>boolean;
   eligible:(task:ResearchTask)=>boolean;
   delegate:(name:string,ack:string,task?:ResearchTask)=>Promise<Outcome>;
-  offer:string;
+  lookup:(request:LookupRequest)=>Promise<Outcome>;
   voice?:VoiceProvider;
   stickers?:StickerProvider;
   documents?:import('../documents/store.js').SessionDocuments;
+  canSendDocument?:()=>boolean;
   onVoiceFallback?:(group:string,reason:string)=>void;
   submitDrawing:(request:DrawingRequest,access:DrawAccess|undefined,signal:AbortSignal,timestamp:number,
     delivery:{ack:string;history:GateHistory;mode:'generate'|'edit';trackReply:ToolTurn['trackReply']})=>Promise<Outcome>;

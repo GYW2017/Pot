@@ -29,7 +29,7 @@ const normal:MessageParser = (item,text) => {
   if (item.ark_data!=null || item.ark!=null) {
     const preview=card(item,text);
     // Never treat a serialized template or QQ's fallback summary as a request.
-    if (!text || /^(?:\{|\[卡片消息\])/.test(text))
+    if (!text || text.startsWith('[卡片消息]') || legacyCard(text,true))
       return {...preview,composite:true};
     return {type:'text',text,preview:preview.text,card:preview.card,composite:true};
   }

@@ -3,7 +3,7 @@ import type { SelectedTurn } from '../ports.js';
 
 type Decision = SelectedTurn['decision'];
 type Sources = SelectedTurn['sources'];
-export type TurnSnapshot = Readonly<Pick<SelectedTurn,'context'|'decision'|'recentRefs'|'sources'>>;
+export type TurnSnapshot = Readonly<Pick<SelectedTurn,'context'|'decision'|'sources'>>;
 
 // Preserve Message identity for withdrawal, cached image enrichment and GateHistory's
 // WeakMaps. Freeze selection and routing, never the host's mutable message objects.
@@ -13,7 +13,7 @@ function fixed<T>(items:T[]) {
   return copy;
 }
 
-export function snapshotTurn(context:ContextInput,decision:Decision,recentRefs:string[]|undefined,sources:Sources):TurnSnapshot {
+export function snapshotTurn(context:ContextInput,decision:Decision,sources:Sources):TurnSnapshot {
   const selected = Object.freeze({
     ...context,
     triggers:fixed(context.triggers),
@@ -23,7 +23,6 @@ export function snapshotTurn(context:ContextInput,decision:Decision,recentRefs:s
   return Object.freeze({
     context:selected,
     decision:Object.freeze({...decision}),
-    recentRefs:recentRefs && fixed(recentRefs),
     sources:fixed(sources.map(source=>Object.freeze({...source,assets:fixed(source.assets)}))),
   });
 }

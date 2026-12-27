@@ -56,8 +56,8 @@ export class GroupProfile {
 
   private live(ids:number[], cutoff:number) {
     if (!ids.length) return new Set<number>();
-    const rows = this.db.prepare('SELECT seq FROM messages m WHERE seq IN (' + ids.map(()=>'?').join(',') +
-      ') AND at>=? AND NOT EXISTS (SELECT 1 FROM archive_receipts r WHERE r.id=m.id AND r.withdrawn=1)')
+    const rows = this.db.prepare('SELECT seq FROM model_messages WHERE seq IN (' + ids.map(()=>'?').join(',') +
+      ') AND at>=?')
       .all(...ids,cutoff);
     return new Set(rows.map(r=>Number(r.seq)));
   }

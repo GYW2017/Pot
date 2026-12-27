@@ -4,7 +4,7 @@ import type { Reply } from '../../../shared/channel.js';
 import { compatibleImage } from '../upload-image.js';
 import { qqVoice } from '../voice.js';
 import { planContent } from './encode.js';
-import type { Json, Materials, MaterialUpload } from './materials.js';
+import type { Json, MaterialBatch, Materials, MaterialUpload } from './materials.js';
 
 interface EncoderContext {
   signal:AbortSignal;
@@ -65,10 +65,10 @@ async function uploadMedia(plan:MediaPlan,reply:Reply,io:EncoderContext) {
   }
 }
 
-export async function encodeContent(reply:Reply,io:EncoderContext):Promise<Json> {
+export async function encodeContent(reply:Reply,io:EncoderContext):Promise<{body:Json;materials?:MaterialBatch}> {
   io.check();
   const plan=planContent(reply,io.member);
-  if (plan.type==='text') return {msg_type:0,content:plan.content};
+  if (plan.type==='text') return {body:{msg_type:0,content:plan.content}};
   if (plan.type==='markdown') {
     const signal=AbortSignal.any([io.signal,AbortSignal.timeout(60000)]);
     const check=()=>{io.check();signal.throwIfAborted();};
@@ -76,8 +76,8 @@ export async function encodeContent(reply:Reply,io:EncoderContext):Promise<Json>
       signal,check,put:io.put,post:(path,payload)=>io.post(path,payload,signal),
     });
     check();
-    return {msg_type:2,markdown:{content:plan.render(materials)}};
+    return {body:{msg_type:2,markdown:{content:plan.render(materials.items)}},materials};
   }
   const media=await uploadMedia(plan,reply,io);
-  return {msg_type:7,media,...(plan.type==='image' && plan.content.trim() && {content:plan.content})};
+  return {body:{msg_type:7,media,...(plan.type==='image' && plan.content.trim() && {content:plan.content})}};
 }

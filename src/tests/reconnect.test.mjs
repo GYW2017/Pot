@@ -216,10 +216,10 @@ for (const keepRead of [false, true]) test(
     if (!keepRead) await assert.rejects(mode(true,false),/撤销/);
     assert.equal(host.messages.get(groupId,'first')!==undefined,keepRead);
     assert.ok(host.messages.get('other','isolated'));
-    for (const map of [host.gateHistories,host.mainHistories,host.mentions.histories])
+    for (const map of [host.gateHistories,host.mainHistories])
       assert.equal(map.has(groupId),keepRead);
     const disk = new ModelContexts(folder,7);
-    for (const role of ['interest','main','mention'])
+    for (const role of ['interest','main'])
       assert.equal(disk.open(groupId,role).stats().retained>0,keepRead);
     t.mock.timers.tick(2000);
     await peers[1].failed('again',true);
@@ -340,7 +340,6 @@ test('real OneBot recall aborts inference, marks the archive and removes evidenc
   const models=new ModelRouter(config,'deepseek',{deepseek:{async complete(r){
     calls.push(r.content);
     if(r.role==='interest')return gate(true,'直接请求');
-    if(r.role==='mention')return {text:'{"summary":"","sourceIndexes":[]}'};
     if(r.content.includes('private-fixture')){
       started.resolve(r.signal);
       await pending.promise;
@@ -380,7 +379,7 @@ test('real OneBot recall aborts inference, marks the archive and removes evidenc
   assert.deepEqual(archived.map(m=>[m.text,m.withdrawn]),[['private-fixture',true]]);
   await contexts.flush();
   const restored=new ModelContexts(folder,7);
-  for (const role of ['main','interest','mention'])
+  for (const role of ['main','interest'])
     assert.doesNotMatch(JSON.stringify(restored.open(group,role).snapshot()),/private-fixture/);
   calls.length=0;
   recall(128);

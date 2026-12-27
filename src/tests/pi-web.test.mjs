@@ -226,15 +226,18 @@ test('Pi web frame isolates its login steps, lists native providers and persists
   assert.equal(settings.defaultProvider,'deepseek');
   assert.equal(settings.defaultModel,'deepseek-flash');
   const assignments={main:{thinkingLevel:'high'},interest:{...ds,model:'deepseek-v4-pro'},vision:selected,
-    detail:{thinkingLevel:'off'},compact:{thinkingLevel:'high'},web:selected,mention:selected,personality:selected,outbound:selected};
+    detail:{thinkingLevel:'off'},compact:{thinkingLevel:'high'},web:selected,personality:selected,outbound:selected};
   await call('agents/save',{agents:assignments});
+  // The retired analyst may still be present on disk after an upgrade.
+  const legacy={...assignments,mention:selected};
+  writeFileSync(profile+'/pot-models.json',JSON.stringify(legacy));
   const routes=await call('agents');
   assert.deepEqual(routes.defaultModel,selected);
   assert.deepEqual(routes.agents,assignments);
-  assert.deepEqual(routes.inheritFrom,{compact:'interest',mainCompact:'main',detail:'vision',draw:'main',web:'main',mention:'interest',personality:'main',outbound:'interest'});
+  assert.deepEqual(routes.inheritFrom,{compact:'interest',mainCompact:'main',detail:'vision',draw:'main',web:'main',personality:'main',outbound:'interest'});
   assert.deepEqual([...routes.roles].sort(),[
     'main','interest','memory','rag','vision','detail','compact','mainCompact','draw','web',
-    'mention','personality','outbound','stt',
+    'personality','outbound','stt',
   ].sort());
   assert.deepEqual(routes.sttDefault,{provider:'openai-codex',model:'gpt-6.3-astra',thinkingLevel:'low'});
   assert.ok(routes.providers.find(p=>p.id==='deepseek').models.every(m=>m.stt===false));
@@ -247,7 +250,7 @@ test('Pi web frame isolates its login steps, lists native providers and persists
     {main:{...codex,model:'gpt-6.1-terra'}},{fake:selected},{main:{...selected,apiKey:'do-not-accept'}}]){
     await call('agents/save',{agents},400);
   }
-  assert.deepEqual(JSON.parse(readFileSync(profile+'/pot-models.json')),assignments);
+  assert.deepEqual(JSON.parse(readFileSync(profile+'/pot-models.json')),legacy);
   assert.deepEqual(JSON.parse(readFileSync(profile+'/settings.json')),settings);
   await call('agents/save',{agents:{}});
   assert.deepEqual((await call('agents')).agents,{});

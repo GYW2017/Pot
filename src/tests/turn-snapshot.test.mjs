@@ -21,11 +21,12 @@ test('selected membership stays fixed while original messages can receive a cach
     attachments:[{id:'a',kind:'image'}]});
   const context={triggers:[message],kind:'batch',recent:[]};
   const source={message,assets:[...message.attachments]};
-  const turn=snapshotTurn(context,{reply:true},['ref'],[source]);
+  const turn=snapshotTurn(context,{reply:true},[source]);
   source.assets.length=0;
   context.triggers.length=0;
   assert.equal(turn.context.triggers[0],message);
   assert.throws(()=>turn.context.triggers.pop(),TypeError);
+  assert.throws(()=>turn.sources[0].assets.pop(),TypeError);
   assert.throws(()=>{turn.decision.reply=false;},TypeError);
   message.attachments[0].description='caption';
   assert.equal(turn.sources[0].assets[0].description,'caption');

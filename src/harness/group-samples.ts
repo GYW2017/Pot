@@ -9,8 +9,7 @@ const batchSize=32;
 const positions=z.array(z.int().positive()).max(batchSize-1);
 const projection=
   'SELECT seq,at,sender,CASE WHEN sender IS NOT NULL AND at>=? AND clipped=0 AND reply IS NULL '+
-  'AND length(body) BETWEEN 1 AND 180 AND NOT EXISTS '+
-  '(SELECT 1 FROM archive_receipts r WHERE r.id=m.id AND r.withdrawn=1) THEN body END AS text FROM messages m ';
+  'AND length(body) BETWEEN 1 AND 180 THEN body END AS text FROM model_messages ';
 
 function diverse(samples:Sample[]) {
   return samples.length>=2 && samples.some(s=>s.sender!==samples[0]!.sender) &&

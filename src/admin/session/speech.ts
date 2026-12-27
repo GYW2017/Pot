@@ -41,11 +41,13 @@ export class SpeechInput {
     if (!valid()) return;
     const data=await speechSamples(bytes,signal);
     if (!valid()) return;
+    const request={task:'transcribe' as const,mediaType:'audio/pcm',data};
+    if (provider.accepts?.(request)===false) return;
     const group=message.groupId;
     const key=createHash('sha256').update(JSON.stringify([group,'stt/v1'])).update(data).digest('hex');
     const cached=this.cache.get(key);
     if (cached) { this.hits++; return cached.text; }
-    const result=await provider.analyze({task:'transcribe',mediaType:'audio/pcm',data},signal);
+    const result=await provider.analyze(request,signal);
     if (!valid() || result.status!=='ok') return;
     const raw=redactCredentials(result.text).trim();
     if (!raw) return;

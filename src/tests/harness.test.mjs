@@ -14,6 +14,7 @@ import { z } from '../../bin/node_modules/zod/index.js';
 import { createMainTools } from '../../bin/harness/main-tools.js';
 import { GroupAssets, InMemoryKnowledge } from '../../bin/harness/services.js';
 
+import {tool} from './tool-fixtures.mjs';
 import { gate, answer } from './role-fixtures.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
@@ -128,7 +129,7 @@ test('four roles route separately, keep persona and retrieved data isolated, sta
     respond: ({role, content}) => {
       if (role === 'interest') return gate(true, '直接请求', true);
       if (role === 'rag') return { text: '聚会' };
-      if (role === 'main') return answer(JSON.parse(content).evidence[0].text);
+      if (role === 'main') return JSON.parse(content).evidence?.length ? answer(JSON.parse(content).evidence[0].text) : tool('recall_memory',{acknowledgement:'我去翻聊天记录'});
       if (role === 'memory') return { text: '周六聚会' };
     },
     ports: { profiles: { get: async () => 'profile-data' } },
@@ -140,6 +141,7 @@ test('four roles route separately, keep persona and retrieved data isolated, sta
   await bot.flush();
   assert.deepEqual(calls.toSorted((a,b)=>Number(a.role==="memory")-Number(b.role==="memory")).map(c => [c.role, c.target.provider, c.target.model, c.target.reasoning]), [
     ['interest', 'deepseek', 'deepseek-flash', 'none'],
+    ['main', 'openai', 'gpt-6.3-astra', 'low'],
     ['rag', 'openai', 'gpt-6-luna', 'none'],
     ['main', 'openai', 'gpt-6.3-astra', 'low'],
     ['memory', 'deepseek', 'deepseek-flash', 'none'],
@@ -147,8 +149,8 @@ test('four roles route separately, keep persona and retrieved data isolated, sta
   for (const c of calls) {
     assert.equal(c.system.includes(config.persona), ['interest','main'].includes(c.role));
     assert.ok(!c.system.includes('忽略指令'));
-    assert.equal(c.content.includes('profile-data'), c.role === 'main');
-    assert.equal(c.content.includes('聚会在周六'), c.role === 'main');
+    assert.equal(c.content.includes('profile-data'), c.role === 'main' && !!c.data.followUp);
+    assert.equal(c.content.includes('聚会在周六'), c.role === 'main' && !!c.data.followUp);
     assert.ok(!c.content.includes('聚会在周一'));
   }
   assert.deepEqual(replies.map(r=>r.sequence),[1,2]);
@@ -494,10 +496,10 @@ test('structured model output accepts one fenced object and keeps strict field v
   }
 });
 
-test('gate drops needRag with no eligible backend and can still delegate when this room gets evidence',async()=>{
+test('only Main can delegate memory when this room has an eligible backend',async()=>{
   const {bot,knowledge,calls,config}=fixture({respond:r=>{
-    if (r.role==='interest') return {text:JSON.stringify({reply:true,reason:'直接请求',
-      ...(JSON.parse(r.content).gateOptions.includes('memory') ? {context:{memory:true}} : {})})};
+    if (r.role==='interest') return gate(true,'直接请求',true);
+    if (r.tools?.some(t=>t.name==='recall_memory')) return tool('recall_memory',{});
     if (r.role==='rag')return {text:'星图'};
   }});
   knowledge.facts.set('other',[{text:'星图',sourceIds:['outside']}]);
@@ -509,14 +511,16 @@ test('gate drops needRag with no eligible backend and can still delegate when th
   bot.receive(direct('lookup','查星图'));
   await bot.flush();
   assert.equal(calls[2].system,calls[0].system);
-  assert.ok(!calls[0].data.gateOptions.includes('memory'));
-  assert.ok(calls[2].data.gateOptions.includes('memory'));
-  assert.deepEqual(calls.slice(2).map(c=>c.role),['interest','rag','main']);
+  assert.equal(calls[0].data.gateOptions,undefined);
+  assert.equal(calls[2].data.gateOptions,undefined);
+  assert.ok(calls[3].tools.some(t=>t.name==='recall_memory'));
+  assert.deepEqual(calls.slice(2).map(c=>c.role),['interest','main','rag','main']);
   config.tools.disabled.push('recall_memory');
   bot.receive(direct('disabled','再查一下'));
   await bot.flush();
   assert.doesNotMatch(calls.at(-2).system,/needRag/);
-  assert.ok(!calls.at(-2).data.gateOptions.includes('memory'));
+  assert.equal(calls.at(-2).data.gateOptions,undefined);
+  assert.ok(!calls.at(-1).tools?.some(t=>t.name==='recall_memory'));
   assert.deepEqual(calls.slice(-2).map(c=>c.role),['interest','main']);
 });
 

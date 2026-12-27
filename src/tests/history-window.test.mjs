@@ -4,7 +4,6 @@ import { loadConfig } from '../../bin/harness/config.js';
 import { configSchema, messageSchema } from '../../bin/harness/contracts.js';
 import { buildContext } from '../../bin/harness/agents.js';
 import { GateHistory, shortId } from '../../bin/harness/gate-history.js';
-import { parseAnalysis } from '../../bin/harness/mention.js';
 import { mediaMaxAge } from '../../bin/bridge/protocol.js';
 
 const groupId = 'qq:123:group:test';
@@ -59,8 +58,8 @@ test('a short view preserves explicit quotes, current image sources and complete
   const another=make('next','second trigger');
   h.append(another);
   h.append(make('later','must never be visible'));
-  const ctx=buildContext({...config,historyWindowKiB:{...config.historyWindowKiB,interest:8}},'interest',{
-    kind:'batch',gateHistory:h,triggers:[question,another],imageOptions:[{messageId:'picture',source:1,count:1,from:'recent'}],
+  const ctx=buildContext({...config,historyWindowKiB:{...config.historyWindowKiB,main:8}},'main',{
+    kind:'batch',mainHistory:h,triggers:[question,another],imageOptions:[{messageId:'picture',source:1,count:1,from:'recent'}],
   },512);
   const data=JSON.parse(ctx.content);
   assert.equal(data.messages[0].id,shortId(quote.id,groupId));
@@ -90,23 +89,20 @@ test('large old forwards are bounded only in the request, not in the current tri
   assert.equal(JSON.parse(h.snapshot().rows[0]).embedded[0].text,m.embedded[0].text);
 });
 
-test('mention references use validated recent indexes including a directly quoted older message',()=>{
-  const h=new GateHistory('mention');
+test('host resolves a distant quote alongside the bounded recent suffix',()=>{
+  const h=new GateHistory('interest');
   const target=make('long-quoted-message-id','old but explicit');
   h.append(target);
   populate(h);
   const q=make('q','which?',{replyToId:target.id});
   h.append(q);
-  const ids=h.preceding(q,10).map(m=>m.id);
+  const ids=h.before(q,9,[shortId(target.id,groupId)]).map(m=>m.id);
   assert.equal(ids.length,10);
   assert.equal(ids[0],shortId(target.id, groupId));
   assert.equal(ids.at(-1),'219');
   const json=JSON.parse(prepare(h,q,{...window,pins:ids}).content);
   assert.ok(ids.every(id=>json.messages.some(m=>m.id===id)));
-  assert.deepEqual(parseAnalysis('{"sourceIndexes":[0,9,0],"summary":"quoted"}',ids).sourceIds,[ids[0],ids[9]]);
-  assert.throws(()=>parseAnalysis('{"sourceIndexes":[10],"summary":"bad"}',ids),{code:'MENTION_SOURCE'});
-  assert.throws(()=>parseAnalysis('{"sourceIds":["elsewhere"],"summary":"bad"}',ids),{code:'MENTION_SOURCE'});
-  assert.throws(()=>parseAnalysis('not json',ids),{code:'MENTION_JSON'});
+  assert.equal(h.before(q,1,['elsewhere'])[0].id,'219');
 });
 
 test('optional Main context stays at the request tail and history windows can be disabled per role',()=>{
@@ -115,11 +111,10 @@ test('optional Main context stays at the request tail and history windows can be
   const last=make('q','now?');
   h.append(last);
   const normal={kind:'direct',triggers:[last],mainHistory:h};
-  const cfg=configSchema.parse({...config,historyWindowKiB:{main:8}});
+  const cfg=configSchema.parse({...config,historyWindowKiB:{main:8,mention:12}});
+  assert.deepEqual(cfg.historyWindowKiB,{interest:48,main:8,ambient:4});
   const plain=buildContext(cfg,'main',normal);
-  const enriched=buildContext(cfg,'main',{...normal,lookupOffer:'聊天记录',pendingTasks:['task'],mention:{
-    mode:'analyzed',summary:'temporary analysis',sourceIds:['218'],
-  }});
+  const enriched=buildContext(cfg,'main',{...normal,pendingTasks:['task'],linkedContext:[{id:'218',text:'temporary analysis'}]});
   assert.equal(plain.system,enriched.system);
   assert.ok(enriched.content.startsWith(plain.content.split('],"kind":')[0]));
   assert.doesNotMatch(plain.content,/temporary analysis/);
@@ -129,7 +124,7 @@ test('optional Main context stays at the request tail and history windows can be
 });
 
 test('quoted albums and pinned forwards keep speakers, every image and bounded forwarded evidence',()=>{
-  const h=new GateHistory('mention');
+  const h=new GateHistory('interest');
   const album=make('album','原图',{senderName:'小白',attachments:Array.from({length:4},(_,i)=>({
     kind:'image',id:'a'+i,path:String(i),quoted:true,description:'图'+i+' 的描述'.repeat(32),
   })),embedded:[{path:'1',kind:'forward',sender:'甲',text:'转发证据'.repeat(100)}]});
@@ -150,7 +145,7 @@ test('quoted albums and pinned forwards keep speakers, every image and bounded f
   assert.deepEqual(h.snapshot(),saved);
 });
 
-test('Main preserves an older album selected by the mention agent even without a direct quote',()=>{
+test('Main preserves an older album selected by the gate even without a direct quote',()=>{
   const h=new GateHistory('main');
   const album=make('old','图集',{attachments:Array.from({length:4},(_,i)=>({
     kind:'image',id:'image'+i,description:'第'+i+'张'+'海边'.repeat(60),
@@ -161,7 +156,7 @@ test('Main preserves an older album selected by the mention agent even without a
   h.append(last);
   const ctx=buildContext({...config,historyWindowKiB:{...config.historyWindowKiB,main:8}},'main',{
     kind:'direct',mainHistory:h,triggers:[last],
-    mention:{mode:'analyzed',sourceIds:['old'],summary:'追问图集'},
+    contextPins:['old'],
   });
   assert.deepEqual(JSON.parse(ctx.content).messages[0].attachments,album.attachments);
 });

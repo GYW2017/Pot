@@ -669,3 +669,59 @@ test('the real timer receipt keeps the same group prompt with vision and profile
   assert.ok(main[1].data.scheduleFeedback);
   assert.equal(main[2].data.scheduleFeedback,undefined);
 });
+
+test('a malformed retry rule fails only its own occurrence and does not block listing or other rooms',async t=>{
+  const {openDatabase}=await import('../../bin/harness/sqlite.js');
+  const {tasks,path,events}=fixture(t);
+  const delivered=[],other='qq:123:group:other';
+  tasks.bind([room,other],async job=>{delivered.push(job.text);});
+  const broken=pick(tasks.execute(sender(1),create({afterSeconds:1},'reminder','故障提醒')));
+  tasks.execute(sender(2),create({afterSeconds:1},'reminder','第一条'));
+  tasks.execute(sender(3,{groupId:other}),create({afterSeconds:2},'reminder','第二条'));
+  const db=openDatabase(path);
+  try {
+    db.prepare("UPDATE jobs SET rule='{',status='retrying',retry_count=1,scheduled_due=due-60000 WHERE id=?").run(broken);
+    const list=tasks.execute(sender(4),op('list'));
+    assert.match(list,/时间规则无效/);
+    assert.match(list,/第一条/);
+    assert.match(tasks.execute(sender(5),{...op('update',broken),text:'修改正文'}),/重新指定时间/);
+    t.mock.timers.tick(1000);
+    await tasks.idle();
+    const failed=db.prepare('SELECT * FROM jobs WHERE id=?').get(broken);
+    assert.equal(failed.due,null);
+    assert.equal(failed.scheduled_due,null);
+    assert.equal(failed.status,'failed');
+    assert.match(tasks.execute(sender(6),op('result',broken)),/时间规则无效/);
+    t.mock.timers.tick(1000);
+    await tasks.idle();
+    assert.deepEqual(delivered,['第一条','第二条']);
+    assert.equal(events.filter(e=>e.id===broken && e.status==='failed').length,1);
+    assert.equal(tasks.snapshot().warning,'');
+  } finally {db.close();}
+});
+
+for (const stage of ['arm','tick','pause']) test('schedule storage recovery without incoming traffic at '+stage,async t=>{
+  const {openDatabase}=await import('../../bin/harness/sqlite.js');
+  const {tasks,path}=fixture(t);
+  const sent=[];
+  const runner=async job=>{sent.push(job.id);};
+  tasks.bind([room],runner);
+  const id=pick(tasks.execute(sender('a'),create({afterSeconds:1})));
+  const db=openDatabase(path);
+  try {
+    db.exec('ALTER TABLE jobs RENAME TO disconnected');
+    if (stage==='arm') tasks.bind([room],runner);
+    else t.mock.timers.tick(1000);
+    db.exec('ALTER TABLE disconnected RENAME TO jobs');
+    assert.match(tasks.snapshot().warning,/存储异常/);
+    if (stage==='pause') tasks.pause();
+    t.mock.timers.tick(59999);
+    assert.equal(sent.length,0);
+    t.mock.timers.tick(1);
+    await tasks.idle();
+    assert.deepEqual(sent,stage==='pause'?[]:[id]);
+    if(stage!=='pause')assert.equal(tasks.snapshot().warning,'');
+    t.mock.timers.tick(120000);
+    assert.equal(sent.length,stage==='pause'?0:1);
+  } finally {db.close();}
+});

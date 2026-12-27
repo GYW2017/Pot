@@ -43,6 +43,8 @@ test('the failed stage alone retries, tools run once and no rejected text reache
       return gate;
     }
     if(++mains===1)return {text:'{"text":"rejected secret","bad":1}',usage};
+    if(mains===2)return {text:'',usage,toolCall:{name:'inspect_image',arguments:{source:1,images:'all'}}};
+    if(mains===3)return {text:'',usage,toolCall:{name:'web_research',arguments:{prompt:'public example'}}};
     return answer;
   });
   const bot=new Harness(cfg,{models,output:{async send(reply){sent.push(reply);}},
@@ -50,7 +52,7 @@ test('the failed stage alone retries, tools run once and no rejected text reache
     web:async()=>{searches++;return {status:'found',sources:[{title:'site',site:'example.org',summary:'web evidence'}]};}});
   bot.receive({...trigger(),attachments:[{id:'a',kind:'image'}]},async()=>{prepared++;});
   await bot.flush();
-  assert.deepEqual(attempts.map(a=>a[0]),['interest','interest','main','main']);
+  assert.deepEqual(attempts.map(a=>a[0]),['interest','interest','main','main','main','main']);
   for (const i of [0,2]){
     const {outputRetry,...second}=attempts[i+1][1];
     assert.ok(outputRetry);
@@ -58,14 +60,14 @@ test('the failed stage alone retries, tools run once and no rejected text reache
   }
   assert.equal(searches,1);assert.equal(prepared,1);assert.equal(details,1);
   assert.deepEqual(sent.map(r=>r.sequence),[1,2]);
-  assert.match(sent[0].segments[0].text,/原图.*网页/);
+  assert.match(sent[0].segments[0].text,/原图/);
   assert.equal(sent[1].segments[0].text,'有效回答');
-  assert.deepEqual(events.map(e=>[e.attempt,e.failed]),[[1,true],[2,false],[1,true],[2,false]]);
+  assert.deepEqual(events.map(e=>[e.attempt,e.failed]),[[1,true],[2,false],[1,true],[2,false],[1,false],[1,false]]);
   const {session}=meter.snapshot();
-  assert.equal(session.calls,4);
+  assert.equal(session.calls,6);
   assert.equal(session.failed,2);
   assert.equal(session.retries,2);
-  assert.equal(session.totalTokens,416);
+  assert.equal(session.totalTokens,624);
   assert.equal(session.chat.hitRate,0.9);
   bot.receive(trigger('m2'));await bot.flush();
   assert.deepEqual(attempts.at(-1)[1].messages.map(m=>m.text),['测试提问',sent[0].segments[0].text,'有效回答','测试提问']);
@@ -97,7 +99,7 @@ test('the gate shows a valid nested decision and repairs only an unambiguous fla
     const sample=JSON.parse(example.match(/\{[^{}]+\}/u)[0]);
     assert.ok(Array.isArray(sample.g));
     assert.deepEqual(decisionSchema.parse(readDecision(JSON.stringify(sample))),
-      {reply:false,reason:'普通闲聊',interestScore:3,needRag:false});
+      {reply:false,reason:'普通闲聊',interestScore:3});
     return {text:JSON.stringify(data)};
   }};
   for(const reasoning of ['medium','none']){
@@ -125,7 +127,7 @@ test('three gate corrections use safe field hints and preserve context before a 
   bot.receive(trigger());await bot.flush();
   assert.deepEqual(requests.map(r=>r.role),['interest','interest','interest','interest','main']);
   assert.deepEqual(events.slice(0,3).map(e=>e.gateIssue),['json','extra','focus']);
-  const expected=[/JSON 无法解析/,/未定义的顶层字段/,/focus.*从 0/];
+  const expected=[/JSON 无法解析/,/未定义的顶层字段/,/focus.*triggerIds/];
   for (const [i,req] of requests.slice(1,4).entries()){
     const {outputRetry,...data}=JSON.parse(req.content);
     assert.match(outputRetry,expected[i]);
@@ -259,7 +261,7 @@ test('an empty compaction retries only the summary and folds history once',async
   assert.equal(history.stats().compactions,1);
 });
 
-test('file hints and memory availability change only gate tail, null hints do not consume retry budget',async()=>{
+test('file and memory tool settings stay out of the gate, null hints do not consume retry budget',async()=>{
   const calls=[];
   const {models,events}=router(async req=>{
     calls.push(req);
@@ -273,11 +275,11 @@ test('file hints and memory availability change only gate tail, null hints do no
     const result=await models.ask('interest',{kind:'direct',triggers:[m],gateHistory:h,ragEnabled:active,
       researchEnabled:active,drawEnabled:active,scheduleEnabled:active},AbortSignal.timeout(1000));
     assert.equal(result.decision.reply,true);
-    assert.equal(result.decision.needRag,false);
+    assert.equal(result.decision.needRag,undefined);
   }
   assert.deepEqual(events.map(e=>e.attempt),[1,1,1]);
   assert.equal(new Set(calls.map(c=>c.system)).size,1);
-  assert.deepEqual(calls.map(c=>JSON.parse(c.content).gateOptions),[[],['memory','research','schedule','draw','document'],[]]);
+  assert.deepEqual(calls.map(c=>JSON.parse(c.content).gateOptions),[undefined,undefined,undefined]);
   for(const text of ['{"reply":null}','{"reply":true,"action":"send"}','{"reply":false,"focus":["1"]}'])
     assert.throws(()=>readDecision(text),{code:'INVALID_MODEL_OUTPUT'});
 });

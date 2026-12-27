@@ -51,7 +51,11 @@ export function thinkingOptions(settings:SettingsManager,model:Model<string>){
 // provider's credentials and Pi's global default for other clients.
 export function readAssignments():AgentAssignments {
   const file=join(getAgentDir(),'pot-models.json');
-  return existsSync(file)?agentAssignments.parse(JSON.parse(readFileSync(file,'utf8'))):{};
+  if (!existsSync(file)) return {};
+  const saved=JSON.parse(readFileSync(file,'utf8'));
+  // Preserve existing role bindings when reading a pre-migration profile.
+  if (saved && typeof saved==='object') delete saved.mention;
+  return agentAssignments.parse(saved);
 }
 
 export async function saveAssignments(runtime:ModelRuntime,settings:SettingsManager,raw:unknown) {

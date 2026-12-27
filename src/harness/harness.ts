@@ -4,6 +4,7 @@ import { permitted } from './tool-policy.js';
 import { reviewedOutput } from './chat/outbound.js';
 import { addressed } from './chat/model-failure.js';
 import { ChatReplies } from './chat/replies.js';
+import { toolStatus } from './chat/tool-status.js';
 import { CommandHandler } from './chat/command-handler.js';
 import { parseCommand, type DrawAccess } from './commands.js';
 import { messageSchema, type Config, type Message } from './contracts.js';
@@ -45,7 +46,8 @@ export class Harness {
     this.images = new ImagePreparation(this.conversations, ports.onTask);
     this.timers = new ScheduledReplies(ports, this.background, this.conversations);
     const drawing = new DrawingHandler(config, ports, this.drawings, this.conversations, this.images);
-    this.commands = new CommandHandler(ports, drawing, this.delegations);
+    this.commands = new CommandHandler(ports, drawing, this.delegations,
+      (message,access)=>toolStatus(message,config,ports,this.drawings,access));
     const retrieval = new Retrieval(ports, this.images, this.delegations, config.tools);
     const chat = new ChatReplies(
       ports,
@@ -61,12 +63,8 @@ export class Harness {
       (turn, signal) => chat.respond(turn, signal),
       this.groupMemory,
     );
-    this.batches = new MessageBatches(config, ports, this.conversations, this.images, (turn, signal) =>
-      gate.run(turn, signal, (group, id, run) => {
-        if (this.scheduler.pendingCount >= maxWaiting) this.batches.overloaded(group);
-        else this.scheduler.schedule('direct', group, [id], run, {captured:true});
-      }),
-    );
+    this.batches = new MessageBatches(config, ports, this.conversations, this.images,
+      (turn,signal)=>gate.run(turn,signal));
   }
 
   get messages() {
@@ -77,9 +75,6 @@ export class Harness {
   }
   get gateHistories() {
     return this.conversations.gates;
-  }
-  get mentions() {
-    return this.ports.mentions;
   }
   get scheduler() {
     return this.batches.scheduler;
@@ -94,8 +89,7 @@ export class Harness {
     return (
       this.batches.busy ||
       this.background.busy ||
-      this.images.scheduler.busy ||
-      !!this.mentions?.scheduler.busy
+      this.images.scheduler.busy
     );
   }
 
@@ -159,7 +153,6 @@ export class Harness {
       this.ports.documents?.withdraw(groupId,id);
       this.withdrawn.add(JSON.stringify([groupId,id]));
       if (this.withdrawn.size>4096) this.withdrawn.delete(this.withdrawn.values().next().value!);
-      this.mentions?.scheduler.cancelSource(groupId,id,mayContain,true);
       this.images.scheduler.cancelSource(groupId,id);
       this.background.cancelSource(groupId,id,mayContain,true);
       this.drawings.withdraw(groupId,id);
@@ -180,9 +173,11 @@ export class Harness {
     do {
       this.batches.flush();
       await this.scheduler.idle();
-      await Promise.all([this.images.scheduler.idle(), this.mentions?.scheduler.idle()]);
-    } while (this.batches.busy || this.images.scheduler.busy || this.mentions?.scheduler.busy);
-    await Promise.all([this.background.idle(), this.drawings.idle()]);
+      await this.images.scheduler.idle();
+    } while (this.batches.busy || this.images.scheduler.busy);
+    // A committed profile page can enqueue the next page in its completion handler.
+    do { await Promise.all([this.background.idle(), this.drawings.idle()]); }
+    while (this.groupMemory.busy);
     // A delivered drawing may have queued a silent fallback description.
     await this.images.scheduler.idle();
   }
@@ -193,7 +188,6 @@ export class Harness {
     this.batches.cancel(matches);
     if (!preserveDrawings) this.drawings.cancelGroups(matches);
     this.images.scheduler.cancelAll(matches);
-    this.mentions?.scheduler.cancelAll(matches);
     this.background.cancelAll(matches);
   }
 
@@ -204,7 +198,6 @@ export class Harness {
       this.scheduler.idle(),
       this.images.scheduler.idle(),
       this.background.idle(),
-      this.mentions?.scheduler.idle(),
     ]);
   }
 

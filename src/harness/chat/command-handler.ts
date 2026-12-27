@@ -18,6 +18,7 @@ export class CommandHandler {
     private readonly ports: CommandPorts,
     private readonly drawing: DrawingHandler,
     private readonly delegations: Delegations,
+    private readonly status:(message:Message,access?:DrawAccess)=>string,
   ) {}
 
   // Command inputs stay out of history. A successfully reclaimed image is an ordinary bot reply.
@@ -38,11 +39,13 @@ export class CommandHandler {
           if (message.clipped || !(this.ports.canReply?.(groupId) ?? true)) return 'skipped';
           return this.drawing.retrieve(message, drawAccess, signal);
         }
+        if (command.name==='tool' && !(this.ports.canReply?.(groupId)??true)) return 'skipped';
         const result = await executeCommand(
           command,
           message,
           {
             models: this.ports.models,
+            toolStatus:()=>this.status(message,drawAccess),
             schedules: this.ports.schedules,
             onlineSince: this.ports.onlineSince?.() ?? this.startedAt,
             drawingConfigured: this.drawing.queues.configured,
@@ -61,6 +64,7 @@ export class CommandHandler {
           if (first?.type === 'text' && pending.length) first.text += '\n' + pending.join('\n');
         }
         if (this.ports.gateOnly?.(groupId) !== undefined) return 'observed';
+        if (command.name==='tool' && this.ports.canReply?.(groupId)===false) return 'skipped';
         await this.ports.output.send({ groupId, replyToId: id, sourceIds: [id], segments }, signal);
         return 'replied';
       },

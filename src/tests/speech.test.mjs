@@ -131,3 +131,25 @@ test('the decoder accepts valid PCM but rejects malformed media, overlong voice 
     await assert.rejects(speechSamples(bytes,signal()));
   await assert.rejects(speechSamples(wave(),AbortSignal.abort()),{name:'AbortError'});
 });
+
+test('duration rules apply before cached transcripts and a refusal does not refresh their idle clock',async t=>{
+  t.mock.timers.enable({apis:['Date','setTimeout'],now:Date.now()});
+  let calls=0;
+  const registry=new ContentRegistry({roleReady:()=>true,transcribe:async()=>String(++calls)},enabled);
+  const input=new SpeechInput(registry,async()=>wave()); // 1.5 seconds of mono PCM
+  const {message,sender}=voice();
+  const run=()=>input.resolve(message,message.attachments[0],sender.audio[0],signal(),()=>true);
+  assert.equal(await run(),'语音转写：1');
+  const limited=structuredClone(enabled);
+  limited.providers.speech.options.maxSeconds=1;
+  registry.prepare(limited)();
+  t.mock.timers.tick(86400000-1);
+  assert.equal(await run(),undefined);
+  assert.deepEqual(input.snapshot(),{entries:1,hits:0});
+  t.mock.timers.tick(1);
+  assert.equal(input.snapshot().entries,0);
+  assert.equal(await run(),undefined);
+  assert.equal(calls,1);
+  registry.prepare(enabled)();
+  assert.equal(await run(),'语音转写：2');
+});

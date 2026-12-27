@@ -53,12 +53,15 @@ export function parseCard(value:unknown, format:ParsedCard['format']) {
   return new ParsedCard(format,data as CardFields,clipped);
 }
 
-export function legacyCard(text:string) {
+export function legacyCard(text:string,withPreview=false) {
   if (text.length>32768 || !text.startsWith('{')) return;
   try {
     const value=JSON.parse(text);
     if (object(value) && (value.ark_data || value.ark))
       return parseCard(value.ark_data ?? value.ark,'legacy');
+    // Some QQ clients serialize only the platform prompt alongside ark_data.
+    if (object(value) && withPreview && typeof value.prompt==='string' && Object.keys(value).length===1)
+      return parseCard(value,'legacy');
     if (object(value) && (value.ark_type || Array.isArray(value.kv) ||
         object(value.meta) && (value.meta.detail_1 || value.meta.news) || value.app && value.view))
       return parseCard(value,'legacy');

@@ -8,7 +8,6 @@ import { AdminEvents } from '../../bin/admin/events.js';
 import { BridgeError } from '../../bin/bridge/protocol.js';
 import { loadConfig } from '../../bin/harness/config.js';
 import { Harness } from '../../bin/harness/harness.js';
-import { MentionAgent } from '../../bin/harness/mention.js';
 import { DrawingQueues } from '../../bin/harness/drawings.js';
 import { directRouter } from './role-fixtures.mjs';
 
@@ -27,9 +26,9 @@ test('long QQ drawings are collected only by the same user in the same group, wi
     t.mock.timers.tick(300000);
     return png;
   }}},events.changed,events.drawingIssue);
-  const models=directRouter(config), mentions=new MentionAgent(models,config);
+  const models=directRouter(config);
   let bindings=0;
-  const host=new Harness(config,{drawings,models,mentions,drawingImages:{
+  const host=new Harness(config,{drawings,models,drawingImages:{
     cachedDrawing:()=> '戴草帽的猫',
     async bindDrawing(message, image){
       ++bindings;
@@ -68,7 +67,7 @@ test('long QQ drawings are collected only by the same user in the same group, wi
   assert.equal(sent.at(-1).segments[0].type,'text');
   assert.equal(jobs,1);
   assert.equal(bindings,1);
-  for (const map of [host.mainHistories,host.gateHistories,mentions.histories]) {
+  for (const map of [host.mainHistories,host.gateHistories]) {
     assert.equal(map.size,1);
     const rows=map.get(groupId).snapshot().rows;
     assert.equal(rows.length,1);

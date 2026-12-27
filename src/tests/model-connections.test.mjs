@@ -71,7 +71,7 @@ test('retry policy distinguishes admission failures from paid calls and unknown 
     new BridgeError('RATE_LIMITED','paid',{input:1,output:0},{kind:'rate_limit',retryable:true}),
   ])assert.equal(connectionDelay(err,request,0,2),undefined);
   assert.ok(connectionDelay(new BridgeError('BUSY','not admitted'),request,0,2)>=150);
-  for(const extra of [{webSearch:true},{role:'outbound'},{role:'mention'}])
+  for(const extra of [{webSearch:true},{role:'outbound'}])
     assert.equal(connectionDelay(overload(),{...request,...extra},0,2),undefined);
   assert.equal(connectionDelay(disconnected(),request,0,0),undefined);
   assert.equal(connectionDelay(disconnected(),request,2,2),undefined);

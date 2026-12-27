@@ -78,8 +78,9 @@ export const configSchema = personaSchema.extend({
   historyWindowKiB: z.strictObject({
     interest: z.int().min(0).max(4096).default(48),
     main: z.int().min(0).max(4096).default(64),
-    mention: z.int().min(0).max(4096).default(12),
-  }).prefault({}),
+    ambient: z.int().min(0).max(16).default(4),
+    mention: z.int().min(0).max(4096).optional(), // pre-migration config only
+  }).transform(({mention,...windows})=>windows).prefault({}),
   mainContextTokens: z.int().min(2048).max(256000).default(256000),
   gateContextTokens: z.int().min(2048).max(256000).default(256000),
   proactiveInterestThreshold: thresholds.shape.proactiveInterestThreshold.default(8),
@@ -96,7 +97,7 @@ export const configSchema = personaSchema.extend({
 export type Config = z.infer<typeof configSchema>;
 
 export interface ModelRequest {
-  role: Role | 'vision' | 'detail' | 'compact' | 'mainCompact' | 'web' | 'mention' | 'personality' | 'outbound' | 'stt';
+  role: Role | 'vision' | 'detail' | 'compact' | 'mainCompact' | 'web' | 'personality' | 'outbound' | 'stt';
   webSearch?: true;
   tools?:import('../shared/tool-contract.js').ToolSpec[];
   onProgress?: () => void;

@@ -74,7 +74,7 @@ export class ModelBindings {
     // always use the legacy DeepSeek vision adapter.
     switch (role) {
       case 'vision': case 'detail': return this.usable('deepseek');
-      case 'mention': case 'compact': case 'outbound': return this.usable(this.routes.interest.provider);
+      case 'compact': case 'outbound': return this.usable(this.routes.interest.provider);
       case 'rag': case 'memory': case 'interest': return this.usable(this.routes[role].provider);
       case 'stt': case 'draw': return false;
       default: return this.usable(this.routes.main.provider);

@@ -58,10 +58,7 @@ test('visible quotes stay on the focused group question, not bystanders, ambient
 });
 
 test('same speaker supplements preserve @, complete trigger set and independent deadlines',async t=>{
-  const mentions=[];
-  const {host,advance,gates,sent}=setup(t,()=>({focus:[0],needMentionContext:true}),{
-    mentions:{observe(){},scheduler:{idle(){},cancelAll(){},busy:false},start(m){mentions.push(m.id);}},
-  });
+  const {host,advance,gates,sent}=setup(t,()=>({focus:[0]}));
   host.receive(at(1));
   await advance(2000);
   host.receive(msg(2,{userId:'bob',mentionedBot:true}));
@@ -71,7 +68,7 @@ test('same speaker supplements preserve @, complete trigger set and independent 
   assert.deepEqual(gates.map(g=>g.triggerIds),[['2']]);
   await advance(999);
   assert.deepEqual(sent.map(r=>r.sourceIds),[['2'],['1','3']]);
-  assert.deepEqual(mentions,['2','3']);
+  assert.deepEqual(gates.map(g=>g.triggerIds),[['2'],['1','3']]);
   assert.equal(host.busy,false);
 });
 

@@ -12,6 +12,11 @@ function asFile(args:z.infer<typeof create>):DocumentSegment {
   return {type:'document',name:args.title+'.'+args.format,data:Buffer.from(args.content,'utf8')};
 }
 
+function checkSend(host:ChatHost,signal:AbortSignal) {
+  host.check('document_send',signal);
+  if (host.canSendDocument?.()===false) throw new BridgeError('QQ_DENIED','File delivery disabled.');
+}
+
 async function send(host:ChatHost,file:string|DocumentSegment,signal:AbortSignal):Promise<ToolOutcome> {
   const {last}=host.turn;
   const store=host.documents!;
@@ -19,7 +24,7 @@ async function send(host:ChatHost,file:string|DocumentSegment,signal:AbortSignal
   const check=()=>{
     signal.throwIfAborted();
     if (!host.active()) throw new BridgeError('QQ_DENIED','Document tool revoked.');
-    host.check('document_send',signal);
+    checkSend(host,signal);
     if (key) store.check(last,key);
   };
   check();
@@ -79,23 +84,23 @@ export function registerDocuments(tools:MainToolRegistry) {
   tools.register({
     name:'document_create',title:'生成文本文件',
     description:'仅在提问者明确要求制作文件时生成 TXT、Markdown、CSV 或 JSON。title 只填简短标题，不含路径或扩展名。content 写完整正文，禁止凭据、隐私或表格公式。默认发回当前会话，仅暂存时填 send:false。',
-    schema:create,isAvailable:t=>!!t.documentEnabled && t.documentSendEnabled!==false,
+    schema:create,isAvailable:t=>!!t.documentEnabled,
     validate:a=>validDocument(asFile(a)),
     execute:async (args,ctx)=>{
       const host=chat(ctx.host),store=host.documents;
       if (!store) invalidTool();
       const {last,context}=host.turn;
       const file=asFile(args);
-      if (args.send===false) {
-        store.create(last,context.triggers,file);
-        return {kind:'deliver',segments:[{type:'text',text:'文件已暂存，一小时内可以在这里让我发给你。'}]};
-      }
-      try {host.check('document_send',ctx.signal);}
+      try {checkSend(host,ctx.signal);}
       catch(error) {
         ctx.signal.throwIfAborted();
         if (!ctx.allowed() || !host.active() || !(error instanceof BridgeError) || error.code!=='QQ_DENIED') throw error;
         store.create(last,context.triggers,file);
         return {kind:'deliver',segments:[{type:'text',text:'文件已暂存，当前会话没有开启文件发送。'}]};
+      }
+      if (args.send===false) {
+        store.create(last,context.triggers,file);
+        return {kind:'deliver',segments:[{type:'text',text:'文件已暂存，一小时内可以在这里让我发给你。'}]};
       }
       return send(host,file,ctx.signal);
     },

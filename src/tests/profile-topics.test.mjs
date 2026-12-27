@@ -7,6 +7,7 @@ import {openDatabase} from '../../bin/harness/sqlite.js';
 import {GroupProfiles,hash} from '../../bin/admin/profile-store.js';
 import {memberKey} from '../../bin/admin/members.js';
 import {translate} from '../../bin/plugin/qq/gateway.js';
+import {tool} from './tool-fixtures.mjs';
 import {Harness} from '../../bin/harness/harness.js';
 import {ModelRouter} from '../../bin/harness/models.js';
 import {loadConfig} from '../../bin/harness/config.js';
@@ -89,7 +90,7 @@ test('stable facts and temporary observations use independent evidence and windo
   assert.equal(JSON.parse(store.read(user,1,'')).summary,'偏好文字交流');
 });
 
-test('the gate sees titles only and cannot use another focused speaker’s references',async()=>{
+test('only Main receives the focused speaker’s titles and can request matching details',async()=>{
   const requests=[], chosen=[];
   const models=new ModelRouter(cfg,'deepseek',{deepseek:{async complete(request){
     const data=JSON.parse(request.content);
@@ -97,12 +98,13 @@ test('the gate sees titles only and cannot use another focused speaker’s refer
     if(request.role==='interest'){
       const id=data.triggerIds.at(-1);
       return {text:JSON.stringify({reply:true,needRag:false,interestScore:9,
-        recentRefs:id==='1'?[]:['C01','C99'],focus:id==='4'?[0]:undefined})};
+        focus:id==='4'?['3']:undefined})};
     }
+    if (!data.followUp && data.triggerIds.at(-1)==='2') return tool('recall_memory',{refs:['C01']});
     return {text:'{"text":"ok"}'};
   }}});
   const bot=new Harness(cfg,{models,profileEnabled:()=>true,
-    profiles:{topics:()=>[{ref:'C01',topic:topic.topic}],
+    profiles:{topics:(_,uid)=>uid===user?[{ref:'C01',topic:topic.topic}]:[{ref:'C02',topic:'其他话题'}],
       async get(group,uid,level,query,refs=[]){
         chosen.push([uid,...refs]);
         if(refs.length)return JSON.stringify({recent:[{text:topic.text}]});
@@ -111,13 +113,14 @@ test('the gate sees titles only and cannot use another focused speaker’s refer
   bot.receive(entry(1,'换个话题'));await bot.flush();
   bot.receive(entry(2,'继续说上次的事'));await bot.flush();
   bot.receive({...entry(3,'前者'),userId:'other'});bot.receive(entry(4,'后者'));await bot.flush();
-  assert.deepEqual(chosen,[[user],[user,'C01'],['other']]);
+  assert.deepEqual(chosen,[[user],[user],[user,'C01'],['other']]);
   const gates=requests.filter(c=>c.role==='interest');
-  assert.ok(gates.every(c=>c.data.recentTopics[0].topic===topic.topic));
+  assert.ok(gates.every(c=>!c.data.recentTopics));
   assert.ok(gates.every(c=>!JSON.stringify(c.data).includes(topic.text)));
   const mains=requests.filter(c=>c.role==='main');
-  assert.deepEqual(mains.map(c=>!!c.data.profile),[false,true,false]);
-  assert.ok(mains.every(c=>!c.data.recentTopics));
+  assert.deepEqual(mains.map(c=>!!c.data.profile),[false,false,true,false]);
+  assert.equal(mains[1].data.recentTopics[0].topic,topic.topic);
+  assert.deepEqual(mains[3].data.recentTopics,[{ref:'C02',topic:'其他话题'}]);
   assert.doesNotMatch(JSON.stringify(mains.at(-1)),/示例游戏/);
 });
 

@@ -20,7 +20,6 @@ export class ModelRouter {
   readonly ask;
   readonly checkOutbound;
   readonly editPersonality;
-  readonly extractMention;
   readonly refreshProfile;
   readonly refreshGroup;
   readonly rankHistory;
@@ -49,7 +48,6 @@ export class ModelRouter {
     this.drawingText = drawing.drawingText;
     const context = createContextModels(engine);
     this.editPersonality = context.editPersonality;
-    this.extractMention = context.extractMention;
     this.refreshProfile = context.refreshProfile;
     this.refreshGroup = context.refreshGroup;
     this.rankHistory = context.rankHistory;

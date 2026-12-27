@@ -15,7 +15,7 @@ const maxEvents = 100;
 const lifetime = 7 * 86400000;
 const diagnostic = z.strictObject({
   time: z.int().min(0).max(8640000000000000),
-  role: agentRole,
+  role: agentRole.or(z.literal('mention')), // Read historical usage only.
   failed: z.boolean(),
   missing: z.boolean(),
   durationMs: z.int().nonnegative(),

@@ -39,7 +39,6 @@ function router(respond){
   return new ModelRouter(config,'deepseek',{deepseek:{async complete(req){
     const data=JSON.parse(req.content);
     if(req.role==='interest')return {text:'{"reply":true,"reason":"直接请求","interestScore":9,"needRag":false}'};
-    if(req.role==='mention')return {text:'{"summary":"","sourceIndexes":[]}'};
     assert.equal(req.role,'main');
     return modelReply(respond(req,data));
   }}});

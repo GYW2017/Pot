@@ -8,14 +8,13 @@ export const modelSchema = z.strictObject({
 });
 export const maxFrameBytes = 4 * 1024 * 1024;
 export const maxParallelRequests = 4;
-// Chat, delegated jobs, automatic image descriptions and both drawing captions
+// Chat, delegated jobs, media preparation and both drawing captions
 // have independent schedulers. Each can have one Pi call per running job.
 export const maxBackgroundRequests = 2;
 export const maxVisionRequests = 2;
-export const maxMentionRequests = 4;
-export const maxBridgeRequests = maxParallelRequests + maxBackgroundRequests + maxVisionRequests + maxMentionRequests + 2;
+export const maxBridgeRequests = maxParallelRequests + maxBackgroundRequests + maxVisionRequests + 2;
 // The bridge publishes model metadata only. Credentials and OAuth never cross JSONL.
-export const agentRole=z.enum(['main','interest','memory','rag','vision','detail','compact','mainCompact','draw','web','mention','personality','outbound','stt']);
+export const agentRole=z.enum(['main','interest','memory','rag','vision','detail','compact','mainCompact','draw','web','personality','outbound','stt']);
 export const sttDefault={provider:'openai-codex',model:'gpt-6.3-astra',thinkingLevel:'low'} as const;
 export type AgentRole=z.infer<typeof agentRole>;
 export const thinkingLevel=z.enum(['off','minimal','low','medium','high','xhigh','max']);
@@ -26,7 +25,7 @@ export const agentAssignments=z.partialRecord(agentRole,z.union([
 ]));
 export type AgentAssignments=z.infer<typeof agentAssignments>;
 export const inheritFrom:Partial<Record<AgentRole,AgentRole>>={
-  compact:'interest',mainCompact:'main',detail:'vision',draw:'main',web:'main',mention:'interest',personality:'main',outbound:'interest',
+  compact:'interest',mainCompact:'main',detail:'vision',draw:'main',web:'main',personality:'main',outbound:'interest',
 };
 const piTarget = modelSchema.omit({maxTokens:true}).extend({
   reasoning:modelSchema.shape.reasoning.unwrap(),ready:z.boolean(),images:z.boolean(),search:z.boolean(),

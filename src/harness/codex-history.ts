@@ -11,7 +11,7 @@ const maxBlocks = 16;
 export function codexHistory(request: ModelRequest) {
   const { historyLayout: layout, content } = request;
   if (!layout || !request.cacheSessionId || request.imageSha256 || request.drawing ||
-      !['interest','main','mention'].includes(request.role) || Buffer.byteLength(content) < blockBytes) return;
+      !['interest','main'].includes(request.role) || Buffer.byteLength(content) < blockBytes) return;
   const { past, linked } = layout;
   const { messages, historySummary, ...turn } = JSON.parse(content);
   if (!Array.isArray(messages) || !Array.isArray(turn.triggerIds) ||

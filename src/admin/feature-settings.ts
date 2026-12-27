@@ -83,9 +83,14 @@ export class FeatureSettings {
       voiceSettings.parse(d);
     },()=>reload('voice'));
     add('search',join(root,'search.local.json'),search,d=>{
-      const value=z.object({searxng:z.object({port}).nullable()}).parse(d).searxng;
-      return {enabled:!!value,port:value?.port??8080};
-    },(d,v)=>{d.searxng=v.enabled?{port:v.port}:null;},()=>reload('search'));
+      const {searxng,disabledPort}=z.object({searxng:z.object({port}).nullable(),disabledPort:port.optional()}).parse(d);
+      return {enabled:!!searxng,port:searxng?.port??disabledPort??8080};
+    },(d,v)=>{
+      // Keep null as the explicit off switch for the transport, even across upgrades.
+      d.searxng=v.enabled?{port:v.port}:null;
+      if (v.enabled) delete d.disabledPort;
+      else d.disabledPort=v.port;
+    },()=>reload('search'));
     add('comfy',join(root,'comfyui.json'),comfy,d=>{
       const {models,modelsDir,...settings}=comfySettings.parse(d);
       return settings;

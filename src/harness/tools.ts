@@ -157,6 +157,12 @@ export class ToolRegistry<A = object> {
 
   names() { return [...this.entries.keys()]; }
 
+  publicTools(policy:ToolPolicy,group:string,model:string) {
+    return [...this.entries.values()]
+      .filter(entry=>!entry.internal && permitted(policy,group,entry.spec.name,model))
+      .map(({spec,title})=>({name:spec.name,title:title??spec.name}));
+  }
+
   titles() {
     return Object.fromEntries([...this.entries].map(([key,entry])=>[key,entry.title ?? key]));
   }

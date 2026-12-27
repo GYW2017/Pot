@@ -24,6 +24,11 @@ type Row={
 const hash=(...items:string[])=>createHash('sha256').update(JSON.stringify(items)).digest('hex');
 const unavailable='没有找到你在本会话中的这项任务。';
 const activeLimit=8;
+const retryStorageMs=60_000;
+function readRule(rule:string):Timing|undefined {
+  try {return timing.safeParse(JSON.parse(rule)).data;}
+  catch {return;}
+}
 const retention=7*86400000;
 const clean=(text:string)=>text.replace(/\s+/g,' ').slice(0,48);
 const label=(kind:string)=>kind==='agent'?'定时任务':'提醒';
@@ -82,6 +87,13 @@ export class ScheduledTasks {
     this.notify();
   }
 
+  private retryLater(){
+    clearTimeout(this.timer);
+    if (!this.paused && this.runner && this.targets.size)
+      this.timer=setTimeout(()=>this.tick(),retryStorageMs).unref();
+    this.storageError();
+  }
+
   // Only a live adapter supplies target addresses. Models and persisted
   // instructions never choose a conversation, account or recipient.
   bind(groups:string[],runner?:TimedRunner,reconnecting=false){
@@ -137,7 +149,8 @@ export class ScheduledTasks {
   }
 
   private summary(row:Row){
-    const when=timing.parse(JSON.parse(row.rule));
+    const when=readRule(row.rule);
+    if (!when) return [label(row.kind),'时间规则无效',clean(row.body)].join(' · ');
     const status=this.status(row);
     const progress=status==='waiting'?'':status==='sent'?'已发送':status==='running'?'执行中':
       status==='retrying'?'等待重试':status==='interrupted'?'上次中断':row.result?'发送未确认，可查结果':'执行失败';
@@ -196,8 +209,12 @@ export class ScheduledTasks {
             db.exec('ROLLBACK');
             return report('该任务正在执行或已结束，无法修改。');
           }
-          const when:Timing=tool.when?resolveMorning(tool.when,sender.text??'',sender.timestamp)
-            :timing.parse(JSON.parse(row!.rule));
+          const when=tool.when?resolveMorning(tool.when,sender.text??'',sender.timestamp)
+            :readRule(row!.rule);
+          if (!when) {
+            db.exec('ROLLBACK');
+            return report('原任务的时间规则无效，请重新指定时间。');
+          }
           const due=!tool.when?row!.due!:'afterSeconds' in when
             ? Math.max(now+1000,nextRun(when,Math.min(sender.timestamp,now))!) : nextRun(when,now)!;
           const kind=tool.kind??row!.kind,body=tool.text??row!.body;
@@ -267,10 +284,14 @@ export class ScheduledTasks {
     if(this.running.size>=4)return;
     try{
       const next=this.pending()[0]?.due;
+      if(this.warning && this.runner && this.targets.size) {
+        this.warning='';
+        this.notify();
+      }
       if(next==null)return;
       this.timer=setTimeout(()=>this.tick(),Math.min(300000,Math.max(0,next-Date.now())));
       this.timer.unref();
-    }catch{this.storageError();}
+    }catch{this.retryLater();}
   }
 
   tick(){
@@ -285,8 +306,21 @@ export class ScheduledTasks {
         const row=db.prepare('SELECT * FROM jobs WHERE id=? AND due=?').get(item.id,item.due) as unknown as Row|undefined;
         if(!row)continue;
         const groupId=this.targets.get(row.scope)!;
-        const due=row.scheduled_due ?? row.due!,when=timing.parse(JSON.parse(row.rule));
-        const next=nextRun(when,now,due);
+        const due=row.scheduled_due ?? row.due!;
+        const when=readRule(row.rule);
+        let next:number|null;
+        try {
+          if (!when) throw new RangeError('Invalid rule.');
+          next=nextRun(when,now,due);
+        } catch (error) {
+          if (!(error instanceof RangeError)) throw error;
+          // Match the actual wake-up, not the original interval anchor of a retry.
+          const failed=db.prepare("UPDATE jobs SET due=NULL,status='failed',last=?,scheduled_due=NULL,"+
+            'retry_count=0,reply=NULL,expires=NULL WHERE id=? AND due=? AND rule=?')
+            .run(now,row.id,row.due,row.rule);
+          if (failed.changes) this.notify({groupId,id:row.id,status:'failed'});
+          continue;
+        }
         // Claim before making a billable call or sending a message. Never
         // replay an uncertain delivery after a crash or an ambiguous timeout.
         const claim=db.prepare("UPDATE jobs SET due=?,last=?,status='running',result=NULL,reply=NULL,expires=NULL,retry_count=0,scheduled_due=NULL WHERE id=? AND due=?")
@@ -304,7 +338,7 @@ export class ScheduledTasks {
         this.notify();
       }
       this.arm();
-    }catch{this.storageError();}
+    }catch{this.retryLater();}
   }
 
   private async run(job:TimedJob,signal:AbortSignal,runner:TimedRunner,when:Timing,attempt:number){

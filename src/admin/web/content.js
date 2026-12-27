@@ -78,6 +78,8 @@ export function contentPanel({act}) {
   const form=$('contentForm'),save=$('contentSave'),reload=$('contentReload'),note=$('contentNote');
   let latest,version,dirty=false,saving=false,state,visible=Object.keys(names);
   const timers=Object.keys(defaults).map(cacheField);
+  // A stale save button may be disabled while its unsaved value is retained.
+  const optionEdits=new Map();
   const fields=Object.entries(names).map(([kind,title])=>{
     const row=element('div','','pluginRoute'),copy=element('div','');
     const label=element('label',title),hint=element('small',''),select=element('select','');
@@ -152,22 +154,25 @@ export function contentPanel({act}) {
         const fields=s.controls.map(c=>{
           const label=element('label',c.label);
           const input=element('input','');
-          input.type='number';input.value=String(c.value);input.required=true;
+          input.type='number';input.value=optionEdits.get(s.id)?.[c.key] ?? String(c.value);input.required=true;
           input.min=String(c.min);input.max=String(c.max);
           input.id='option-'+s.id+'-'+c.key;
           label.append(input);form.append(label);
           return [c.key,input];
         });
         const saveOption=element('button','保存参数','outline');
-        saveOption.type='submit';saveOption.disabled=true;
+        saveOption.type='submit';saveOption.disabled=!optionEdits.has(s.id);
         form.append(saveOption);
-        form.oninput=()=>{saveOption.disabled=false;};
+        form.oninput=()=>{
+          optionEdits.set(s.id,Object.fromEntries(fields.map(([key,field])=>[key,field.value])));
+          saveOption.disabled=latest.version!==version || saving;
+        };
         form.onsubmit=async event=>{
           event.preventDefault();
           if (pending() || saveOption.disabled) return;
           saveOption.disabled=true;
           const values=Object.fromEntries(fields.map(([key,field])=>[key,Number(field.value)]));
-          if (!await update('content-options',{version,id:s.id,values})) saveOption.disabled=false;
+          if (!await update('content-options',{version,id:s.id,values})) saveOption.disabled=version!==latest.version;
         };
         row.append(form);
       }
@@ -252,6 +257,8 @@ export function contentPanel({act}) {
     save.disabled=reload.disabled=true;
     try {
       if (!await act(name,body,'插件与缓存设置已生效')) return false;
+      if (name==='content-reload') optionEdits.clear();
+      if (name==='content-options') optionEdits.delete(body.id);
       show();
       if (keepSender!==undefined) {sender.value=keepSender;sender.onchange();}
       if (drafts.length) {
@@ -265,7 +272,7 @@ export function contentPanel({act}) {
       save.disabled=!dirty || version!==latest.version || !!latest.warning;
     }
   }
-  reload.onclick=()=>{if(!(dirty||sendDirty) || confirm('重新载入将放弃未保存的修改。')) return update('content-reload',{});};
+  reload.onclick=()=>{if(!render.dirty() || confirm('重新载入将放弃未保存的修改。')) return update('content-reload',{});};
   form.onsubmit=e=>{
     e.preventDefault();
     if (save.disabled) return;
@@ -290,12 +297,13 @@ export function contentPanel({act}) {
       if (switched) senderOptions();
       return status();
     }
-    if (!dirty && !sendDirty && !$('serviceEditor').open) return show();
+    if (!render.dirty() && !$('serviceEditor').open) return show();
+    for (const button of $('contentServices').querySelectorAll('.pluginOptions button')) button.disabled=true;
     sendSave.disabled=true;
     save.disabled=true;
     note.textContent='解析设置已在其他页面更改，请重新载入。';
   }
-  render.dirty=()=>dirty || sendDirty || !!$('contentServices').querySelector('.pluginOptions button:not(:disabled)');
-  render.reset=show;
+  render.dirty=()=>dirty || sendDirty || optionEdits.size>0;
+  render.reset=()=>{optionEdits.clear();show();};
   return render;
 }

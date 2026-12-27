@@ -5,7 +5,6 @@ import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {Harness} from '../../bin/harness/harness.js';
 import {ModelRouter} from '../../bin/harness/models.js';
-import {MentionAgent} from '../../bin/harness/mention.js';
 import {loadConfig} from '../../bin/harness/config.js';
 import {recognitionScope} from '../../bin/harness/recognition.js';
 import {InterestSettings} from '../../bin/admin/interest-settings.js';
@@ -27,7 +26,7 @@ function setup(t,respond,ports={},options={}) {
     const result=await respond(call);
     return result?.toolCall ? result : modelReply(result??(req.role==='interest' ? high : {text:'回复'}));
   }}});
-  const host=new Harness(config,{models,mentions:new MentionAgent(models,config),onTask:j=>tasks.push(j),
+  const host=new Harness(config,{models,onTask:j=>tasks.push(j),
     output:{async send(r){sent.push(r);return {id:'reply'+sent.length};}},...ports});
   t.after(async()=>{await host.stop();rmSync(dir,{recursive:true,force:true});});
   const turn=async(...messages)=>{for(const m of messages)host.receive(m);await host.flush();};
@@ -67,41 +66,40 @@ test('short context uses a UTF-8 budget and excludes secrets, prior admissions a
   await turn(message('token','https://example.org/?rkey=secret'));
   await turn(message('go','接话'));
   const tail=requests.at(-1).data.recentAmbient;
-  assert.ok(tail.length>0 && tail.length<=6 && Buffer.byteLength(JSON.stringify(tail))<=2048);
+  assert.ok(tail.length>0 && tail.length<=8 && Buffer.byteLength(JSON.stringify(tail))<=4096);
   assert.ok(tail.every(m=>m.id.startsWith('row') && !m.text.includes('�')));
 });
 
-test('ordinary mentions wait for the gate; a non-mention may request the separate analyst',async t=>{
-  const {turn,requests}=setup(t,({role,id,data})=>{
-    if(role==='interest') return id==='no'?{reply:false}:id==='deep'?{...high,context:{mention:true}}:high;
-    if(role==='mention')return {summary:'关联信息',sourceIds:data.recentIds.slice(-1)};
+test('gate-selected originals reach Main without another agent or a legacy lookup',async t=>{
+  const {turn,requests}=setup(t,({role,id})=>{
+    if(role==='interest') return id==='no'?{reply:false}:id==='deep'?
+      {...high,related:['no'],needRag:true,context:{mention:true}}:high;
   });
   await turn(message('no','不接话',{mentionedBot:true}));
   await turn(message('short','你好',{mentionedBot:true}));
   await turn(message('deep','前面两人的说法有何区别'));
-  assert.deepEqual(requests.map(r=>r.role),['interest','interest','main','interest','mention','main']);
-  assert.equal(requests.at(-1).data.mention.summary,'关联信息');
-  assert.equal(requests.at(-1).data.recentAmbient,undefined);
+  assert.deepEqual(requests.map(r=>r.role),['interest','interest','main','interest','main']);
+  assert.equal(requests.at(-1).data.linkedContext[0].text,'不接话');
+  assert.equal(requests.at(-1).data.mention,undefined);
 });
 
-test('a distant quoted @ can start analysis before the gate completes, without later messages', {timeout:3000},async t=>{
+test('a distant quoted @ preserves its original across gate latency, excluding later arrivals',{timeout:3000},async t=>{
   const hold=Promise.withResolvers(),started=Promise.withResolvers();
-  const {host,turn,requests,sent}=setup(t,({role,id,data})=>{
-    if(role==='interest') return id==='ask'?hold.promise:{reply:false};
-    if(role==='mention'){
-      started.resolve(data.recentIds);
-      return {summary:'引用老消息',sourceIds:['old']};
-    }
+  const {host,turn,requests,sent}=setup(t,({role,id})=>{
+    if(role==='interest' && id==='ask'){started.resolve();return hold.promise;}
+    if(role==='interest')return {reply:false};
   });
   await turn(message('old','被引用的旧话题'),...Array.from({length:12},(_,i)=>message('n'+i,'其他话题'+i)));
   host.receive(message('ask','这个怎么看',{mentionedBot:true,replyToId:'old'}));
-  const ids=await started.promise;
-  assert.ok(ids.includes('old'));
+  await started.promise;
+  host.receive(message('later','未来消息',{userId:'other'}));
   assert.equal(sent.length,0);
   hold.resolve(high);
   await host.flush();
-  assert.equal(requests.filter(r=>r.role==='mention').length,1);
-  assert.equal(requests.at(-1).data.mention.summary,'引用老消息');
+  const mains=requests.filter(r=>r.role==='main');
+  assert.equal(mains.length,1);
+  assert.equal(mains[0].data.linkedContext[0].text,'被引用的旧话题');
+  assert.doesNotMatch(JSON.stringify(mains),/未来消息/);
 });
 
 test('group settings persist independently, take effect live and never leak into Main or another room',async t=>{
@@ -213,7 +211,7 @@ test('a message by a different member breaks adjacency and never enters the froz
 test('an accepted memory lookup can take a supplement, and recalling it cancels the result',
   {timeout:3000},async t=>{
   const started=Promise.withResolvers(),release=Promise.withResolvers();
-  const {host,sent,requests}=setup(t,({role})=>role==='interest'?{...high,needRag:true}:undefined,
+  const {host,sent,requests}=setup(t,({role,data})=>role==='main'&&!data.followUp?tool('recall_memory',{}):undefined,
     {profiles:{async get(){started.resolve();return release.promise;}}});
   host.receive(message('a','记得吗',{mentionedBot:true}));
   await started.promise;
@@ -222,7 +220,7 @@ test('an accepted memory lookup can take a supplement, and recalling it cancels 
   release.resolve('提取结果');
   await host.flush();
   assert.deepEqual(sent.map(r=>r.sequence),[1]);
-  assert.deepEqual(requests.map(c=>c.role),['interest']);
+  assert.deepEqual(requests.map(c=>c.role),['interest','main']);
 });
 
 test('a history amendment stays in the final answer and does not change the database query or permissions',
@@ -310,4 +308,47 @@ test('invalid query rewrites retry and only format errors can reuse the public g
     assert.equal(requests.at(-1).data.web.status,mode==='url'?'found':expected[mode]?'empty':'blocked');
     assert.deepEqual(requests.at(-1).data.lookupSupplements,['只要中/英文']);
   }
+});
+
+test('a photo follow-up keeps both sides of a correction and only the hostname of a background link',async t=>{
+  const started=Promise.withResolvers(),done=Promise.withResolvers();
+  const {host,requests,sent,turn}=setup(t,({role,id,data})=>{
+    if (role==='interest') return id==='photo'?{...high,related:['a','b']}:{reply:false};
+    if (role==='main' && !data.followUp) return tool('inspect_image',{source:1,images:[1]});
+  },{inspect:async()=>{started.resolve();return done.promise;}});
+  await turn(message('a','蓝色的就是新版 https://example.org/private/path?q=abc'),
+    message('b','那是测试版，正式版是红色',{userId:'bob'}));
+  host.receive(message('photo','那这个呢',{mentionedBot:true,attachments:[
+    {id:'img',kind:'image',description:'红色外包装'}]}));
+  await started.promise;
+  assert.deepEqual(sent.map(r=>r.sequence),[1]);
+  host.receive(message('later','后来补充的说法',{userId:'bob'}));
+  done.resolve({status:'observed',basis:'红色'});
+  await host.flush();
+  const mains=requests.filter(c=>c.role==='main');
+  assert.equal(mains.length,2);
+  for (const {data} of mains) {
+    assert.deepEqual(data.linkedContext.map(r=>r.userId),['alice','bob']);
+    assert.match(data.linkedContext[0].text,/蓝色.*example\.org/);
+    assert.match(data.linkedContext[1].text,/正式版是红色/);
+    assert.equal(data.messages.at(-1).attachments[0].description,'红色外包装');
+    assert.doesNotMatch(JSON.stringify(data),/private\/path|q=abc|后来补充/);
+  }
+  assert.equal(mains[1].data.imageDetail.basis,'红色');
+  assert.deepEqual(sent.map(r=>r.sequence),[1,2]);
+  assert.doesNotMatch(JSON.stringify(host.mainHistories.get(room).snapshot()),/测试版|example\.org/);
+});
+
+test('disabling ambient context still permits explicitly selected references and never admits revoked data',async t=>{
+  const {turn,requests,host,config}=setup(t,({role,id})=>{
+    if (role==='interest')return id==='ask'?{...high,related:['gone','selected']}:{reply:false};
+  });
+  config.historyWindowKiB.ambient=0;
+  await turn(message('gone','不应再出现'),message('selected','指定原话'),message('chatter','随口一说'));
+  host.withdraw(room,'gone');
+  await turn(message('ask','他说的是什么意思？',{mentionedBot:true}));
+  const data=requests.at(-1).data;
+  assert.equal(data.recentAmbient,undefined);
+  assert.deepEqual(data.linkedContext.map(r=>r.text),['指定原话']);
+  assert.doesNotMatch(JSON.stringify(data),/不应再出现|随口一说/);
 });

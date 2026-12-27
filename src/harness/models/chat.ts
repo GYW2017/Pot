@@ -45,6 +45,8 @@ export function createChatModel(
       (item.generated && tools.has('document_send')));
     if (tools) input = {
       ...input,toolHints:tools.hints,
+      imageOptions:tools.has('inspect_image')?input.imageOptions:undefined,
+      recentTopics:tools.has('recall_memory')?input.recentTopics:undefined,
       mentionOptions:tools.has('reply_mention') ? input.mentionOptions : undefined,
       profileMention:tools.has('profile_read') && input.profileMention,
       stickerMoods:tools.has('reply_sticker') && input.stickerMoods?.length ? input.stickerMoods : undefined,
@@ -62,11 +64,7 @@ export function createChatModel(
         input.researchEnabled ||
         input.scheduleEnabled)
         ? 512
-        : role === 'interest' && input.webEnabled
-          ? 256
-          : role === 'interest' && (input.profileEnabled || input.detailEnabled)
-            ? 192
-            : 0;
+        : role === 'interest' ? 192 : 0;
     const fileBudget=tools?.has('document_create') ? Math.min(2048,Math.floor(engine.config.mainContextTokens/8)) : 0;
     // Reasoning and visible JSON share the output limit. A Pi role can be
     // routed to a reasoning model even when its profile budgets only 96 tokens.
@@ -124,13 +122,17 @@ export function createChatModel(
       },
       ({ text, toolCall, declaredTools }, attempt) => {
         check();
-        const decision = role === 'interest' ? readDecision(text, attempt - 1) : undefined;
+        const decision = role === 'interest' ? readDecision(text, attempt - 1, prepared.triggerIds) : undefined;
         if (
           decision && considersReply(input, decision) &&
           decision.focus &&
           (!decision.focus.length || decision.focus.some((i) => i >= sourceIds.length))
         ) {
           throw new GateOutputError('focus', attempt - 1);
+        }
+        if (decision?.related?.length) {
+          const visible=new Set<string>((JSON.parse(content).messages??[]).map((m:{id:string})=>m.id));
+          decision.related=[...new Set(decision.related.filter(id=>visible.has(id)))];
         }
         let answer:MainAnswer|undefined;
         if (role === 'main') {

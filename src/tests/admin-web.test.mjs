@@ -1043,7 +1043,7 @@ test('Pi assignment frame directly edits an inherited model, reports pending edi
   const parent={postMessage(message,target){assert.equal(target,origin);messages.push(message);}};
   let receive;
   const frame={parent,addEventListener(name,handler){if(name==='message')receive=handler;}};
-  const routes={roles:['main','interest','mention'],agents:{},inheritFrom:{mention:'interest'},
+  const routes={roles:['main','interest','compact'],agents:{},inheritFrom:{compact:'interest'},
     defaultModel:{provider:'local',model:'a'},providers:[{id:'local',name:'Local',
       models:['a','b'].map(id=>({id,levels:['low','high'],defaultLevel:'low'}))}]};
   const pending=Promise.withResolvers();
@@ -1067,7 +1067,7 @@ test('Pi assignment frame directly edits an inherited model, reports pending edi
   pick.value='b';
   pick.onchange();
   assert.equal($('provider-interest').value,'local');
-  assert.match($('model-mention').textContent,/local \/ b/);
+  assert.match($('model-compact').textContent,/local \/ b/);
   assert.deepEqual(messages,['pi-ready','pi-dirty']);
   const applying=$('agentApply').onclick();
   assert.equal($('agents').inert,true);
@@ -1185,4 +1185,38 @@ test('the functional settings workspace groups models, resolver parameters, cach
   tab('文档');
   assert.equal($('cacheBox').hidden,true);
   assert.deepEqual(visible('contentResolvers').map(n=>n.getAttribute('data-task')),['document']);
+});
+
+test('plugin numeric drafts survive a sibling save and a remote poll until an explicit reload',async t=>{
+  page(t);
+  const {contentPanel}=await import('../../bin/admin/web/content.js');
+  const state={version:'1',choices:{image:['pi'],detail:[],document:[],card:[],audio:[]},
+    resolvers:{image:'pi',detail:null,document:null,card:null,audio:null},
+    cacheHours:{image:168,detail:168,audio:24},warning:'',
+    services:[{id:'pi',plugin:'pi-vision',tasks:['image'],controls:[{key:'maxTokens',value:512,min:384,max:4096,label:'输出上限'}]}]};
+  const render=contentPanel({act:async(name,body)=>{
+    if (name==='content-settings') Object.assign(state,{version:'2',cacheHours:body.cacheHours});
+    render({contentSettings:state});
+    return true;
+  }});
+  render({contentSettings:state});
+  const edit=()=>$('option-pi-maxTokens');
+  const form=()=>$('contentServices').querySelector('form');
+  edit().value='777';
+  form().oninput();
+  $('imageIdle').value='180';
+  $('contentForm').oninput();
+  await $('contentForm').onsubmit({preventDefault(){}});
+  assert.equal(edit().value,'777');
+  assert.equal(form().querySelector('button').disabled,false);
+  state.version='3';
+  render({contentSettings:state});
+  render({contentSettings:state});
+  assert.equal(edit().value,'777');
+  assert.ok(render.dirty());
+  assert.equal(form().querySelector('button').disabled,true);
+  assert.match($('contentNote').textContent,/其他页面/);
+  await $('contentReload').onclick();
+  assert.equal(edit().value,'512');
+  assert.equal(render.dirty(),false);
 });

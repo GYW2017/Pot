@@ -20,7 +20,8 @@ function start(t,fail=false){
     const text='response-'+data.triggerIds.at(-1);
     return {text:JSON.stringify({text}),usage:{input:100,cacheRead:t?231000:20,output:10}};
   }}});
-  const bot=new Harness(config,{models,profiles:{get:async()=> 'ephemeral-profile'},
+  const bot=new Harness(config,{models,profileEnabled:group=>group==='room',
+    profiles:{get:async()=> 'ephemeral-profile'},
     output:{async send(r){if(fail && !sent.length){fail=false;throw Error('send failed');}sent.push(r);}}});
   return {calls,sent,bot};
 }
@@ -46,6 +47,7 @@ test('Main is a stable admitted-only timeline, separate for groups and for priva
   assert.equal(mains[3].data.messages[1].isSelf,true);
   assert.ok(mains[3].content.startsWith(mains[0].content.split('],"kind":')[0]));
   assert.equal(mains[3].data.profile,'ephemeral-profile');
+  assert.deepEqual(mains.map(r=>!!r.data.profile),[true,false,false,true]);
   assert.equal(mains[3].content.split('ephemeral-profile').length,2);
   assert.doesNotMatch(mains[3].content,/unrelated|batch noise|other group|private question/);
   const gates=calls.filter(c=>c.role==='interest');

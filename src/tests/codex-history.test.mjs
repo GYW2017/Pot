@@ -53,13 +53,12 @@ function setup(fail=false) {
   return {router,calls,meter};
 }
 
-for(const role of ['main','interest','mention'])test(role+' keeps Codex history blocks stable when a distant quote is pinned',async()=>{
+for(const role of ['main','interest'])test(role+' keeps Codex history blocks stable when a distant quote is pinned',async()=>{
   const h=history(role), {router,calls,meter}=setup();
   const ask=async m=>{
     h.append(m);
     const signal=AbortSignal.timeout(2000);
-    return role==='mention'?router.extractMention(h,m,h.preceding(m,10).map(x=>x.id),signal):
-      router.ask(role,{kind:role==='main'?'direct':'batch',triggers:[m],gateHistory:h,mainHistory:h,
+    return router.ask(role,{kind:role==='main'?'direct':'batch',triggers:[m],gateHistory:h,mainHistory:h,
         profile:role==='main'?'temporary '+m.id:undefined,scheduleEnabled:role==='main'},signal);
   };
   await ask(row('a','first turn'));
@@ -76,7 +75,6 @@ for(const role of ['main','interest','mention'])test(role+' keeps Codex history 
   assert.equal(current.linkedHistory[0].id,'0');
   assert.equal(current.messages.at(-1).text,'quoted turn');
   if(role==='main') assert.equal(current.profile,'temporary b');
-  if(role==='mention') assert.equal(current.recentIds[0],'0');
   assert.ok(!JSON.stringify(b).includes('temporary a'));
   const ids=b.parts.flatMap(p=>p.messages.map(m=>m.id));
   assert.equal(new Set(ids).size,ids.length);

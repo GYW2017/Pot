@@ -10,7 +10,6 @@ import { retryDelay } from '../network/retry.js';
 import type { Message } from './contracts.js';
 import { BridgeError } from '../shared/errors.js';
 import { readConfig, loadConfig } from './config.js';
-import { MentionAgent } from './mention.js';
 import { StickerLibrary } from './stickers/library.js';
 import { GroupArchive } from './group-archive.js';
 import { Harness } from './harness.js';
@@ -82,7 +81,6 @@ async function run() {
     let onlineSince=Date.now();
     const bot = new Harness(config, {
       onlineSince:()=>onlineSince,
-      mentions:onebot?new MentionAgent(models,config):undefined,
       archive, models, schedules, stickers, memory: knowledge, search: knowledge,
       documents,canSendMedia:kind=>!!content?.sender(kind),
       messages: onebot ? new InMemoryMessages(256) : undefined,

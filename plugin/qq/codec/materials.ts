@@ -55,11 +55,12 @@ async function inspect(data:Buffer):Promise<Image> {
 
 // Official Markdown materials are account-scoped. Reuse only within this
 // gateway and destination. Do not persist signed links or retain image bytes.
+export type MaterialBatch={items:string[];confirm:()=>void;invalidate:()=>void};
 export class Materials {
-  private readonly cache=new IdleCache<string,string>(24*hour);
+  private readonly cache=new IdleCache<string,{url:string}>(24*hour);
   clear() { this.cache.clear(); }
 
-  async render(group:string,buffers:Buffer[],io:Options) {
+  async render(group:string,buffers:Buffer[],io:Options):Promise<MaterialBatch> {
     if (buffers.reduce((n,data)=>n+data.length,0)>imageLimit)
       throw new BridgeError('QQ_IMAGE_SIZE','Album too large.');
     const images:Image[]=[];
@@ -69,16 +70,30 @@ export class Materials {
         images.push(await inspect(bytes));
       }
       const items:string[]=[];
+      const used=new Map<string,{url:string}>();
       for (const image of images) {
         io.check();
         const key=group+':'+image.key;
-        const previous=this.cache.get(key);
-        const url=previous ?? await this.upload(image,io);
-        io.check();
-        if (!previous) this.cache.set(key,url);
-        items.push('![图片 #'+image.width+'px #'+image.height+'px]('+url+')');
+        let entry=this.cache.peek(key);
+        if (!entry) {
+          entry={url:await this.upload(image,io)};
+          io.check();
+          this.cache.set(key,entry);
+        }
+        used.set(key,entry);
+        items.push('![图片 #'+image.width+'px #'+image.height+'px]('+entry.url+')');
       }
-      return items;
+      // Only a confirmed message renews reuse. A late result for a superseded
+      // upload must not touch the replacement or another conversation.
+      const settle=(success:boolean)=>{
+        for (const [key,entry] of used) {
+          if (this.cache.peek(key)!==entry) continue;
+          if (success) this.cache.set(key,entry);
+          else this.cache.delete(key);
+        }
+        used.clear();
+      };
+      return {items,confirm:()=>settle(true),invalidate:()=>settle(false)};
     } catch (error) {
       io.signal.throwIfAborted();
       if (error instanceof BridgeError) throw error;

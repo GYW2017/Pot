@@ -1,6 +1,7 @@
 // Produce the same typed result as a provider. Only text goes through JSON.
 export function tool(name,args) { return {text:'',toolCall:{name,arguments:args}}; }
 export function modelReply(value) {
+  if (value.toolCall) return value;
   if (value.schedule) {
     const {action,...args}=value.schedule;
     return tool('schedule_'+action,args);

@@ -7,7 +7,6 @@ import { fileURLToPath } from 'node:url';
 import { setImmediate as tick } from 'node:timers/promises';
 import { ImageCache } from '../../bin/admin/images.js';
 import { Harness } from '../../bin/harness/harness.js';
-import { MentionAgent } from '../../bin/harness/mention.js';
 import { Controller } from '../../bin/admin/controller.js';
 import { QQGateway, translate } from '../../bin/plugin/qq/gateway.js';
 import { imageUrl,downloadImage } from '../../bin/plugin/qq/images.js';
@@ -571,8 +570,7 @@ test('a missing drawing description is filled silently after delivery in all thr
   }}});
   const cache=new ImageCache(workspace(t),config.imageCache,models);
   t.after(()=>cache.close());
-  const mentions=new MentionAgent(models,config);
-  const bot=new Harness(config,{models,mentions,drawingImages:cache,
+  const bot=new Harness(config,{models,drawingImages:cache,
     draw:{codex:{async generate(){return png;}}},
     output:{async send(r){sent.push(r);return {id:'sent-'+sent.length};}}});
   const msg=id=>({id,groupId:'room',userId:'alice',text:id});
@@ -586,7 +584,7 @@ test('a missing drawing description is filled silently after delivery in all thr
   finish.resolve();
   await work;
   assert.equal(calls,1);
-  for(const histories of [bot.gateHistories,bot.mainHistories,mentions.histories]){
+  for(const histories of [bot.gateHistories,bot.mainHistories]){
     const rows=histories.get('room').snapshot().rows.map(s=>JSON.parse(s));
     const image=rows.filter(m=>m.id==='sent-2');
     assert.equal(image.length,1);
@@ -758,4 +756,58 @@ test('switching vision models preserves a compatible result and routes new conte
   assert.equal(await run(),'v2');
   assert.deepEqual(calls,['v1','v2']);
   assert.equal(cache.snapshot().files,2);
+});
+
+test('a failed caption falls back per message, refreshes history and preserves the other turns of a batch',async t=>{
+  let attempts=0;
+  const requests=[],sent=[];
+  const models=new ModelRouter(config,'deepseek',{deepseek:{async complete(req){
+    requests.push({role:req.role,data:JSON.parse(req.content)});
+    return {text:req.role==='interest'?'{"g":[true,"感兴趣",10]}':'{"text":"看到了后面的消息"}'};
+  }}});
+  const host=new Harness(config,{models,output:{async send(reply){sent.push(reply);}}});
+  t.after(()=>host.stop());
+  const groupId='qq:123:group:room';
+  const photo=id=>({groupId,userId:'alice',id,text:'',attachments:[{id:'img',kind:'image/jpeg'}]});
+  const cache=new ImageCache(workspace(t),config.imageCache,{
+    roleReady:()=>!attempts,async describeImage(){attempts++;throw Error('do not expose me');},
+  },async()=>png);
+  t.after(()=>cache.close());
+  host.receive(photo('one'),(m,abort)=>cache.enrich(m,[{id:'img',url}],abort,undefined,()=>{}));
+  host.receive(photo('two'),async m=>{m.attachments[0].description='后面的花';});
+  host.receive({id:'last',groupId,userId:'bob',text:'这些是什么？'});
+  await host.flush();
+  assert.equal(attempts,1);
+  assert.deepEqual(requests.map(r=>r.role),['interest','main']);
+  for(const {data} of requests){
+    assert.equal(data.messages.find(m=>m.id==='one').attachments[0].description,'图片识别失败');
+    assert.equal(data.messages.find(m=>m.id==='two').attachments[0].description,'后面的花');
+    assert.equal(data.messages.at(-1).text,'这些是什么？');
+    assert.doesNotMatch(JSON.stringify(data),/do not expose/);
+  }
+  assert.equal(sent.length,1);
+});
+
+test('cancelled or permission-denied preparation cannot resume a turn via the caption fallback',async t=>{
+  const {BridgeError}=await import('../../bin/shared/errors.js');
+  const models=new ModelRouter(config,'deepseek',{deepseek:{async complete(){assert.fail('unexpected inference');}}});
+  const tasks=[];
+  const host=new Harness(config,{models,onTask:e=>tasks.push(e),output:{async send(){assert.fail('unexpected send');}}});
+  t.after(()=>host.stop());
+  const groupId='qq:123:group:room';
+  const photo=id=>({groupId,userId:'alice',id,text:'',mentionedBot:true,attachments:[{id:'img',kind:'image'}]});
+  host.receive(photo('denied'),async()=>{throw new BridgeError('QQ_DENIED','denied');});
+  await host.flush();
+  assert.ok(tasks.some(e=>e.error==='QQ_DENIED'));
+  const start=Promise.withResolvers();
+  host.receive(photo('cancel'),async(_,signal)=>{
+    start.resolve();
+    await new Promise((_,reject)=>signal.addEventListener('abort',()=>reject(signal.reason),{once:true}));
+  });
+  const done=host.flush();
+  await start.promise;
+  host.cancelGroups(id=>id===groupId);
+  await done;
+  assert.ok(tasks.some(e=>e.state==='cancelled'));
+  assert.equal(host.messages.get(groupId,'cancel').attachments[0].description,undefined);
 });

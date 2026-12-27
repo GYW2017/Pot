@@ -1,5 +1,4 @@
 import type { Detail, ImageOption } from './image-query.js';
-import type { MentionContext } from './mention.js';
 import type { WebEvidence } from './web.js';
 import type { GateHistory } from './gate-history.js';
 import type { ScheduleFeedback } from './timing.js';
@@ -14,6 +13,8 @@ export interface TurnData {
   attentionNote?: string;
   privateTurn?: {canDefer:boolean;threshold:number};
   recentAmbient?: import('./chat/ambient.js').AmbientRow[];
+  contextPins?:string[];
+  linkedContext?: import('./chat/ambient.js').AmbientRow[];
   lookupSupplements?:string[];
   groupProfile?: string;
   historyEnabled?: boolean;
@@ -22,7 +23,6 @@ export interface TurnData {
   toolHints?: string[];
   toolFeedback?: {name:string; data:unknown};
   interest?: InterestHint;
-  lookupOffer?: string;
   gateHistory?: GateHistory;
   mainHistory?: GateHistory;
   triggers: Message[];
@@ -46,7 +46,6 @@ export interface TurnData {
   scheduleFeedback?: ScheduleFeedback;
   scheduled?: boolean;
   pendingTasks?: string[];
-  mention?: MentionContext;
   followUp?: boolean;
   textOnly?: boolean;
   web?: WebEvidence;

@@ -9,7 +9,6 @@ import type { Config, Message, OutputAdapter, VoiceProvider } from '../../harnes
 import type { DrawingQueues } from '../../harness/drawings.js';
 import { GroupArchive, isGroup } from '../../harness/group-archive.js';
 import { Harness } from '../../harness/harness.js';
-import { MentionAgent } from '../../harness/mention.js';
 import type { ModelRouter } from '../../harness/models.js';
 import type { ScheduledTasks } from '../../harness/scheduled-tasks.js';
 import { InMemoryMessages } from '../../harness/services.js';
@@ -221,21 +220,6 @@ export class ChatSession {
       drawingImages: images,
       schedules,
       onlineSince: () => connection.onlineSince,
-      mentions: new MentionAgent(
-        models,
-        config,
-        contexts ? (group) => contexts.open(group, 'mention') : undefined,
-        (group, mode, count, reason) =>
-          events.record(
-            'live',
-            'note',
-            [
-              '@ 关联抽取',
-              gateLabel(group),
-              mode === 'analyzed' ? '相关发言 ' + count + ' 条' : (reason ?? '抽取失败') + '，使用近期原文 ' + count + ' 条',
-            ].join(' · '),
-          ),
-      ),
       openHistory: contexts?.open.bind(contexts),
       profiles: managed ? this.profiles : undefined,
       profileEnabled: (group) => access.canRead(group),
@@ -252,6 +236,10 @@ export class ChatSession {
                 return this.media.repeat(message, signal);
             }
           : undefined,
+      inputReady:kind=>{
+        if (!official || !this.options.content?.get(kind)) return;
+        return kind==='image' ? !!images?.imageReady() : !!this.media.speech?.enabled();
+      },
       detailReady:()=>!!images?.detailReady(),
       inspect:
         official && images

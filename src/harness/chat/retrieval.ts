@@ -1,8 +1,7 @@
 import { sharedText, userText } from '../../shared/content.js';
 import { isGroup } from '../../shared/channel.js';
-import type { LookupHost } from '../tools/host.js';
+import type { LookupHost,LookupRequest } from '../tools/host.js';
 import { backgroundTool, setFeedback } from './tool-results.js';
-import { mainTools } from '../main-tools.js';
 import { permitted, type ToolPolicy } from '../tools.js';
 import { BridgeError } from '../../shared/errors.js';
 import { webQuery } from '../../shared/web-contract.js';
@@ -41,75 +40,59 @@ export class Retrieval {
   ) {}
 
   plan(turn: SelectedTurn, continuation: Continuation, signal: AbortSignal) {
-    const { context, last, decision, recentRefs, sources, allowed } = turn;
+    const { context, last, sources, allowed } = turn;
     const { groupId, userId } = last;
     const { models, profiles, search } = this.ports;
     const { history, ask: askMain, send, updates } = continuation;
     const assignment = { message: last, sourceIds: context.triggers.map((m) => m.id), send, allowed };
-    const internal=(context.tools ?? mainTools).resolve(context,this.policy,()=>models.mainModelKey,true);
+    const permittedNow=(name:string)=>allowed() && permitted(this.policy,groupId,name,models.mainModelKey);
+    const readable=()=>!!profiles && context.profileEnabled!==false && profiles.available?.(groupId,userId)!==false;
+    const multiple=context.triggers.some(m=>m.userId!==userId);
     context.profileRead=!!profiles?.prepareRead && !!context.profileEnabled && isGroup(groupId) &&
-      !last.isSelf && !last.clipped && internal.has('recall_memory');
+      !last.isSelf && !last.clipped && permittedNow('recall_memory');
     context.profileMention=context.profileRead && profiles?.hasMention?.(context.triggers);
-    const plan = context.detailEnabled && internal.has('inspect_image')
-      ? planImages(sources, decision.imageQuery, context.triggers)
-      : undefined;
-    const lookup = internal.has('recall_memory') && decision.needRag && !!search &&
-      search.available?.(groupId)!==false && models.roleReady('rag');
-    const readableProfile = profiles && profiles.available?.(groupId,userId)!==false;
-    const memory = internal.has('recall_memory') && (lookup || (readableProfile && (decision.needRag || !!recentRefs?.length)));
-    const legacy = context.webEnabled && decision.webQuery != null && this.ports.web;
-    const image = plan?.action === 'inspect';
-    const gather = async (abort: AbortSignal, progress?: Progress) => {
-      const run = async (name:'inspect_image'|'recall_memory', work:(valid:()=>boolean)=>Promise<void>) => {
-        const invocation=internal.bind({name,arguments:{}});
-        const valid=()=>!abort.aborted && allowed() && invocation.active();
-        if (!valid()) return;
-        await invocation.invoke({
-          groupId,triggers:context.triggers,signal:abort,allowed,
-          host:{phase:'internal',run:async()=>{await work(valid);return 'observed' as const;}},
-        });
-      };
-      if (plan && this.ports.inspect &&
-          (plan.action !== 'skip' || sources.some(s=>s.trigger && context.triggers.includes(s.trigger)))) {
-        await run('inspect_image',async valid=>{
-          if (plan.action === 'inspect') {
-            progress?.('image');
-            await this.images.prepareOnce(plan.message, abort);
-          }
-          abort.throwIfAborted();
-          if (valid()) context.detail = await this.ports.inspect!(last, plan, abort);
-        });
+    // Ordinary personalization is a bounded local read. No retrieval model
+    // or detailed inspection starts until Main calls an offered tool.
+    const brief=async()=>{
+      if (context.profileEnabled && readable() && permittedNow('recall_memory')) {
+        context.profile=await profiles!.get(groupId,userId,1,userText(last),undefined,multiple);
       }
-      abort.throwIfAborted();
-      if (legacy && permitted(this.policy,groupId,'web_research',models.mainModelKey)) {
-        progress?.('search');
-        context.web = await legacy(groupId, decision.webQuery!, abort);
-      }
-      abort.throwIfAborted();
-      if (internal.has('recall_memory') && (memory || readableProfile)) await run('recall_memory',async valid=>{
-        if (memory) progress?.('memory');
-        if (lookup) {
-          const retrieval = await models.ask('rag', context, abort);
-          const query = retrieval.text.trim().slice(0, 256);
-          abort.throwIfAborted();
-          if (query && valid()) context.evidence = await search!.search(groupId, query, abort);
-        }
+    };
+    const gather=async (request:LookupRequest,abort:AbortSignal,progress:Progress)=>{
+      const check=()=>{
         abort.throwIfAborted();
-        if (readableProfile && valid()) {
-          context.profile = await profiles.get(
-            groupId,userId,context.profileEnabled ? (decision.needRag ? 2 : 1) : decision.needRag ? 1 : 0,
-            userText(last),recentRefs,context.triggers.some(m=>m.userId!==userId),
-          );
-          // Ordinary replies use the brief directly. Offer an extra query only
-          // during an acknowledged memory lookup, without a second receipt.
-          context.profileLookup = !!(memory && profiles.lookup && context.profileEnabled && valid());
-        }
-      });
+        if ((request.image && !permittedNow('inspect_image')) || (request.memory && !permittedNow('recall_memory')))
+          throw new BridgeError('QQ_DENIED','Lookup access revoked.');
+      };
+      check();
+      if (request.image) {
+        const plan=planImages(sources,request.image,context.triggers);
+        if (!this.ports.inspect || plan.action!=='inspect') throw new BridgeError('IMAGE_UNAVAILABLE','Invalid source.');
+        progress('image');
+        await this.images.prepareOnce(plan.message,abort);
+        check();
+        context.detail=await this.ports.inspect(last,plan,abort);
+        check();
+      }
+      if (!request.memory) return;
+      progress('memory');
+      if (search && search.available?.(groupId)!==false && models.roleReady('rag')) {
+        const retrieval=await models.ask('rag',context,abort);
+        check();
+        const query=retrieval.text.trim().slice(0,256);
+        if (query) context.evidence=await search.search(groupId,query,abort);
+        check();
+      }
+      if (readable()) {
+        context.profile=await profiles!.get(groupId,userId,context.profileEnabled?2:1,userText(last),request.refs,multiple);
+        check();
+        context.profileLookup=!!(profiles!.lookup && context.profileEnabled);
+      }
     };
     const eligible = (task: ResearchTask) => {
       if (
         !permitted(this.policy,groupId,'web_research',models.mainModelKey) ||
-        !this.ports.research || this.ports.researchAvailable?.(!!task.url) === false ||
+        (this.ports.research ? this.ports.researchAvailable?.(!!task.url) === false : !this.ports.web || !!task.url) ||
         !context.researchEnabled ||
         context.web ||
         !webQuery.safeParse(task.prompt).success
@@ -142,18 +125,20 @@ export class Retrieval {
         },
       };
     };
-    const delegate = (name: string, acknowledgement: string, web?: ResearchTask) => {
+    const delegate = (name:string, acknowledgement:string, web?:ResearchTask, request?:LookupRequest,active=allowed) => {
       const provider=this.policy.providers.web_research ?? 'pi';
       const view = history.fork(context.triggers);
       return this.delegations.submit(
         {
           ...assignment,
+          allowed:()=>active() && (!request?.image || permittedNow('inspect_image')) &&
+            (!request?.memory || permittedNow('recall_memory')) && (!web || permittedNow('web_research')),
           updates,
           name,
           acknowledgement,
           run: async (abort, progress) => {
-            if (!web) {
-              await gather(abort, progress);
+            if (request) {
+              await gather(request,abort,progress);
               for (const m of context.triggers) view.refresh(m);
             }
             const research = async (task: ResearchTask,active=abort) => {
@@ -161,6 +146,7 @@ export class Retrieval {
               if (!allowed() || !eligible(task) || (!task.url && provider!==(this.policy.providers.web_research ?? 'pi')))
                 return { status: 'blocked' as const, sources: [] };
               progress(task.url ? 'fetch' : 'search');
+              if (!this.ports.research) return this.ports.web!(groupId,task.prompt,active);
               return this.ports.research!(groupId, task, active, value=>{
                 if (!active.aborted) progress(value.stage, value);
               });
@@ -218,7 +204,9 @@ export class Retrieval {
       );
     };
 
-    const name = [image && '原图', memory && '聊天记录', legacy && '网页'].filter(Boolean).join('和');
-    return { name, delegate, eligible, gather, lookupHost };
+    const lookup=(request:LookupRequest,active:()=>boolean)=>delegate(
+      request.image ? request.memory?'原图和聊天记录查询':'原图查询' : '聊天记录查询',
+      request.acknowledgement,undefined,request,active);
+    return { lookup,delegate,eligible,brief,lookupHost };
   }
 }

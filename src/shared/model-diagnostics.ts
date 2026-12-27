@@ -8,7 +8,7 @@ export const gateIssues = Object.freeze({
   compact: 'g 须依次为布尔值、分类、0–10 的整数，不得重复字段',
   extra: '含未定义的顶层字段',
   reply: 'reply 必填且须为布尔值',
-  focus: 'focus 须为本批有效的零基下标数组',
+  focus: 'focus 须为本批 triggerIds 中有效的消息 id 数组',
   defer: 'defer 须为布尔值',
   needRag: 'needRag 须为布尔值',
 });

@@ -75,9 +75,8 @@ function actor(db:DatabaseSync, requester:Message, sender:string, until:number, 
   if (sender==='quoted') {
     // Resolve the actual reply edge of the focused message inside this room.
     // Never trust a quoted name, forwarded text or an ID from the model.
-    const row=db.prepare('SELECT p.sender FROM messages c JOIN messages p ON c.reply=p.id '+
-      'WHERE c.id=? AND c.sender=? AND c.seq>=? AND p.seq<? AND c.at>=? AND p.at>=? '+
-      'AND NOT EXISTS (SELECT 1 FROM archive_receipts WHERE id IN (p.id,c.id) AND withdrawn=1)')
+    const row=db.prepare('SELECT p.sender FROM model_messages c JOIN model_messages p ON c.reply=p.id '+
+      'WHERE c.id=? AND c.sender=? AND c.seq>=? AND p.seq<? AND c.at>=? AND p.at>=?')
       .get(scoped(requester.groupId,requester.id),scoped(requester.groupId,requester.userId),
         until,until,cutoff,cutoff);
     return row?.sender as string|null|undefined;
@@ -85,7 +84,7 @@ function actor(db:DatabaseSync, requester:Message, sender:string, until:number, 
   if (/^#[\w-]{12}$/.test(sender)) {
     // GateHistory exposes a 9-byte prefix of the scoped sender digest.
     const prefix=Buffer.from(sender.slice(1),'base64url').toString('hex');
-    const rows=db.prepare('SELECT DISTINCT sender FROM messages WHERE sender>=? AND sender<? LIMIT 2')
+    const rows=db.prepare('SELECT DISTINCT sender FROM model_messages WHERE sender>=? AND sender<? LIMIT 2')
       .all(prefix,prefix+'g');
     return rows.length===1 ? String(rows[0]!.sender) : undefined;
   }
@@ -98,13 +97,14 @@ export async function searchHistory(open:()=>{db:DatabaseSync; cutoff:number}, r
     firstId:string, request:HistoryRequest, signal:AbortSignal) {
   signal.throwIfAborted();
   const {db,cutoff}=open();
-  const anchor=db.prepare('SELECT seq FROM messages WHERE id=? AND at>=?')
+  const anchor=db.prepare('SELECT seq,model_hidden FROM messages WHERE id=? AND at>=?')
     .get(scoped(requester.groupId,firstId),cutoff);
-  if (!anchor) throw new BridgeError('HISTORY_UNAVAILABLE','Missing archive boundary.');
+  if (anchor?.model_hidden && request.name==='history_exact' && request.args.sender==='quoted')
+    return {items:[],status:'unknown_sender'};
+  if (!anchor || anchor.model_hidden) throw new BridgeError('HISTORY_UNAVAILABLE','Missing archive boundary.');
   const until=Number(anchor.seq);
   const count=request.args.limit ?? 6;
   const self=scoped(requester.groupId,requester.userId);
-  const live='NOT EXISTS (SELECT 1 FROM archive_receipts r WHERE r.id=m.id AND r.withdrawn=1)';
   const project=(row:Row,offset=0):HistoryHit=>{
     const sender=row.sender===null ? 'bot' : row.sender===self ? 'me' :
       '#'+Buffer.from(row.sender,'hex').toString('base64url').slice(0,12);
@@ -124,8 +124,8 @@ export async function searchHistory(open:()=>{db:DatabaseSync; cutoff:number}, r
     const [start,end]=bounds(from,to,requester.timestamp);
     const key=actor(db,requester,sender ?? 'me',until,cutoff);
     if (key===undefined) return {items:[],status:'unknown_sender'};
-    const rows=db.prepare('SELECT seq,id,at,sender,body,clipped FROM messages m WHERE sender IS ? '+
-      'AND at>=? AND at<? AND seq<? AND '+live+' ORDER BY at DESC,seq DESC LIMIT ?')
+    const rows=db.prepare('SELECT seq,id,at,sender,body,clipped FROM model_messages m WHERE sender IS ? '+
+      'AND at>=? AND at<? AND seq<? ORDER BY at DESC,seq DESC LIMIT ?')
       .all(key,Math.max(cutoff,start),end,until,count+1) as unknown as Row[];
     return {items:rows.slice(0,count).reverse().map(row=>project(row)),status:rows.length>count?'partial':'complete'};
   }
@@ -136,8 +136,8 @@ export async function searchHistory(open:()=>{db:DatabaseSync; cutoff:number}, r
   for (;;) {
     signal.throwIfAborted();
     const room=open();
-    const rows=room.db.prepare('SELECT seq,id,at,sender,body,clipped FROM messages m WHERE seq<? AND at>=? '+
-      'AND body<>\'\' AND '+live+' ORDER BY seq DESC LIMIT 128').all(before,room.cutoff) as unknown as Row[];
+    const rows=room.db.prepare('SELECT seq,id,at,sender,body,clipped FROM model_messages m WHERE seq<? AND at>=? '+
+      'AND body<>\'\' ORDER BY seq DESC LIMIT 128').all(before,room.cutoff) as unknown as Row[];
     for (const row of rows) {
       const value=score(row.body);
       if (value.score>0) best.push({row,...value});

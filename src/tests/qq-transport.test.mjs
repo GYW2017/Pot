@@ -358,7 +358,6 @@ test('a real QQ websocket turn sends local WAV through the SILK worker and TLS f
   const config=loadConfig(new URL('../../config/harness.json',import.meta.url));
   const models=new ModelRouter(config,'deepseek',{deepseek:{async complete({role,tools}){
     if(role==='interest')return {text:'{"reply":true,"reason":"直接请求","needRag":false}'};
-    if(role==='mention')return {text:'{"summary":"","sourceIndexes":[]}'};
     if(role==='main' && tools.some(t=>t.name==='reply_voice'))return modelReply({voice:true,text:'晚上好'});
     throw Error('Unexpected request');
   }}});
@@ -581,6 +580,7 @@ test('multi-image replies use real signed PUT and one Markdown post, preserving 
   const sharp=createRequire(new URL('../../bin/package.json',import.meta.url))('sharp');
   const second=await sharp({create:{width:12,height:15,channels:3,background:'blue'}}).png().toBuffer();
   const events=[],posts=[],uploads=new Map();
+  let rejected=0;
   const server=await localQQ(t,async(req,res)=>{
     const chunks=[];
     for await (const chunk of req) chunks.push(chunk);
@@ -614,6 +614,7 @@ test('multi-image replies use real signed PUT and one Markdown post, preserving 
     assert.match(req.url,/^\/v2\/(users|groups)\/\w+\/messages$/);
     events.push('message');
     posts.push(body);
+    if (rejected) return res.end(JSON.stringify({code:rejected}));
     return res.end('{"id":"confirmed"}');
   });
   if(!server)return;
@@ -632,4 +633,17 @@ test('multi-image replies use real signed PUT and one Markdown post, preserving 
   await send('qq:123:friend:U');
   assert.equal(uploads.size,4);
   assert.equal(posts.length,3);
+  for (const code of [40035009,40035010,40035007]) {
+    const count=posts.length,files=uploads.size;
+    rejected=code;
+    await assert.rejects(send('qq:123:group:G'),{code:'QQ_SEND_'+code});
+    assert.equal(posts.length,count+1);
+    assert.equal(uploads.size,files);
+    rejected=0;
+    await send('qq:123:friend:U');
+    assert.equal(uploads.size,files);
+    await send('qq:123:group:G');
+    assert.equal(uploads.size,files+(code===40035007?0:2));
+    assert.equal(posts.length,count+3);
+  }
 });

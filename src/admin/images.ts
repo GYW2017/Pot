@@ -477,7 +477,8 @@ export class ImageCache {
         const code = err instanceof BridgeError ? err.code : undefined;
         report({digest:digest && this.items.has(digest) ? digest : undefined, path:asset.path,
           summary:code ? '识别失败 · ' + code : '图片不可用，已跳过识别。'});
-        if (this.content.get('image')?.ready()===false) throw err;
+        if (this.content.get('image')?.ready()===false ||
+            code==='CANCELLED' || code==='QQ_DENIED' || code==='TOOL_POLICY_CHANGED') throw err;
       }
     }
   }

@@ -27,6 +27,7 @@ function setup(t,{choice,rank,days,overrides,needRag=false}={}) {
     calls.push({...r,data});
     if (r.role==='interest')return {text:JSON.stringify({reply:true,reason:'直接请求',needRag})};
     if (r.role==='rag')return {text:JSON.stringify(await rank?.(data) ?? {indexes:[0]})};
+    if (needRag && !data.followUp && !data.toolFeedback) return tool('recall_memory',{});
     if (!data.toolFeedback && choice) return choice;
     return {text:'{"text":"查好了"}'};
   }}});
@@ -172,7 +173,7 @@ test('an acknowledged profile lookup can request history without a second acknow
   config.tools.disabled=[];
   archive.receive(msg(1,'当时的发言'));
   await ask();
-  assert.deepEqual(calls.map(c=>c.role),['interest','main','main']);
+  assert.deepEqual(calls.map(c=>c.role),['interest','main','main','main']);
   assert.equal(calls.at(-1).data.toolFeedback.data.items[0].text,'当时的发言');
   assert.equal(calls.at(-1).tools,undefined);
   assert.deepEqual(sent.map(r=>r.sequence),[1,2]);
@@ -210,11 +211,12 @@ for (const name of ['history_exact','history_fuzzy','parse_share_card']) {
     release.resolve();
     await first;
     const turns=calls.filter(c=>c.role==='main');
-    assert.equal(turns.length,2);
-    assert.equal(turns[1].data.toolFeedback.name,name);
+    assert.equal(turns.length,3);
+    assert.equal(turns[2].data.toolFeedback.name,name);
     assert.deepEqual(turns[0].data.messages.map(m=>m.id),['before','ask']);
     assert.deepEqual(turns[1].data.messages,turns[0].data.messages);
-    assert.doesNotMatch(turns[1].content,/future message/);
+    assert.deepEqual(turns[2].data.messages,turns[0].data.messages);
+    assert.doesNotMatch(turns[1].content+turns[2].content,/future message/);
     assert.deepEqual(sent.map(r=>r.sequence),[1,2]);
   });
 }

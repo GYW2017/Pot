@@ -83,7 +83,7 @@ export function historyWindow(
     size -= block;
   }
   const pins = new Set([...references, ...(window.pins ?? [])]);
-  // The window is soft, but many mention candidates should not each
+  // The window is soft, but many linked messages should not each
   // consume a whole window. Reserve the largest share for direct quotes.
   const explicit = new Set(references);
   const limits = new Map<HistoryRow, number>();

@@ -1,4 +1,4 @@
-import {modelReply} from './tool-fixtures.mjs';
+import {modelReply,tool} from './tool-fixtures.mjs';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {setImmediate as turn} from 'node:timers/promises';
@@ -128,8 +128,9 @@ test('one receipt covers image and explicit memory retrieval, automatic profile 
     profileEnabled:()=>true,
     profiles:{get:async(_g,_u,level)=>{if(level===2)events.push('recall');return 'profile';}},
     search:{async search(){events.push('search');return [{text:'周末',sourceIds:['ref']}];}},
-  },(role,id)=>{
-    if(role==='interest' && id==='photo')return {reply:true,needRag:true,imageQuery:{source:1,images:'all'}};
+  },(role,id,data)=>{
+    if(role==='main' && id==='photo' && !data.followUp)
+      return tool('inspect_image',{source:1,images:'all',withMemory:true,acknowledgement:'我查一下原图和聊天记录'});
     if(role==='rag')return 'keyword';
   });
   host.receive(message('photo',{attachments:[{kind:'image',id:'foo'}]}),async()=>{
@@ -177,7 +178,7 @@ test('a requested topic lookup is acknowledged, routine profile refresh never bl
   const wait=Promise.withResolvers();
   const {host,sent}=fixture({
     profileEnabled:()=>true,profiles:{topics:()=>[{ref:'C01',topic:'猫'}],get:async()=>'猫'},
-  },(role,id)=>role==='interest' && id==='recall'?{reply:true,needRag:false,recentRefs:['C01']}:undefined);
+  },(role,id,data)=>role==='main' && id==='recall' && !data.followUp ? tool('recall_memory',{refs:['C01'],acknowledgement:'我找一下聊天记录'}):undefined);
   host.background.enqueue('memory','room',[],async()=>{await wait.promise;return 'proposed';});
   host.receive(message('recall'));
   host.receive(message('new'));

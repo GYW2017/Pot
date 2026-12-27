@@ -3,7 +3,6 @@ import type { TurnData } from '../turn-data.js';
 import { z } from 'zod';
 import { BridgeError } from '../../shared/errors.js';
 import { GateOutputError } from '../../shared/model-diagnostics.js';
-import { imageHint } from '../image-query.js';
 
 export { reasons };
 const compactDecision=z.tuple([z.boolean(),z.enum(reasons),z.int().min(0).max(10)]);
@@ -11,24 +10,11 @@ const hints = z.array(z.int().min(0).max(63)).max(3).optional().catch(undefined)
 const ambientMode = z.enum(['none','recent','extended']);
 export const decisionSchema = z.strictObject({
   focus: z.array(z.int().min(0).max(63)).max(64).optional(),
+  related:z.array(z.string().min(1).max(13)).max(4).optional().catch(undefined),
   profileHints: hints,
-  imageQuery: imageHint,
-  webQuery: z.string().max(180).nullish().catch(''),
-  recentRefs: z
-    .array(z.string().regex(/^C\d{2,}$/))
-    .max(2)
-    .optional()
-    .catch(undefined),
   defer: z.boolean().optional(),
-  context:z.object({
-    ambient:ambientMode.optional(),
-    mention:z.boolean().optional(),
-    memory:z.boolean().optional(),
-    vision:z.boolean().optional(),
-  }).optional().catch(undefined),
-  needMentionContext:z.boolean().optional().catch(undefined),
+  context:z.object({ambient:ambientMode.optional()}).optional().catch(undefined),
   ...interestDecision.shape,
-  needRag: z.boolean().default(false),
 });
 export const answerSchema = z.strictObject({
   text:z.string().trim().min(1),
@@ -70,7 +56,7 @@ function readJson(text: string): unknown {
   }
 }
 
-export function readDecision(text: string, retries = 0) {
+export function readDecision(text: string, retries = 0, triggers:readonly string[]=[]) {
   let value = readJson(text);
   if (value === undefined) throw new GateOutputError('json', retries);
   // Compact decisions use the same semantics as the named fields. Never
@@ -93,7 +79,14 @@ export function readDecision(text: string, retries = 0) {
     // Explicit null is equivalent to omitting these optional hints. Never
     // drop unrecognized keys or coerce reply, indexes or action choices.
     const fields=value as Record<string,unknown>;
-    for (const name of ['focus','defer','needRag']) if (fields[name]===null) delete fields[name];
+    for (const name of ['focus','defer']) if (fields[name]===null) delete fields[name];
+    // Map opaque IDs to the existing host-side focus indices. An unknown
+    // or ambiguous ID fails validation rather than widening the author set.
+    if (Array.isArray(fields.focus) && fields.focus.every(id=>typeof id==='string')) {
+      fields.focus=fields.focus.map(id=>triggers.indexOf(id)===triggers.lastIndexOf(id)?triggers.indexOf(id):-1);
+    }
+    // Old cached output can never dispatch work. Only Main owns lookups.
+    for (const name of ['imageQuery','webQuery','recentRefs','needMentionContext','needRag']) delete fields[name];
   }
   const parsed = decisionSchema.safeParse(value);
   if (parsed.success) return parsed.data;

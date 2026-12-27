@@ -26,6 +26,8 @@ export class GroupMemory {
       permitted(this.policy,group,'recall_memory',this.ports.models.mainModelKey);
   }
 
+  get busy() { return this.jobs.size>0; }
+
   read(group:string) {
     if (this.allowed(group)) return this.ports.archive?.groupProfile(group);
   }

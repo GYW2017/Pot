@@ -183,7 +183,11 @@ test('material URLs slide for one idle day, remain scoped and survive over a hun
       return {url:'qqbot-media://image/v1/ref'+(++uploads)};
     },
     async put(_,data){return createHash('md5').update(data).digest('hex');}};
-  const render=group=>materials.render(group,[png],io);
+  const render=async group=>{
+    const batch=await materials.render(group,[png],io);
+    batch.confirm();
+    return batch.items;
+  };
   const first=await render('A');
   for(let i=0;i<101;i++) await render('G'+i);
   t.mock.timers.tick(day-1);
@@ -191,7 +195,13 @@ test('material URLs slide for one idle day, remain scoped and survive over a hun
   t.mock.timers.tick(1);
   assert.deepEqual(await render('A'),first);
   assert.equal(uploads,102);
-  t.mock.timers.tick(day);
-  assert.notDeepEqual(await render('A'),first);
+  t.mock.timers.tick(day-1);
+  const ambiguous=await materials.render('A',[png],io);
+  assert.deepEqual(ambiguous.items,first);
+  t.mock.timers.tick(1);
+  const replacement=await render('A');
+  assert.notDeepEqual(replacement,first);
+  ambiguous.invalidate();
+  assert.deepEqual(await render('A'),replacement);
   assert.equal(uploads,103);
 });

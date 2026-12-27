@@ -8,15 +8,13 @@ import { shortId } from './gate-history.js';
 // file, message ID, cache key or another conversation.
 const numbers = z.array(z.int().min(1).max(32)).min(1).max(maxImageBatch)
   .refine(values => new Set(values).size === values.length);
-export const imageHint = z.union([
-  z.literal('clarify'), z.literal('invalid'),
-  z.strictObject({
+export const imageSelection = z.strictObject({
     source:z.int().positive(),
     images:z.union([z.literal('all'),numbers]),
     position:z.enum(['left','right','center','all']).default('all'),
     intent:z.enum(['character','person','text','detail']).default('detail'),
-  }),
-]).nullish().catch(() => 'invalid' as const);
+  });
+export const imageHint = z.union([z.literal('clarify'),z.literal('invalid'),imageSelection]).nullish().catch(() => 'invalid' as const);
 export type ImageHint = z.infer<typeof imageHint>;
 export type Finding = { status:'observed'|'candidate'|'unknown'|'ambiguous'|'missing'|'unavailable';
   basis:string; label?:string; position?:string; path?:string; index?:number };

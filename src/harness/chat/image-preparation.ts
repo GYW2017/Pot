@@ -91,11 +91,21 @@ export class ImagePreparation {
     }
   }
 
-  async prepare(message: Message, signal: AbortSignal) {
+  async prepare(message: Message, signal: AbortSignal, forTurn=false) {
     const fn = this.preparations.get(message);
     if (!fn) return;
     signal.throwIfAborted();
-    await fn(message, signal);
+    try {
+      await fn(message, signal);
+    } catch (error) {
+      signal.throwIfAborted();
+      // Only the foreground turn can continue with a missing caption.
+      // Explicit lookups retain their own retry and cancellation semantics.
+      if (!forTurn || !message.attachments.some(isImage) ||
+          (error instanceof BridgeError && ['CANCELLED','QQ_DENIED','TOOL_POLICY_CHANGED'].includes(error.code)))
+        throw error;
+      for (const asset of message.attachments) if (isImage(asset)) asset.description??='图片识别失败';
+    }
     signal.throwIfAborted();
     this.preparations.delete(message);
     this.history.refresh(message);

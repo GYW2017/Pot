@@ -20,7 +20,7 @@ const counters = z.object({
   overlapSamples:count.default(0),failedMissing:count.default(0),
 });
 const dimensions = z.object({
-  role: agentRole,
+  role: agentRole.or(z.literal('mention')), // Read historical usage only.
   task:z.enum(['chat','accepted','finished','full']).optional(),
   provider: modelSchema.shape.provider, model: z.string().max(200),
   gateGroup: z.string().regex(/^[0-9a-f]{12}$/).optional(),

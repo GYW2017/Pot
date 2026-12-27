@@ -22,7 +22,7 @@ function setup({ settings, respond, ports, fail } = {}) {
       assert.equal(r.role, 'main');
       main.push({data,system:r.system});
       const answer=respond?.(data) ?? {text:'自然回复'};
-      return answer.acceptLookup ? {text:'',toolCall:{name:'confirm_lookup',arguments:{acknowledgement:answer.text}}}
+      return answer.acceptLookup ? {text:'',toolCall:{name:'recall_memory',arguments:{acknowledgement:answer.text}}}
         : {text:JSON.stringify(answer)};
     },
   }});
@@ -125,8 +125,8 @@ test('low-interest lookups need Main approval before an acknowledgement, then co
   const {turn,sent,main}=setup({
     ports:{profiles:{async get(){reads++;return '资料';}}},
     respond:data=>{
-      if (data.lookupOffer && data.triggerIds[0]==='yes') return {text:'我翻一下',acceptLookup:true};
-      return {text:data.lookupOffer?'这次不想翻啦':'找到了'};
+      if (!data.followUp && data.triggerIds[0]==='yes') return {text:'我翻一下',acceptLookup:true};
+      return {text:data.triggerIds[0]==='no'?'这次不想翻啦':'找到了'};
     },
   });
   await turn('no','直接请求',1,{}, {needRag:true});

@@ -1,3 +1,4 @@
+import { installVisibility,recordWithdrawal } from './archive-visibility.js';
 import { inlineText } from '../shared/reply-content.js';
 import { displayText } from '../shared/content.js';
 import { isGroup } from '../shared/channel.js';
@@ -116,6 +117,7 @@ class RoomLog {
           INSERT INTO archive_receipts VALUES(OLD.id,0,unixepoch()+604800)
           ON CONFLICT(id) DO UPDATE SET expires=excluded.expires;
         END;`);
+      installVisibility(db);
     } catch (error) {
       db.close();
       throw error;
@@ -142,8 +144,7 @@ class RoomLog {
   }
 
   withdraw(id:string) {
-    this.db.prepare('INSERT OR REPLACE INTO archive_receipts VALUES(?,1,'+
-      'CASE WHEN EXISTS(SELECT 1 FROM messages WHERE id=?) THEN NULL ELSE unixepoch()+604800 END)').run(id,id);
+    recordWithdrawal(this.db,id);
     this.refreshMarkdown(0);
   }
 
@@ -198,12 +199,12 @@ class RoomLog {
       if (rows.length !== 1) return;
       parent = String(rows[0]!.id);
     } else {
-      const link = this.db.prepare('SELECT p.id FROM messages c JOIN messages p ON p.id=c.reply ' +
+      const link = this.db.prepare('SELECT p.id FROM model_messages c JOIN model_messages p ON p.id=c.reply ' +
         'WHERE c.id=? AND c.at>=? AND p.seq<c.seq').get(id, cutoff);
       if (!link) return;
       parent = String(link.id);
     }
-    const row = this.db.prepare('SELECT sender,at,substr(body,1,1024) AS text,clipped FROM messages ' +
+    const row = this.db.prepare('SELECT sender,at,substr(body,1,1024) AS text,clipped FROM model_messages ' +
       'WHERE id=? AND at>=? AND NOT EXISTS (SELECT 1 FROM archive_receipts WHERE id IN (?,?) AND withdrawn=1)')
       .get(parent, cutoff, id, parent);
     if (!row) return;
@@ -498,7 +499,7 @@ export class GroupArchive {
   references(group: string, id: string, original: string) {
     if (!isGroup(group) || !this.allowed(group)) return false;
     try {
-      return !!this.room(group).db.prepare('SELECT 1 FROM messages WHERE id=? AND reply=?')
+      return !!this.room(group).db.prepare('SELECT 1 FROM messages WHERE id=? AND (reply=? OR model_hidden=1)')
         .get(scoped(group,id),scoped(group,original));
     } catch { this.failure(); return true; }
   }

@@ -58,8 +58,8 @@ export class ChatReplies {
     const { models, output } = this.ports;
     signal.throwIfAborted();
     if (!allowed()) return 'skipped';
-    const live = turn.deferred?.live ?? this.conversations.admit(last, context.triggers);
-    const history = turn.deferred ? live.resume(turn.deferred.view) : live;
+    const history = this.conversations.admit(last, context.triggers);
+    const live=history;
     prepareReply(turn,this.ports,this.delegations,this.drawing.queues);
     const sourceIds = context.triggers.map((m) => m.id);
     const updates=new LookupUpdates(context.triggers);
@@ -125,7 +125,6 @@ export class ChatReplies {
             drawEnabled: false,
             drawOptions: undefined,
             pendingTasks: undefined,
-            lookupOffer: undefined,
           }),
         },
         abort,
@@ -139,19 +138,12 @@ export class ChatReplies {
       return answer;
     };
 
-    const { name, delegate, eligible, gather, lookupHost } = this.retrieval.plan(
+    const { lookup,delegate,eligible,brief,lookupHost } = this.retrieval.plan(
       turn,
       { history, send, ask: askMain, updates },
       signal,
     );
-    if (name && context.interest?.mode === 'direct' && context.interest.lowInterest) {
-      // Ask Main before acknowledging a lookup the gate suggested on a low-interest request.
-      context.lookupOffer = name;
-    } else if (name) {
-      return delegate(name + '查询', '我去翻一下' + name + '，看完回你。');
-    } else {
-      await gather(signal);
-    }
+    await brief();
     let answer:MainAnswer;
     turn.inference?.(true);
     try{answer=await askMain(history, signal);}
@@ -177,9 +169,10 @@ export class ChatReplies {
     const active=()=>allowed() && invocation.active();
     const host: ChatHost = {
       phase:'initial',...lookupHost(()=>history.fork(context.triggers)),
-      sourceIds,history,live,send,active,eligible,delegate,offer:name,
+      sourceIds,history,live,send,active,eligible,delegate,lookup:request=>lookup(request,active),
       stickers:this.ports.stickers,
       documents:this.ports.documents,
+      canSendDocument:()=>context.documentSendEnabled!==false && this.ports.canSendMedia?.('document')!==false,
       voice:this.ports.voice,onVoiceFallback:this.ports.onVoiceFallback,
       submitDrawing:this.drawing.submit.bind(this.drawing),
       schedule:this.ports.schedules && this.timers.handle.bind(this.timers),

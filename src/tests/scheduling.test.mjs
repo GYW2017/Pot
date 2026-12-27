@@ -227,17 +227,17 @@ test('a OneBot recall cancels a turn quoting a withdrawn descendant before it ca
 test('recall walks wrapped and cyclic links, scrubs all timelines and retains host-only links across restore',async t=>{
   const group='ob11:1:group:10',store=new InMemoryMessages(3);
   const root='long-origin-outside-ring',child='long-quote-source-child';
-  const gate=new GateHistory('interest'),main=new GateHistory('main'),mention=new GateHistory('mention');
+  const gate=new GateHistory('interest'),main=new GateHistory('main');
   for(const m of [message(group,root),message(group,child,{quoteSourceId:root}),
     message(group,'second',{replyToId:child}),message(group,'third',{quoteSourceId:'second'}),
     message(group,'unrelated')]){
     store.append(m);
-    for (const h of [gate,main,mention]) h.append({...m,attachments:[]});
+    for (const h of [gate,main]) h.append({...m,attachments:[]});
   }
-  const restored=[gate,main,mention].map((h,i)=>new GateHistory(['interest','main','mention'][i],h.snapshot()));
-  const [a,b,c]=restored;
+  const restored=[gate,main].map((h,i)=>new GateHistory(['interest','main'][i],h.snapshot()));
+  const [a,b]=restored;
   const host=new Harness(defaults,{messages:store,gateHistories:new Map([[group,a]]),
-    mainHistories:new Map([[group,b]]),mentions:{histories:new Map([[group,c]]),scheduler:{cancelSource(){}}},
+    mainHistories:new Map([[group,b]]),
     models:{},output:{async send(){assert.fail();}}});
   assert.ok(!store.get(group,root) && !store.get(group,child));
   host.withdraw(group,root);

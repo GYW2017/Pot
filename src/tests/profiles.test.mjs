@@ -1,4 +1,4 @@
-import {modelReply} from './tool-fixtures.mjs';
+import {modelReply,tool} from './tool-fixtures.mjs';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {existsSync,readFileSync,rmSync,statSync,writeFileSync} from 'node:fs';
@@ -291,10 +291,11 @@ async function instance(t,opts={}) {
     const data=req.role==='vision'?req.content:JSON.parse(req.content);
     requests.push({role:req.role,data,image:req.imageSha256});
     if(opts.respond){const answer=await opts.respond(req,data);if(answer)return answer;}
-    if(req.role==='mention')return {text:'{"summary":"","sourceIds":[]}'};
-    if(req.role==='interest') {
-      const id=data.triggerIds?.at(-1) ?? data.triggers?.at(-1)?.id;
-      return {text:JSON.stringify({reply:true,needRag:false,reason:'直接请求',imageQuery:opts.choices?.[id]})};
+    if(req.role==='interest')return {text:'{"reply":true,"reason":"直接请求"}'};
+    if(req.role==='main' && req.tools?.some(t=>t.name==='inspect_image')){
+      const choice=opts.choices?.[data.triggerIds?.at(-1) ?? data.triggers?.at(-1)?.id];
+      if(choice==='clarify')return {text:'{"text":"具体指哪一张？"}'};
+      if(choice)return tool('inspect_image',choice);
     }
     if(req.role==='memory')return {text:result()};
     if(req.role==='main')return {text:'{"text":"ok"}'};
@@ -566,7 +567,7 @@ test('direct @ overtakes an ordinary picture, resolves ref_msg_idx and reuses sa
   push('ask','右边的角色是谁？',{...scene('ref_msg_idx=A=='),message_type:103});
   await panel.live.flush();
   const detail=requests.find(r=>r.role==='detail');
-  const main=requests.find(r=>r.role==='main' && r.data.triggerIds.includes('ask'));
+  const main=requests.find(r=>r.role==='main' && r.data.followUp && r.data.triggerIds.includes('ask'));
   assert.equal(requests[0].role,'interest');
   assert.deepEqual(requests.filter(r=>r.role==='interest').map(r=>r.data.triggerIds),[['ask'],['photo']]);
   assert.equal(requests.filter(r=>r.role==='vision').length,1);
@@ -585,7 +586,7 @@ test('direct @ overtakes an ordinary picture, resolves ref_msg_idx and reuses sa
   assert.equal(panel.snapshot().usage.session.rows.find(r=>r.role==='detail').calls,2);
   push('ask4','图中是谁？',scene('ref_msg_idx=not-in-this-room'));
   await panel.live.flush();
-  assert.equal(requests.at(-1).data.imageDetail.status,'missing');
+  assert.equal(requests.at(-1).data.imageOptions,undefined);
   assert.equal(requests.filter(r=>r.role==='detail').length,2);
 });
 test('gate skips and read-only conversation never run a detailed lookup; no cross-room index fallback',async t=>{
@@ -599,11 +600,12 @@ test('gate skips and read-only conversation never run a detailed lookup; no cros
   await mode(true,true,'other');
   push(3,'图中是谁？',scene('ref_msg_idx=privateIndex'),undefined,'other');
   await panel.live.flush();
-  assert.equal(requests.at(-1).data.imageDetail.status,'missing');
+  assert.equal(requests.at(-1).data.imageOptions,undefined);
   assert.equal(requests.filter(r=>r.role==='detail').length,0);
   push(4,'这张图是什么？',{attachments:[picture,picture]},undefined,'other');
   await panel.live.flush();
-  assert.equal(requests.at(-1).data.imageDetail.status,'ambiguous');
+  assert.ok(requests.at(-1).data.imageOptions[0].count>1);
+  assert.equal(requests.at(-1).data.imageDetail,undefined);
   assert.equal(requests.filter(r=>r.role==='detail').length,0);
 });
 test('quoted attachment and explicit summaries both work, only silent vision when gate declines',async t=>{
@@ -674,7 +676,7 @@ test('switching a room from read-only to replies keeps its main history free of 
   assert.deepEqual(texts('main'), ['重新开启']);
 });
 
-test('only a targeted image finding reaches the current main prompt when the original was skipped', async t => {
+test('a skipped original and its image finding stay in the quoted turn only', async t => {
   const {panel, push, mode, requests} = await instance(t, {images, choices:{quote:inspectSet}, respond: async (req, data) => {
     if (req.role === 'interest' && data.triggerIds.includes('photo')) {
       return {text: '{"reply":false,"needRag":false}'};
@@ -688,12 +690,14 @@ test('only a targeted image finding reaches the current main prompt when the ori
   push('next', '另一个问题');
   await panel.live.flush();
   const mains = requests.filter(r => r.role === 'main').map(r => r.data);
-  assert.equal(mains.length, 2);
-  assert.equal(mains[0].imageDetail.status, 'candidate');
-  assert.equal(mains[1].imageDetail, undefined);
+  assert.equal(mains.length, 3);
+  assert.equal(mains[0].linkedContext[0].text,'无关闲聊');
+  assert.equal(mains[1].imageDetail.status, 'candidate');
+  assert.equal(mains[2].imageDetail, undefined);
   assert.equal(requests.filter(r => r.role === 'detail').length, 1);
-  assert.doesNotMatch(JSON.stringify(mains), /无关闲聊|auth_token|rkey/);
-  assert.deepEqual(mains[1].messages.map(m => m.text), ['查查来源', '我去翻一下原图，看完回你。', 'ok', '另一个问题']);
+  assert.doesNotMatch(JSON.stringify(mains), /auth_token|rkey/);
+  assert.doesNotMatch(JSON.stringify(mains[2]), /无关闲聊/);
+  assert.deepEqual(mains[2].messages.map(m => m.text), ['查查来源', '我去看看原图。', 'ok', '另一个问题']);
 });
 
 test('local profile edits enforce the revision and deleting a profile leaves no stored facts', async t => {
@@ -758,7 +762,8 @@ test('one five-image quote is inspected as a single ordered set for all observed
   assert.match(check[3].text,/解析器核对 5 张/);
   assert.equal(check[3].check.items[4].label,'角色5');
   const gate=requests.filter(r=>r.role==='interest').at(-1);
-  assert.deepEqual(gate.data.imageOptions,[{source:1,from:'quote',messageId:'4',count:5}]);
+  assert.equal(gate.data.imageOptions,undefined);
+  assert.deepEqual(requests.findLast(r=>r.role==='main' && !r.data.followUp).data.imageOptions,[{source:1,from:'quote',messageId:'4',count:5}]);
   const details=requests.filter(r=>r.role==='detail');
   const originals=requests.filter(r=>r.role==='vision').map(r=>r.image);
   assert.equal(originals.length,5);
@@ -770,7 +775,7 @@ test('one five-image quote is inspected as a single ordered set for all observed
     assert.equal(r.data.count,5);
     assert.doesNotMatch(JSON.stringify(r.data),/123|rkey|private|http/);
   }
-  for(const {data} of requests.filter(r=>r.role==='main')){
+  for(const {data} of requests.filter(r=>r.role==='main' && r.data.followUp)){
     assert.equal(data.imageDetail.status,'album');
     assert.deepEqual(data.imageDetail.items.map(x=>x.label),['角色1','角色2','角色3','角色4','角色5']);
     assert.ok(data.imageDetail.items.every((x,i)=>x.index===i+1 && x.path==='1'));
@@ -799,10 +804,12 @@ test('album details respect a selected index, missing files, duplicate bytes, ca
   assert.equal(requests.at(-1).data.imageDetail.status,'candidate');
   push(3,'这张是什么角色？',quote);
   await panel.live.flush();
-  assert.equal(requests.at(-1).data.imageDetail.status,'ambiguous');
+  assert.ok(requests.at(-1).data.imageOptions[0].count>1);
+  assert.equal(requests.at(-1).data.imageDetail,undefined);
   push(4,'都是什么角色',album([1,2,3,4,5,6,7,8,9]));
   await panel.live.flush();
-  assert.equal(requests.findLast(r=>r.role==='main').data.imageDetail.status,'unavailable');
+  assert.equal(requests.findLast(r=>r.role==='main').data.imageOptions[0].count,9);
+  assert.equal(requests.findLast(r=>r.role==='main').data.imageDetail,undefined);
   assert.equal(calls().length,2);
   push(5,'discover',{},undefined,'G2');
   await mode(true,false,'G2');
@@ -894,7 +901,7 @@ test('quoting a sent bot message resolves the original album and selects its onl
   await mode(true,true,'other');
   push('follow-up','里面不是有个作者的x的说明吗',quote,undefined,'other');
   await panel.live.flush();
-  assert.equal(requests.at(-1).data.imageDetail.status,'missing');
+  assert.equal(requests.at(-1).data.imageOptions,undefined);
   assert.equal(requests.filter(r=>r.role==='detail').length,2);
 });
 
@@ -931,10 +938,12 @@ test('only the model selects image inspection, same wording can skip, clarify or
   }
   const detail=requests.filter(r=>r.role==='detail');
   assert.deepEqual(detail.map(r=>r.image.length),[2,5]);
-  const main=requests.filter(r=>r.role==='main');
-  assert.deepEqual(main.map(r=>r.data.imageDetail?.status),
-    [undefined,'ambiguous','album','unavailable','unavailable','unavailable','album','unavailable',undefined]);
-  assert.deepEqual(main[2].data.imageDetail.items.map(x=>x.index),[2,4]);
+  const main=requests.filter(r=>r.role==='main' && r.data.followUp);
+  assert.deepEqual(main.map(r=>r.data.triggerIds.at(-1)),['3','7']);
+  assert.deepEqual(main.map(r=>r.data.imageDetail?.status),['album','album']);
+  assert.deepEqual(main[0].data.imageDetail.items.map(x=>x.index),[2,4]);
+  for(const id of ['4','5','6','8'])assert.ok(requests.some(r=>r.role==='main' &&
+    r.data.triggerIds.includes(id) && r.data.outputRetry));
   assert.ok(main.every(r=>!r.data.imageOptions));
   assert.equal(panel.snapshot().images.detailCalls,2);
 });
@@ -950,12 +959,12 @@ test('a model may choose a specific recent source, without guessing through a br
   await panel.live.flush();
   push(3,'之前那个');
   await panel.live.flush();
-  const opts=requests.filter(r=>r.role==='interest').at(-1).data.imageOptions;
+  const opts=requests.findLast(r=>r.role==='main' && !r.data.followUp).data.imageOptions;
   assert.deepEqual(opts.map(o=>[o.from,o.messageId]),[['recent','2'],['recent','1']]);
   assert.equal(requests.filter(r=>r.role==='detail')[0].image,requests.filter(r=>r.role==='vision')[0].image);
   push(4,'之前那个',scene('ref_msg_idx=unmatched'));
   await panel.live.flush();
-  assert.equal(requests.at(-1).data.imageDetail.status,'missing');
+  assert.equal(requests.at(-1).data.imageOptions,undefined);
   assert.equal(requests.filter(r=>r.role==='detail').length,1);
 });
 
@@ -968,7 +977,8 @@ test('web search is model-directed, independent of local RAG and forbidden for r
   }});
   const {panel,push,mode,requests,sent}=await instance(t,{web,respond:(req,data)=>{
     if(req.role==='interest')return {text:JSON.stringify({reply:data.triggerIds[0]!=='2',needRag:false,
-      webQuery:data.triggerIds[0]==='4'?null:'A public fact'})};
+      webQuery:'obsolete gate action'})};
+    if(req.role==='main' && data.triggerIds[0]==='3' && !data.web)return tool('web_research',{prompt:'A public fact'});
   }});
   await mode(true,false);
   push(1,'查一下');
@@ -981,9 +991,10 @@ test('web search is model-directed, independent of local RAG and forbidden for r
   assert.deepEqual(queries,['A public fact']);
   assert.deepEqual(sent.map(r=>[r.replyToId,r.sequence]),[['3',1],['3',2],['4',undefined]]);
   const mains=requests.filter(x=>x.role==='main');
-  assert.equal(mains[0].data.web.sources[0].summary,'search-only-evidence');
-  assert.equal(mains[1].data.web,undefined);
-  assert.doesNotMatch(JSON.stringify(mains[1]),/search-only-evidence/);
+  assert.equal(mains[0].data.web,undefined);
+  assert.equal(mains[1].data.web.sources[0].summary,'search-only-evidence');
+  assert.equal(mains[2].data.web,undefined);
+  assert.doesNotMatch(JSON.stringify(mains[2]),/search-only-evidence/);
   assert.equal(panel.snapshot().webSearch.found,1);
   const report=panel.snapshot().entries.live.find(e=>e.search).search;
   assert.equal(report.links[0].url,'https://example.org/release');
@@ -1231,7 +1242,8 @@ test('a live QQ session follows detail eligibility across Pi recovery and text-o
   const ask=async id=>{
     push(id,'这是谁？',{attachments:[picture]});
     await host.flush();
-    return requests.find(r=>r.role==='interest' && r.data.triggerIds.includes(id)).data.imageOptions;
+    assert.equal(requests.find(r=>r.role==='interest' && r.data.triggerIds.includes(id)).data.imageOptions,undefined);
+    return requests.find(r=>r.role==='main' && r.data.triggerIds.includes(id)).data.imageOptions;
   };
   assert.equal(await ask('before'),undefined);
   models.refreshPi(selection({}),{deepseek:provider});

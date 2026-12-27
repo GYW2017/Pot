@@ -12,7 +12,6 @@ import type { imageSources, Detail, ImagePlan } from './image-query.js';
 import type { GateHistory, Timeline } from './gate-history.js';
 import type { Original } from './repeat.js';
 import type { ResearchTask, WebEvidence, WebProgress } from './web.js';
-import type { MentionAgent } from './mention.js';
 import type { ModelRouter } from './models.js';
 import type { ScheduledTasks } from './scheduled-tasks.js';
 import type { Task } from './scheduler.js';
@@ -26,12 +25,9 @@ export interface HarnessPorts {
   models: Pick<ModelRouter, 'mainModelKey' | 'ready' | 'availableModels' | 'roleReady' | 'ask' | 'drawingText' | 'refreshGroup' | 'rankHistory' | 'reviseSearch' | 'checkOutbound'>;
   onReview?: (code:Exclude<import('./models/outbound.js').ReviewVerdict,'allow'>|'unavailable') => void;
   schedules?: ScheduledTasks;
-  mentions?: MentionAgent;
   onlineSince?: () => number;
   output: OutputAdapter;
   notifyModelUnavailable?:(message:Message,signal:AbortSignal,reason?:'gate-output')=>Promise<void>;
-  // Optional inbound audio capability. No provider is installed by default.
-  audioAnalysis?: import('../shared/audio.js').AudioAnalysisProvider;
   canSendMedia?:(kind:keyof import('./content/plugin.js').Senders)=>boolean;
   voice?: VoiceProvider;
   stickers?: StickerProvider;
@@ -65,6 +61,7 @@ export interface HarnessPorts {
     cachedDrawing(groupId: string, bytes: Buffer): string | undefined;
     bindDrawing(message: Message, bytes: Buffer): Promise<Prepare | undefined>;
   };
+  inputReady?:(kind:'image'|'audio')=>boolean|undefined;
   detailReady?:()=>boolean;
   inspect?: (current: Message, plan: ImagePlan, signal: AbortSignal) => Promise<Detail | undefined>;
   profileEnabled?: (groupId: string) => boolean;
@@ -97,12 +94,9 @@ export interface Turn {
 
 export interface SelectedTurn extends Turn {
   trackReply: (message: Message) => void;
-  // Delayed mentions keep their original read view, but receipts go to the live timeline.
-  deferred?: { live: GateHistory; view: GateHistory };
   last: Message;
   allowed: () => boolean;
   decision: ReturnType<typeof decisionSchema.parse>;
   suggest: (hints: number[] | undefined, ids: string[]) => void;
-  recentRefs?: string[];
   sources: ReturnType<typeof imageSources>;
 }

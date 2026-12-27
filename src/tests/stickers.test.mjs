@@ -425,7 +425,8 @@ test('memory follow-ups reuse the receipt, recheck the grant and count only conf
   const [row]=library.list('global').items;
   let mode='ok';
   const models=new ModelRouter(config,'deepseek',{deepseek:{async complete(req){
-    if (req.role==='interest') return {text:'{"reply":true,"reason":"直接请求","needRag":true}'};
+    if (req.role==='interest') return {text:'{"reply":true,"reason":"直接请求"}'};
+    if (req.tools?.some(t=>t.name==='recall_memory')) return tool('recall_memory',{});
     if (req.role==='outbound') {
       if (mode==='disabled' && req.content.includes('表情包描述'))
         library.update('global',row.digest,row.tags,false,false);
@@ -457,7 +458,7 @@ test('memory follow-ups reuse the receipt, recheck the grant and count only conf
   assert.deepEqual(sent.at(-1).segments,[{type:'text',text:'记得的呀'}]);
   assert.deepEqual(sent[1].segments.map(s=>s.type),['text','image']);
   assert.equal(library.list('global').items[0].uses,1);
-  assert.deepEqual(library.stats,{offered:4,selected:4,matched:4,delivered:1});
+  assert.deepEqual(library.stats,{offered:8,selected:4,matched:4,delivered:1});
 });
 
 test('a sticker-only revocation preserves acknowledged text, a room revocation stops all delivery',async t=>{
@@ -469,7 +470,8 @@ test('a sticker-only revocation preserves acknowledged text, a room revocation s
   const [row]=library.list('global').items;
   let mode,allowed=true;
   const models=new ModelRouter(config,'deepseek',{deepseek:{async complete(req){
-    if (req.role==='interest') return {text:'{"reply":true,"reason":"直接请求","needRag":true}'};
+    if (req.role==='interest') return {text:'{"reply":true,"reason":"直接请求"}'};
+    if (req.tools?.some(t=>t.name==='recall_memory')) return tool('recall_memory',{});
     if (req.role==='outbound') {
       reviews.push(req.content);
       if (req.content.includes('表情包描述')) {
@@ -515,7 +517,8 @@ test('image follow-ups see fresh moods, a miss finishes in text and a disabled g
   const config=configSchema.parse({...defaults,persona:'测试',directWindowMs:0});
   const sent=[],requests=[];
   const models=new ModelRouter(config,'deepseek',{deepseek:{async complete(req){
-    if (req.role==='interest') return {text:JSON.stringify({reply:true,reason:'直接请求',imageQuery:{source:1,images:'all'}})};
+    if (req.role==='interest') return {text:JSON.stringify({reply:true,reason:'直接请求'})};
+    if (req.tools?.some(t=>t.name==='inspect_image')) return tool('inspect_image',{source:1,images:'all'});
     requests.push(req);
     if (req.tools?.some(t=>t.name==='reply_sticker')) return tool('reply_sticker',{mood:'吃瓜'});
     return {text:'{"text":"是只猫呀"}'};

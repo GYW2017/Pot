@@ -47,9 +47,8 @@ async function instance(t, extra = [], fixture = false, terminal = false, option
       "     writeFileSync('working','1');",
       "     while(existsSync('hold-main'))await new Promise(r=>setTimeout(r,10));",
       "   }",
-      "   if(params.role==='mention')await new Promise(resolve=>setTimeout(resolve,60));",
       "   appendFileSync('fixture-requests',JSON.stringify({role:params.role,id:params.sessionId,rows:data.messages?.length})+'\\n');",
-      "   result={stopReason:'stop',text:JSON.stringify(params.role==='interest'?{reply:true,needRag:false,context:{mention:true}}:params.role==='mention'?{summary:'',sourceIds:[]}:{text:'fixture reply'})};",
+      "   result={stopReason:'stop',text:JSON.stringify(params.role==='interest'?{g:[true,'直接请求',9]}:{text:'fixture reply'})};",
       "   if(params.role==='personality')result.text=JSON.stringify({mode:'replace'});",
       " }",
       " console.log(JSON.stringify({id,result}));",
@@ -169,15 +168,14 @@ test('a full admin restart restores separate Codex IDs and prefixes before the n
     const second=await turn(32);
     assert.equal(second.gateContexts[0].restored,2);
     assert.equal(second.mainContexts[0].restored,2);
-    assert.equal(second.mentionContexts[0].restored,2);
-    assert.equal(second.mentionContextTokens,256000);
+    assert.equal(second.mentionContexts,undefined);
     const requests=readFileSync(cwd+'/fixture-requests','utf8').trim().split('\n').map(line=>JSON.parse(line));
-    assert.deepEqual(requests.map(x=>x.role),['interest','main','interest','mention','main']);
-    assert.deepEqual(requests.map(x=>x.rows),[1,1,3,3,3]);
+    assert.deepEqual(requests.map(x=>x.role),['interest','main','interest','main']);
+    assert.deepEqual(requests.map(x=>x.rows),[1,1,3,3]);
     assert.ok(requests[0].id && requests[1].id && requests[0].id!==requests[1].id);
     assert.equal(requests[0].id,requests[2].id);
-    assert.equal(requests[1].id,requests[4].id);
-    assert.equal(new Set(requests.map(x=>x.id)).size,3);
+    assert.equal(requests[1].id,requests[3].id);
+    assert.equal(new Set(requests.map(x=>x.id)).size,2);
     assert.equal(calls.filter(c=>c.action==='send_group_msg').length,2);
     await api('disconnect',{});
   });
@@ -1361,6 +1359,11 @@ test('feature settings isolate model permissions and hot reload TTS, search and 
   const change=(key,patch,base)=>api('feature-settings',payload(key,patch,base));
   const rejected=async body=>assert.equal((await raw('feature-settings',body)).status,400);
   await rejected(payload('timing',{gateOutputRetries:7}));
+  assert.equal(first.featureSettings.history.values.ambient,4);
+  await rejected(payload('history',{ambient:17}));
+  const reduced=await change('history',{ambient:0});
+  assert.equal(reduced.historyWindowKiB.ambient,0);
+  assert.equal(JSON.parse(readFileSync(cwd+'/config/harness.json')).historyWindowKiB.ambient,0);
   await rejected(payload('voice',{enabled:true,voice:''}));
   await rejected(payload('voice',{enabled:true,voice:'abc',port:0}));
   await rejected(payload('comfy',{models:{}}));
@@ -1375,6 +1378,13 @@ test('feature settings isolate model permissions and hot reload TTS, search and 
   const drawing=await change('drawing',{maxWaiting:8});
   assert.equal(drawing.featureSettings.drawing.values.maxWaiting,8);
   const search=await change('search',{enabled:true,port:8400});
+  assert.deepEqual(JSON.parse(readFileSync(cwd+'/config/search.local.json')).searxng,{port:8400});
+  const off=await change('search',{enabled:false},search);
+  assert.equal(JSON.parse(readFileSync(cwd+'/config/search.local.json')).searxng,null);
+  assert.deepEqual(off.featureSettings.search.values,{enabled:false,port:8400});
+  await rejected(payload('search',{port:8401},search));
+  const on=await change('search',{enabled:true},await api());
+  assert.deepEqual(on.featureSettings.search.values,{enabled:true,port:8400});
   assert.deepEqual(JSON.parse(readFileSync(cwd+'/config/search.local.json')).searxng,{port:8400});
   const timing=await change('timing',{gateOutputRetries:2,directWindowMs:1200});
   assert.equal(timing.aggregation.directWindowMs,1200);

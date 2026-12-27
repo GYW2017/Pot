@@ -18,7 +18,7 @@ export function connectionDelay(
   error:unknown, request:ModelRequest, retries:number, limit:number,
 ):number | undefined {
   if (!(error instanceof BridgeError) || retries>=limit ||
-      request.role==='outbound' || request.role==='mention' || request.webSearch ||
+      request.role==='outbound' || request.webSearch ||
       request.signal.aborted || error.usage) return;
   const detail=error.transport;
   // BUSY is a local admission failure. A lost bridge or a caller timeout

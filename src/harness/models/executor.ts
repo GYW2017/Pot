@@ -48,8 +48,8 @@ const outputErrors = new Set([
 ]);
 
 function gateCorrection(issue: GateIssue, last: boolean) {
-  const detail = issue === 'extra' ? '不要增加字段，ambient 和 mention 只能放在 context 内。'
-    : issue === 'focus' ? '只选本批从 0 开始的下标，不用筛选时省略 focus。'
+  const detail = issue === 'extra' ? '只输出 g 和本轮确需的 focus、related、defer、continueFrom、topicProgress。'
+    : issue === 'focus' ? 'focus 只复制本批 triggerIds 中的消息 id，不用筛选时省略。'
     : '布尔值使用 true 或 false，不加引号。';
   return gateIssues[issue] + '。' + detail + (last
     ? '只输出含 g 的 JSON 对象，g 依次填布尔值、分类、整数分数。'
@@ -200,7 +200,7 @@ export class ModelExecutor {
           // An optional reviewer may use a different model on the same
           // provider. Its outage must not suspend the chat delivery path.
           if (bindings===this.current && !signal.aborted) {
-            correctOutput=role!=='outbound' && role!=='mention' && role!=='personality' &&
+            correctOutput=role!=='outbound' && role!=='personality' &&
               !original.webSearch && outputErrors.has(err.code) && outputRetries < retryLimit;
             if (correctOutput) retryDelayMs=0;
             else if (!usage) retryDelayMs=connectionDelay(err, original, connectionRetries, this.config.connectionRetries ?? 2);

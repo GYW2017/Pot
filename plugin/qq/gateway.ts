@@ -288,7 +288,7 @@ export class QQGateway implements OutputAdapter {
       return this.transport.api(path,token,payload,active);
     };
     try {
-      const body=await encodeContent(reply,{
+      const {body,materials}=await encodeContent(reply,{
         member,materials:this.materials,signal:abort,put:this.transport.putMaterial ?? putMaterial,
         check:()=>{checkReply();recheck?.();},post,upload:payload=>post(base+'/files',payload,abort),
         rejected:error=>error instanceof QQFailure && error.apiCode===850019,
@@ -299,8 +299,15 @@ export class QQGateway implements OutputAdapter {
         body.msg_seq=reply.sequence??1;
       }
       if (reference) body.message_reference={message_id:reference};
-      const result = await post(base+'/messages',body,abort);
+      const result = await post(base+'/messages',body,abort).catch(error=>{
+        // QQ does not identify which reference is stale. Invalidate just this
+        // batch for the next independent send. Never replay /messages.
+        if (error instanceof QQFailure && (error.apiCode===40035009 || error.apiCode===40035010))
+          materials?.invalidate();
+        throw error;
+      });
       if (typeof result?.id !== 'string' || !result.id || result.id.length>512) throw new Error('No delivery receipt');
+      materials?.confirm();
       const info = z.object({ref_idx:z.string()}).safeParse(result.ext_info);
       return { id:result.id, reference:info.success ? references([],info.data.ref_idx)?.parent : undefined };
     } catch (err) {

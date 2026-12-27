@@ -253,3 +253,32 @@ test('QQ status measures time since READY, including a new READY after network r
   assert.deepEqual(sent,['在线时长 00:01:05\n状态 可用','在线时长 00:00:03\n状态 可用']);
   assert.equal(bot.snapshot().usage.session.calls,0);
 });
+
+test('QQ only accepts /tool in a conversation with an active reply grant',async t=>{
+  const {panel,connections}=setup(t,{allowSend:true,privateOnly:false});
+  const sent=[];
+  t.mock.method(QQGateway.prototype,'send',async reply=>{sent.push(reply);});
+  const bot=panel();
+  t.after(()=>bot.shutdown());
+  await bot.action('qq-connect',first);
+  const {hooks}=connections[0];
+  hooks.online('A');
+  await bot.action('qq-access',{groups:['G'],friends:['F']});
+  const ask=(kind,id,peer)=>hooks.receive({kind,id:peer},{
+    groupId:['qq',first.appId,kind,peer].join(':'),userId:'F',id,text:'/tool',
+    mentionedBot:kind==='group',explicit:kind==='friend',
+  });
+  ask('group','off','G');
+  await bot.action('send-mode',{enabled:true});
+  ask('group','outside','outside');
+  ask('group','one','G');
+  ask('group','one','G');
+  ask('friend','two','F');
+  await bot.live.flush();
+  assert.deepEqual(sent.map(r=>r.replyToId).sort(),['one','two']);
+  for(const reply of sent){
+    assert.match(reply.segments[0].text,/当前会话/);
+    assert.equal(reply.segments[0].text.includes('群内 @ 回复'),reply.replyToId==='one');
+  }
+  assert.equal(bot.snapshot().usage.session.calls,0);
+});

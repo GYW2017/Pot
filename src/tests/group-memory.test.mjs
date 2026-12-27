@@ -1,3 +1,4 @@
+import { tool } from './tool-fixtures.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, writeFileSync, rmSync, existsSync } from 'node:fs';
@@ -26,7 +27,7 @@ function setup(t,{respond,ports={},allow=()=>true,days=0}={}) {
     calls.push({...request,data});
     const result=await respond?.(role,data) ?? (role==='interest'?{reply:true,interestScore:10,needRag:false}:
       role==='memory'?{items:[proposal]}:{text:'测试回复'});
-    return {text:JSON.stringify(result)};
+    return result.toolCall ? result : {text:JSON.stringify(result)};
   }}});
   const host=new Harness(config,{models,archive,output:{async send(reply){sent.push(reply);}},...ports});
   const push=(m,refs)=>{assert.equal(archive.receive(m,refs),true);host.receive(m);};
@@ -138,7 +139,7 @@ test('ambiguous, expired, missing and cross-group links cannot select another me
 test('archived quoted albums keep image positions, verify cached originals and never expose file digests',async t=>{
   let cache, captured;
   const {archive,host,calls,push,dir}=setup(t,{
-    respond:role=>role==='interest'?{reply:true,needRag:false,imageQuery:{source:1,images:[2]}}:undefined,
+    respond:(role,data)=>role==='main' && !data.followUp?tool('inspect_image',{source:1,images:[2]}):undefined,
     ports:{archivedImages:(source,files)=>cache.archivedImages(source,files),
       async inspect(_,plan,signal){
         captured=await cache.original(plan.message,plan.selected[0].asset.id,undefined,signal);
@@ -155,7 +156,8 @@ test('archived quoted albums keep image positions, verify cached originals and n
   archive.close();
   push(msg('ask','第二张是什么',{replyToId:'old',mentionedBot:true}));
   await host.flush();
-  assert.equal(calls[0].data.imageOptions[0].count,2);
+  assert.equal(calls[0].data.imageOptions,undefined);
+  assert.equal(calls[1].data.imageOptions[0].count,2);
   assert.deepEqual(captured,bytes);
   assert.ok(calls.every(c=>!c.content.includes(digest)));
 });
@@ -292,4 +294,62 @@ test('group notes retry a broken envelope and keep only independently valid entr
   assert.deepEqual(notes,[proposal]);
   assert.match(calls[1].outputRetry,/items/);
   assert.equal(calls.length,2);
+});
+
+test('a withdrawal hides retained descendants from both models and both search tools without changing the admin record',async t=>{
+  const {host,archive,push,calls}=setup(t);
+  const old=msg('a','旧的私人安排');
+  const child=msg('b','不可再用的园艺内容',{replyToId:'a'});
+  const ref=hash('child-ref');
+  push(old);push(child,{current:ref});await host.flush();
+  archive.sent({groupId,replyToId:'b',segments:[{type:'text',text:'园艺的关联回复'}]},{id:'bot-child'});
+  archive.receive(msg('d','园艺的下游内容',{replyToId:'bot-child'}));
+  archive.receive(msg('ok','正常园艺记录'));
+  archive.withdraw(groupId,'a');
+  host.withdraw(groupId,'a',old.userId);
+  assert.equal(host.messages.get(groupId,'b'),undefined);
+  for (const id of ['b','bot-child','d']) {
+    if (id!=='b') archive.close();
+    calls.length=0;
+    const ask=msg('new-'+id,'说的是什么？',{replyToId:id,mentionedBot:true});
+    push(ask);
+    await host.flush();
+    assert.deepEqual(calls.filter(c=>['interest','main'].includes(c.role)).map(c=>c.role),['interest','main']);
+    for (const c of calls) assert.doesNotMatch(c.content,/旧的私人安排|不可再用|关联回复|下游内容/);
+    assert.equal(archive.quote(ask),undefined);
+    assert.equal(archive.quote(ask,ref),undefined);
+  }
+  const anchor=msg('lookup','找一下');
+  archive.receive(anchor);
+  const {beijing}=await import('../../bin/harness/timing.js');
+  const history=(name,args)=>archive.withHistory(anchor,anchor.id,{name,args},AbortSignal.timeout(1000),async data=>data.items);
+  for (const name of ['history_exact','history_fuzzy']) {
+    const rows=await history(name,name==='history_exact'?{sender:'me',from:beijing(old.timestamp-60000),to:beijing(anchor.timestamp+60000),limit:10}:{query:'园艺'});
+    assert.ok(rows.some(r=>r.text==='正常园艺记录'));
+    assert.doesNotMatch(JSON.stringify(rows),/旧的私人安排|不可再用|关联回复|下游内容/);
+  }
+  const page=archive.page(groupId).items;
+  assert.equal(page.find(m=>m.text===old.text)?.withdrawn,true);
+  assert.equal(page.find(m=>m.text===child.text)?.withdrawn,false);
+  assert.ok(page.some(m=>m.text==='园艺的下游内容'));
+});
+
+test('migrating pre-visibility archives backfills previous withdrawals and terminates for cyclic replies',async t=>{
+  const {openDatabase}=await import('../../bin/harness/sqlite.js');
+  const {archive,dir}=setup(t);
+  archive.receive(msg('a','第一条',{replyToId:'b'}));
+  archive.receive(msg('b','第二条',{replyToId:'a'}));
+  const next=msg('c','新问题',{replyToId:'b'});
+  archive.receive(next);
+  archive.withdraw(groupId,'a');
+  archive.close();
+  const db=openDatabase(join(dir,'groups',hash(groupId),'messages.sqlite'));
+  try {
+    db.exec('DROP VIEW model_messages; ALTER TABLE messages DROP COLUMN model_hidden');
+  } finally { db.close(); }
+  const ask=msg('new','后来的问题',{replyToId:'c'});
+  assert.equal(archive.receive(ask),true);
+  assert.equal(archive.quote(ask),undefined);
+  assert.equal(archive.page(groupId).items.length,4);
+  assert.equal(archive.page(groupId).items.filter(m=>m.withdrawn).length,1);
 });

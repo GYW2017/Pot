@@ -7,7 +7,7 @@ export function usagePanel({ scopeTitle }) {
   const roles = {
     outbound: '出站检查',
     personality: '人格更新',
-    mention: '@ 关联抽取',
+    mention: '关联抽取（历史）',
     web: 'WebFetch',
     draw: '普通绘图',
     mainCompact: '主回复压缩',
@@ -148,7 +148,6 @@ export function usagePanel({ scopeTitle }) {
     const rows = [
       ...(state.gateContexts ?? []),
       ...(state.mainContexts ?? []).map((r) => ({ ...r, main: true })),
-      ...(state.mentionContexts ?? []).map((r) => ({ ...r, mention: true })),
     ];
     $('gateUsage').hidden = !rows.length;
     if (!rows.length) return;
@@ -157,12 +156,10 @@ export function usagePanel({ scopeTitle }) {
       number.format(state.gateContextTokens) +
       ' · 主回复 ' +
       number.format(state.mainContextTokens) +
-      ' · @ 关联抽取 ' +
-      number.format(state.mentionContextTokens ?? 256000) +
       ' Token，分别在约 90% 时压缩。';
     const windows = state.historyWindowKiB;
     if (windows) {
-      const sizes = [windows.interest, windows.main, windows.mention].map(n => n ? n + ' KiB' : '完整历史');
+      const sizes = [windows.interest, windows.main].map(n => n ? n + ' KiB' : '完整历史');
       $('gateLimit').textContent += ' 每次随请求附带的历史目标依次为 ' + sizes.join('、') +
         '。本轮消息和引用优先，较早内容只附摘录。';
     }
@@ -185,9 +182,7 @@ export function usagePanel({ scopeTitle }) {
     const observed = new Set(state.observations.map((o) => o.label));
     for (const r of rows) {
       const tr = body.insertRow();
-      const mode = r.mention
-        ? '@ 关联抽取'
-        : r.main
+      const mode = r.main
           ? '主回复'
           : observed.has(r.label)
             ? '门控（只读）'
@@ -253,7 +248,7 @@ export function usagePanel({ scopeTitle }) {
       ['普通绘图', 'draw'],
       ['画像与记忆', 'memory'],
       ['检索', 'rag'],
-      ['@ 关联抽取', 'mention'],
+      ['关联抽取（历史）', 'mention'],
       ['人格更新', 'personality'],
       ['出站检查', 'outbound'],
       ['门控压缩', 'compact'],

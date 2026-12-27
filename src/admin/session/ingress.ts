@@ -62,7 +62,7 @@ export class MessageIngress {
         this.remember(key);
         events.counts.received++;
         const title = '超级门控 · ' + gateLabel(message.groupId) + ' · /' + command.name;
-        if (!policy.allowedReply(message.groupId))
+        if (!(command.name==='tool' ? policy.replyGranted(message.groupId) : policy.allowedReply(message.groupId)))
           return events.record('live', 'note', title + ' · 未授权回复，已跳过');
         if (command.name === 'update') {
           if (!personality?.permit(message))
@@ -76,7 +76,7 @@ export class MessageIngress {
             ? media.quotes.route(message, { parent: sender?.refs?.parent }) ?? archivedImage(sender?.refs?.parent)
             : undefined;
         const access =
-          command.name === 'draw'
+          command.name === 'draw' || command.name === 'tool'
             ? media.drawAccess(
                 policy.official,
                 host,

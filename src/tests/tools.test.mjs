@@ -13,6 +13,7 @@ import { createMainTools } from '../../bin/harness/main-tools.js';
 import { toolProviders } from '../../bin/admin/tool-providers.js';
 import { loadConfig } from '../../bin/harness/config.js';
 import { Harness } from '../../bin/harness/harness.js';
+import { SessionDocuments } from '../../bin/harness/documents/store.js';
 import { ModelRouter } from '../../bin/harness/models.js';
 import { fixture } from './voice-fixture.mjs';
 import { tool } from './tool-fixtures.mjs';
@@ -97,16 +98,23 @@ test('custom inline feedback is returned to Main once without a second tool gran
   assert.doesNotMatch(JSON.stringify(bot.mainHistories.get(groupId).snapshot()),/toolFeedback|safe/);
 });
 
-test('the host keeps gate-only tools private and strips disabled tools, hints and metadata',async()=>{
+test('the host scopes native context tools to current sources and strips disabled tools, hints and metadata',async()=>{
   const cfg=config(),tools=createMainTools();
   cfg.tools.disabled=['reply_voice','schedule_create','schedule_list','web_research','draw'];
   const offered=tools.resolve({...input,voiceEnabled:true,scheduleEnabled:true,researchEnabled:true},cfg.tools,'model');
   assert.equal(offered.specs,undefined);
   assert.deepEqual(offered.hints,[]);
   assert.throws(()=>offered.bind({name:'inspect_image',arguments:{}}),{code:'INVALID_MAIN_SCHEMA'});
-  const internal=tools.resolve(input,cfg.tools,'model',true);
-  assert.ok(internal.has('inspect_image') && internal.has('recall_memory'));
-  assert.throws(()=>internal.bind({name:'recall_memory',arguments:{userId:'other'}}));
+  const turn={...input,detailEnabled:true,ragEnabled:true,imageOptions:[{source:1,count:2,unavailable:[2]}],
+    recentTopics:[{ref:'C01',topic:'example'}]};
+  const lookup=tools.resolve(turn,cfg.tools,'model');
+  assert.deepEqual(lookup.specs.map(t=>t.name).sort(),['inspect_image','recall_memory']);
+  assert.ok(lookup.bind({name:'inspect_image',arguments:{source:1,images:[1],withMemory:true}}));
+  assert.ok(lookup.bind({name:'recall_memory',arguments:{refs:['C01']}}));
+  for(const args of [{userId:'other'},{refs:['C02']}])
+    assert.throws(()=>lookup.bind({name:'recall_memory',arguments:args}),{code:'INVALID_MAIN_SCHEMA'});
+  for(const args of [{source:1,images:[2]},{source:2,images:'all'}])
+    assert.throws(()=>lookup.bind({name:'inspect_image',arguments:args}),{code:'INVALID_MAIN_SCHEMA'});
   const models=new ModelRouter(cfg,'deepseek',{deepseek:{async complete(r){
     assert.equal(r.tools,undefined);
     assert.doesNotMatch(r.system,/reply_voice|schedule_create|web_research/);
@@ -261,6 +269,7 @@ for (const phase of ['followUp','scheduled']) for (const kind of ['deliver','fee
     const models=new ModelRouter(cfg,'deepseek',{deepseek:{async complete(req){
       if (req.role==='interest')return gate(true,'直接请求',true);
       const data=JSON.parse(req.content);
+      if (phase==='followUp' && req.tools?.some(t=>t.name==='recall_memory')) return tool('recall_memory',{});
       calls.push({data,specs:req.tools});
       if (data.toolFeedback) return {text:'{"text":"feedback"}'};
       return tool('demo',{value:'ok'});
@@ -290,12 +299,12 @@ test('Main model restrictions apply before gate hints, internal retrieval, and d
   const cfg=config(),effects=[],requests=[],sent=[];
   const models=new ModelRouter(cfg,'deepseek',{deepseek:{async complete(req){
     requests.push({role:req.role,system:req.system,tools:req.tools,data:JSON.parse(req.content)});
-    if(req.role==='interest')return {text:JSON.stringify({reply:true,reason:'直接请求',needRag:true,
+    if(req.role==='interest')return {text:JSON.stringify({reply:true,reason:'直接请求',needRag:true,profileHints:[0],
       imageQuery:{source:1,images:'all',intent:'detail'}})};
     return {text:'{"text":"done"}'};
   }}});
   cfg.tools.byModel[models.mainModelKey]={deny:['draw','web_research','inspect_image','recall_memory','schedule_create','schedule_list']};
-  const bot=new Harness(cfg,{models,profileEnabled:()=>true,
+  const bot=new Harness(cfg,{models,profileEnabled:()=>true,profileHint:()=>effects.push('hint'),
     profiles:{get:async()=>effects.push('profile')},search:{search:async()=>effects.push('search')},
     inspect:async()=>effects.push('inspect'),research:async()=>effects.push('web'),
     draw:{codex:{generate:async()=>effects.push('draw')}},
@@ -502,6 +511,7 @@ test('a changed model rechecks queued internal work and strips previously acquir
   const providers={deepseek:{async complete(req,target){
     if(req.role==='interest')return gate(true,'直接请求',true);
     requests.push([target.model,req.content]);
+    if(target.model==='a') return tool('recall_memory',{});
     return {text:'{"text":"ok"}'};
   }}};
   const models=new ModelRouter(cfg,'deepseek',providers,undefined,A);
@@ -519,7 +529,7 @@ test('a changed model rechecks queued internal work and strips previously acquir
   await models.ask('main',{...input,detailEnabled:true,profileEnabled:true,profile:'sensitive',
     detail:{basis:'sensitive'},evidence:[{text:'sensitive',sourceIds:['msg']}],
     web:{summary:'sensitive',sources:[]}},controller().signal);
-  assert.deepEqual(requests.map(r=>r[0]),['b','b']);
+  assert.deepEqual(requests.map(r=>r[0]),['a','b']);
   assert.doesNotMatch(JSON.stringify(requests),/sensitive/);
 });
 
@@ -563,4 +573,50 @@ test('direct page reading does not require search and a queued query never chang
   await bot.flush();
   assert.equal(calls.length,1);
   assert.match(sent.at(-1).segments[0].text,/切换/);
+});
+
+test('/tool follows live registry and scope without model work, argument echo or chat history',async t=>{
+  const cfg=config(),sent=[];
+  let calls=0,voice=false,allow=true;
+  const models=new ModelRouter(cfg,'deepseek',{deepseek:{async complete(){calls++;throw Error();}}});
+  const tools=createMainTools()
+    .register({...definition,title:'自定义能力',execute:()=>assert.fail()})
+    .register({...definition,name:'hidden',title:'内部功能',internal:true,execute:()=>assert.fail()});
+  cfg.tools.disabled=['reply_sticker'];
+  cfg.tools.byGroup[groupId]={deny:['web_research','recall_memory']};
+  cfg.tools.byModel[models.mainModelKey]={deny:['draw']};
+  const host=new Harness(cfg,{models,tools,canReply:()=>allow,
+    voice:{available:()=>voice},inspect:async()=>assert.fail(),detailReady:()=>true,
+    inputReady:kind=>kind==='image',documents:new SessionDocuments(async()=>assert.fail()),research:async()=>assert.fail(),
+    researchAvailable:direct=>!!direct,output:{async send(r){sent.push(r.segments[0].text);}}});
+  t.after(()=>host.stop());
+  const command=(id,scope=groupId,text='/tool')=>host.receive({id,groupId:scope,userId:'alice',text,mentionedBot:true});
+  command('a',groupId,'<@123> /TOOL');
+  assert.equal(command('a').status,'duplicate');
+  await host.flush();
+  assert.match(sent[0],/【可用】.*聊天.*自动复读.*图片识别/);
+  assert.match(sent[0],/【暂不可用】.*语音转写.*语音回复/);
+  assert.match(sent[0],/【需图片】原图补查/);
+  assert.match(sent[0],/【需附件】读取本人附件/);
+  assert.match(sent[0],/自定义能力/);
+  assert.doesNotMatch(sent[0],/内部功能|联网检索|查阅记忆|画像|绘图|表情包|untrusted|alice|qq:|127\./);
+  voice=true;
+  command('b','qq:123:friend:alice');
+  await host.flush();
+  assert.match(sent[1],/【可用】.*语音回复/);
+  assert.match(sent[1],/【仅直链】联网检索/);
+  assert.doesNotMatch(sent[1],/群记录|群内 @|画像|自动复读/);
+  command('c',groupId,'/help');
+  await host.flush();
+  assert.match(sent[2],/\/tool/);
+  command('arg',groupId,'/tool untrusted');
+  await host.flush();
+  assert.equal(sent[3],'用法 /tool');
+  allow=false;
+  command('d');
+  await host.flush();
+  assert.equal(sent.length,4);
+  assert.equal(calls,0);
+  assert.equal(host.gateHistories.size+host.mainHistories.size,0);
+  assert.equal(host.messages.get(groupId,'a'),undefined);
 });

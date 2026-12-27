@@ -1,6 +1,6 @@
-import { z } from 'zod';
-import { ToolRegistry, invalidTool } from './tools.js';
-import { handled, type ToolHost } from './tools/host.js';
+import { registerContext } from './tools/context.js';
+import { ToolRegistry } from './tools.js';
+import type { ToolHost } from './tools/host.js';
 import { registerMention } from './tools/mention.js';
 import { registerSchedule } from './tools/schedule.js';
 import { registerProfile } from './tools/profile.js';
@@ -26,16 +26,7 @@ export function createMainTools() {
   registerShareCard(tools);
   registerResearch(tools);
   registerDocuments(tools);
-  // Only the gate can bind a trusted image plan or scoped memory read.
-  for (const name of ['inspect_image','recall_memory'] as const) tools.register({
-    name,title:name==='inspect_image' ? '原图补查' : '查阅记忆',
-    description:name==='inspect_image' ? '核对当前会话原图' : '读取当前会话记忆',
-    internal:true,schema:z.strictObject({}),
-    execute:(_,ctx)=>{
-      if (ctx.host?.phase!=='internal') invalidTool();
-      return handled(ctx.host.run());
-    },
-  });
+  registerContext(tools);
   return tools;
 }
 

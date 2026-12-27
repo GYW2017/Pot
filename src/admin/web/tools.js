@@ -5,7 +5,7 @@ const titles = {
   schedule_cancel:'取消定时任务',schedule_result:'查询执行结果',reply_voice:'语音回复',
   parse_share_card:'分享卡片解析',
   history_exact:'群记录 · 时间和成员',history_fuzzy:'群记录 · 模糊检索',
-  draw:'绘图',web_research:'联网检索',inspect_image:'原图补查',recall_memory:'查阅记忆',confirm_lookup:'低兴趣查询确认',
+  draw:'绘图',web_research:'联网检索',inspect_image:'原图补查',recall_memory:'查阅记忆',
 };
 const defaults = {reply_voice:'本机语音配置',draw:'Pi 绘图',web_research:'Pi 搜索'};
 function option(value,title) {
@@ -24,8 +24,8 @@ export function toolPanel({act},{scopeTitle}) {
     reply_sticker:'收集并发送适合当前语境的表情',draw:'生成图片或编辑引用图',web_research:'搜索网页并整理来源',
     parse_share_card:'提取 B 站、X 分享链接的信息',document_read:'读取本人上传的附件',
     document_create:'生成文本、表格及 Markdown 文件',document_send:'重发本会话中本人生成的文件',
-    history_exact:'按时间和发言人查找',history_fuzzy:'按话题和关键词检索',recall_memory:'让门控按需查阅画像',
-    profile_read:'刷新指定成员的近期画像',profile_lookup:'查找本人的回复偏好',confirm_lookup:'执行门控建议的查询',
+    history_exact:'按时间和发言人查找',history_fuzzy:'按话题和关键词检索',recall_memory:'主回复按需查阅当前成员的记忆',
+    profile_read:'刷新指定成员的近期画像',profile_lookup:'查找本人的回复偏好',
     schedule_create:'创建一次性或周期任务',schedule_list:'列出本会话的个人任务',
     schedule_update:'修改时间、频率或任务内容',schedule_cancel:'取消本人的待执行任务',schedule_result:'查看最近一次执行结果',
   };

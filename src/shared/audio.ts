@@ -15,5 +15,6 @@ export type AudioAnalysis =
 
 export interface AudioAnalysisProvider {
   supports(mediaType:string, task:AudioAnalysisRequest['task']): boolean;
+  accepts?(request:AudioAnalysisRequest):boolean;
   analyze(request:AudioAnalysisRequest, signal:AbortSignal): Promise<AudioAnalysis>;
 }

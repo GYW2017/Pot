@@ -1,5 +1,5 @@
 import { cardSummaries } from './chat/card-summaries.js';
-import { hasCurrentDocument } from '../shared/content.js';
+import { fitAmbient } from './chat/ambient.js';
 import { channelFor } from '../shared/channel.js';
 import { BridgeError } from '../shared/errors.js';
 import { today } from './web.js';
@@ -72,15 +72,6 @@ export function buildContext(config: Config, role: Role, input: ContextInput, ou
   const system = systemPrompt(config, role, input, !!timeline);
   const cards=(role==='main' || role==='interest') && !input.scheduled && !input.scheduleFeedback
     ? cardSummaries(input.triggers,Math.min(1200,Math.floor(config.maxContextChars/6))) : undefined;
-  // Per-turn availability belongs after the reusable history. Gate decisions
-  // are still checked against the real capability flags before any lookup.
-  const gateOptions = role === 'interest' ? [
-    input.ragEnabled && 'memory',
-    input.researchEnabled && 'research',
-    input.scheduleEnabled && 'schedule',
-    input.drawEnabled && 'draw',
-    input.triggers.some(hasCurrentDocument) && 'document',
-  ].filter(Boolean) : undefined;
   if (timeline) {
     const main = role === 'main';
     const day = input.webEnabled || input.researchEnabled ? today() : undefined;
@@ -97,7 +88,8 @@ export function buildContext(config: Config, role: Role, input: ContextInput, ou
           stickerMoods: input.stickerMoods,
           documents:input.documentOptions,
           voiceReply: voiceTurn(input) ? {tool:'reply_voice', available:true} : undefined,
-          lookupOffer: input.lookupOffer,
+          imageOptions:input.imageOptions,
+          recentTopics:input.recentTopics,
           now:
             input.scheduleEnabled || input.scheduleFeedback || input.scheduled || input.historyEnabled
               ? beijing(Date.now())
@@ -110,7 +102,7 @@ export function buildContext(config: Config, role: Role, input: ContextInput, ou
           unsupportedEdits:input.unsupportedEdits,
           drawOptions: input.drawOptions,
           pendingTasks: input.pendingTasks,
-          mention: input.mention,
+          linkedContext:input.linkedContext,
           recentAmbient:input.recentAmbient,
           lookupSupplements:input.lookupSupplements,
           imageDetail: input.detail,
@@ -125,10 +117,13 @@ export function buildContext(config: Config, role: Role, input: ContextInput, ou
       : undefined;
     if (extra) {
       const max = Math.min(
-        config.maxContextChars + (input.web ? 9000 : 0) + (input.mention ? 6000 : 0),
+        config.maxContextChars + (input.web ? 9000 : 0) + (input.linkedContext ? 2048 : 0),
         Math.floor(config.mainContextTokens / 4),
       );
-      if (Buffer.byteLength(JSON.stringify(extra)) > max) extra.recentAmbient=undefined;
+      if (extra.recentAmbient) {
+        const other=Buffer.byteLength(JSON.stringify({...extra,recentAmbient:undefined}));
+        extra.recentAmbient=fitAmbient(extra.recentAmbient,max-other-20);
+      }
       if (Buffer.byteLength(JSON.stringify(extra)) > max) extra.cards=undefined;
       if (extra.web && Buffer.byteLength(JSON.stringify(extra)) > max) {
         const sources = extra.web.sources.slice();
@@ -142,7 +137,7 @@ export function buildContext(config: Config, role: Role, input: ContextInput, ou
     }
     const tail = main
       ? extra
-      : { ...shared, gateOptions, canDefer: input.canDefer, imageOptions: input.imageOptions, recentTopics: input.recentTopics, today: day };
+      : { ...shared, canDefer: input.canDefer };
     return timeline.prepare(
       system,
       input.kind,
@@ -153,9 +148,7 @@ export function buildContext(config: Config, role: Role, input: ContextInput, ou
       {
         kib: main ? config.historyWindowKiB.main : config.historyWindowKiB.interest,
         keep: config.recentMessages,
-        pins: main
-          ? input.mention?.mode === 'analyzed' ? input.mention.sourceIds : undefined
-          : input.imageOptions?.map(option => option.messageId),
+        pins: main ? [...(input.contextPins??[]),...(input.imageOptions??[]).map(o=>o.messageId)] : undefined,
       },
     );
   }
@@ -164,15 +157,13 @@ export function buildContext(config: Config, role: Role, input: ContextInput, ou
   const data = {
     kind: input.kind,
     cards,
-    gateOptions,
     canDefer: role === 'interest' ? input.canDefer : undefined,
     interest: main ? input.interest : undefined,
-    lookupOffer: main ? input.lookupOffer : undefined,
     stickerMoods: main ? input.stickerMoods : undefined,
     // A private gate keeps short history. Append the new question after it.
     recent: [] as ContextMessage[],
-    imageOptions: role === 'interest' ? input.imageOptions : undefined,
-    recentTopics: role === 'interest' ? input.recentTopics : undefined,
+    imageOptions: main ? input.imageOptions : undefined,
+    recentTopics: main ? input.recentTopics : undefined,
     today: input.webEnabled ? today() : undefined,
     groupId: input.triggers[0]!.groupId,
     triggers: [] as ContextMessage[],
@@ -252,5 +243,5 @@ export function buildContext(config: Config, role: Role, input: ContextInput, ou
     }
   }
   const sourceIds = input.triggers.slice(-data.triggers.length).map((m) => m.id);
-  return { system, content: JSON.stringify(data), sourceIds, record: undefined, compaction: undefined, historyLayout: undefined };
+  return { system, content: JSON.stringify(data), sourceIds, triggerIds:data.triggers.map(m=>m.id), record: undefined, compaction: undefined, historyLayout: undefined };
 }

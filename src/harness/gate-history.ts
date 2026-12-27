@@ -14,6 +14,12 @@ import { boundedText, digestHistory, type Compaction, type GateSummary } from '.
 
 export { shortId };
 
+// Gate rows contain short IDs and whole-second timestamps. Do not expose
+// the wire projection as a routable Message or a live attachment source.
+export type BackgroundMessage=Pick<Message,'id'|'userId'|'isSelf'|'timestamp'|'text'|'replyToId'|'clipped'|'embedded'> & {
+  attachments?:Pick<Message['attachments'][number],'description'|'kind'|'quoted'>[];
+};
+
 // Allow room for the JSONL envelope and any escaped model name.
 const frameBytes = maxFrameBytes - 4096;
 const threshold = 0.9;
@@ -60,9 +66,9 @@ function encode(message: Message, seq: number, text = message.text, minimal = fa
 
 type Row = ReturnType<typeof encode>;
 type Checkpoint = { first: number; last: number; tokens: number };
-export type Timeline = 'interest' | 'main' | 'mention';
+export type Timeline = 'interest' | 'main';
 const savedTimeline = z.strictObject({
-  version: z.literal(1), mode: z.enum(['interest','main','mention']),
+  version: z.literal(1), mode: z.enum(['interest','main']),
   session: z.uuidv4(), compact: z.uuidv4(),
   summary: z.object({
     covered: z.int().nonnegative(), text: z.string().max(4096),
@@ -200,37 +206,36 @@ export class GateHistory {
     this.changed?.(this);
   }
 
-  // Bootstrap a new analysis session from the already permitted group prefix.
-  // The sessions share a read prefix and its media deadlines, never session IDs.
-  seed(prefix:GateHistory) {
-    if (this.mode!=='mention' || this.seq || prefix.mode!=='interest')return;
-    this.rows=prefix.rows.slice();
-    this.nextExpiry=prefix.nextExpiry;
-    this.summary=prefix.summary && {...prefix.summary};
-    this.seq=prefix.seq;
-    this.wire=prefix.wire;
-  }
+  retainedIds() { return new Set(this.rows.map(r=>r.id)); }
 
-  preceding(message:Message,limit:number) {
+  // Reuse the authorized gate prefix (including restored rows). Only parse
+  // the bounded suffix and selected ancestors, never later arrivals.
+  before(message:Message,count:number,roots:readonly string[]) {
     this.expireMedia();
-    const row=this.records.get(message);
-    if(!row || !limit)return [];
-    const end=row.seq-(this.rows[0]?.seq??Infinity);
-    if(end<=0 || this.rows[end]!==row)return [];
-    const recent = this.rows.slice(Math.max(0,end-limit),end);
-    // A direct quote may be outside the ordinary recent window. Resolve it
-    // strictly before this @ in the same group, never from a later arrival.
-    if (this.mode === 'mention' && message.replyToId) {
-      const id = shortId(message.replyToId, message.groupId);
-      if (!recent.some(r => r.id === id)) {
-        const linked = this.rows.find(r => r.seq < row.seq && r.id === id);
-        if (linked) {
-          if (recent.length >= limit) recent.shift();
-          recent.unshift(linked);
+    const anchor=this.records.get(message);
+    if (!anchor) return [];
+    const end=anchor.seq-(this.rows[0]?.seq??Infinity);
+    if (end<=0 || this.rows[end]!==anchor) return [];
+    const selected=new Set(this.rows.slice(Math.max(0,end-count),end));
+    if (roots.length) {
+      const index=new Map<string,Row>();
+      for (let i=0;i<end;i++) {
+        const r=this.rows[i]!;
+        index.set(r.id,r);
+      }
+      for (const root of roots) {
+        let row=index.get(root);
+        for (let i=0;row && i<4;i++) {
+          selected.add(row);
+          const next:Row|undefined=row.reply ? index.get(row.reply) : undefined;
+          row=next && next.seq<row.seq ? next : undefined;
         }
       }
     }
-    return recent.map(r=>JSON.parse(r.json) as Message);
+    return [...selected].sort((a,b)=>a.seq-b.seq).flatMap(row=>{
+      const entry=JSON.parse(row.json);
+      return entry.withdrawn || !entry.userId ? [] : [entry as BackgroundMessage];
+    });
   }
 
   // Search only the prefix visible at this turn. Explicit reply links can
@@ -267,14 +272,6 @@ export class GateHistory {
       if (this.overtaken.has(trigger)) view.overtaken.add(trigger);
     }
     return view;
-  }
-
-  // A pending mention only needs its isolated view if the admitted prefix
-  // actually changed. Reuse the live session and its usage checkpoint otherwise.
-  resume(view:GateHistory) {
-    return this.seq === view.seq && this.rows.length === view.rows.length &&
-      this.summary?.covered === view.summary?.covered && this.summary?.text === view.summary?.text &&
-      this.rows.every((row,i)=>row === view.rows[i]) ? this : view;
   }
 
   // A delayed batch must not read an already-processed, later @ turn.
@@ -494,6 +491,6 @@ export class GateHistory {
     };
     const past = rows.findIndex(row => row.seq === start) - (view?.omitted ?? 0);
     const historyLayout = past > 0 && limit >= 16384 ? {past, linked:view?.linked ?? 0} : undefined;
-    return {system,content:render(),sourceIds:triggers.map(m=>m.id),record,compaction,historyLayout};
+    return {system,content:render(),sourceIds:triggers.map(m=>m.id),triggerIds:ids,record,compaction,historyLayout};
   }
 }

@@ -42,6 +42,7 @@ test('a scoped profile tool reads SQLite only on demand and returns just the foc
     if(request.role==='interest')return {text:JSON.stringify({
       reply:true,reason:'直接请求',needRag:data.triggerIds.at(-1)==='asked',
     })};
+    if(data.triggerIds.at(-1)==='asked' && !data.followUp && !data.toolFeedback) return tool('recall_memory',{});
     if(request.tools?.some(t=>t.name==='profile_lookup'))return tool('profile_lookup',{topic:'咖啡'});
     return {text:'{"text":"ok"}'};
   }}});
@@ -56,12 +57,12 @@ test('a scoped profile tool reads SQLite only on demand and returns just the foc
     await bot.flush();
   }
   const mains=calls.filter(c=>c.role==='main');
-  assert.equal(mains.length,3);
-  assert.deepEqual(mains[0].tools.map(t=>t.name),['profile_read']);
+  assert.equal(mains.length,4);
+  assert.deepEqual(mains[0].tools.map(t=>t.name),['profile_read','recall_memory']);
   assert.deepEqual(JSON.parse(mains[0].data.profile),{summary:'喜欢研究饮品'});
-  assert.deepEqual(mains[1].tools.map(t=>t.name),['profile_read','profile_lookup']);
-  assert.deepEqual(mains[2].data.toolFeedback,{name:'profile_lookup',data:['喜欢浅烘']});
-  assert.equal(mains[2].tools,undefined);
+  assert.deepEqual(mains[2].tools.map(t=>t.name),['profile_read','profile_lookup']);
+  assert.deepEqual(mains[3].data.toolFeedback,{name:'profile_lookup',data:['喜欢浅烘']});
+  assert.equal(mains[3].tools,undefined);
   assert.deepEqual(sent.map(s=>s.sequence),[undefined,1,2]);
   assert.doesNotMatch(JSON.stringify(mains),/另一个群|其他成员|只用于验证的原话|synthetic-member-|[a-f0-9]{64}|state\.sqlite/);
   assert.equal(profiles.lookup(other,user,'咖啡'),undefined);
@@ -99,6 +100,7 @@ test('acknowledged self re-read reuses its worker and drops an answer if evidenc
     if(request.role==='interest')return {text:'{"reply":true,"reason":"直接请求","needRag":true}'};
     const data=JSON.parse(request.content);
     turns.push({data,tools:request.tools?.map(t=>t.name)});
+    if (!data.toolFeedback && !data.followUp) return tool('recall_memory',{});
     if (!data.toolFeedback) return tool('profile_read',{target:'me'});
     profiles.withdraw(group,'event-'+user);
     return {text:'{"text":"过时的答复"}'};
@@ -111,12 +113,12 @@ test('acknowledged self re-read reuses its worker and drops an answer if evidenc
   t.after(async()=>{await bot.stop();profiles.stop();});
   bot.receive({...message('read','重新读取我的画像'),mentionedBot:true});
   await bot.flush();
-  assert.equal(turns.length,2);
-  assert.equal(turns[0].data.followUp,true);
+  assert.equal(turns.length,3);
+  assert.equal(turns[1].data.followUp,true);
   assert.ok(turns[0].tools.includes('profile_read'));
-  assert.equal(turns[1].tools,undefined);
-  assert.equal(turns[1].data.profile,undefined);
-  assert.deepEqual(turns[1].data.toolFeedback,{name:'profile_read',data:{
+  assert.equal(turns[2].tools,undefined);
+  assert.equal(turns[2].data.profile,undefined);
+  assert.deepEqual(turns[2].data.toolFeedback,{name:'profile_read',data:{
     status:'current',subject:'self',guidance:{traits:['喜欢研究饮品','喜欢浅烘']},
   }});
   assert.deepEqual(sent.map(r=>r.sequence),[1,2]);

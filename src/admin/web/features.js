@@ -2,8 +2,8 @@ import { $,element } from './dom.js';
 
 const features={
   chat:{name:'对话与门控',icon:'chat',title:'对话节奏与判断',description:'调整消息合并、接话判断、回复与出站检查。',
-    roles:{main:'主回复',interest:'兴趣门控',mention:'提及分析',outbound:'出站检查',personality:'人格更新'},
-    tools:['reply_mention','confirm_lookup'],settings:['timing'],related:['interest','兴趣阈值']},
+    roles:{main:'主回复',interest:'兴趣门控',outbound:'出站检查',personality:'人格更新'},
+    tools:['reply_mention'],settings:['timing'],related:['interest','兴趣阈值']},
   images:{name:'图片与绘图',icon:'image',title:'识图、补查与绘图',description:'分别选择图片摘要、原图核对和绘图使用的服务。',
     roles:{vision:'图片摘要',detail:'原图补查',draw:'普通绘图'},tasks:['image','detail'],
     tools:['inspect_image','draw','reply_sticker'],settings:['drawing','comfy','originals'],related:['draw','绘图授权']},
@@ -13,7 +13,7 @@ const features={
     roles:{web:'联网检索'},tasks:['card'],tools:['web_research','parse_share_card'],settings:['search']},
   files:{name:'文档',icon:'layers',title:'附件读取与文件生成',description:'只有当前会话中本人提供的文件可以读取。生成的文件仅能发回原会话。',
     roles:{main:'文档问答与生成'},tasks:['document'],tools:['document_read','document_create','document_send']},
-  memory:{name:'记忆与检索',icon:'search',title:'记忆与群消息检索',description:'管理画像更新、历史查找、关联分析和上下文压缩。',
+  memory:{name:'记忆与检索',icon:'search',title:'记忆与群消息检索',description:'管理画像更新、历史查找、近期原话和上下文压缩。',
     roles:{memory:'画像与记忆',rag:'检索排序',compact:'门控压缩',mainCompact:'主回复压缩'},
     tools:['history_exact','history_fuzzy','recall_memory','profile_lookup','profile_read'],settings:['history'],related:['sessions','成员画像']},
   tasks:{name:'定时任务',icon:'clock',title:'定时任务',description:'群友只能管理本人在当前会话创建的任务。已创建的任务按原计划执行。',
@@ -45,7 +45,7 @@ const editors={
     gateOutputRetries:['门控校验重试',0,3],outputRetries:['其他输出重试',0,3],connectionRetries:['连接重试',0,3],
   }],
   history:['历史窗口','按角色限制每次请求携带的历史大小，单位为 KiB。',{
-    main:['主回复',0,4096],interest:['兴趣门控',0,4096],mention:['提及分析',0,4096],
+    main:['主回复',0,4096],interest:['兴趣门控',0,4096],ambient:['旁观原文（0 关闭）',0,16],
   }],
 };
 

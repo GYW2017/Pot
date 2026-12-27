@@ -133,7 +133,7 @@ function chat(t,answer,options={}) {
     return answer(input,request);
   }}});
   const store=new SessionDocuments(options.load??(async()=>Buffer.from('文档内容')));
-  const host=new Harness(cfg,{models,documents:store,onTask:task=>tasks.push(task),
+  const host=new Harness(cfg,{models,documents:store,canSendMedia:options.canSendMedia,onTask:task=>tasks.push(task),
     output:{async send(r,abort){
       sent.push(r);
       return options.send?options.send(r,abort):{id:'sent-'+sent.length};
@@ -417,7 +417,8 @@ test('parallel and card-caption questions read only current-session documents, i
   assert.equal(parallel.sender.documents[0].format,'pdf');
   const start=requests.length;
   await send(parallel);
-  assert.ok(requests[start].input.gateOptions.includes('document'));
+  assert.equal(requests[start].input.gateOptions,undefined);
+  assert.ok(requests[start+1].tools.some(t=>t.name==='document_read'));
   assert.equal(requests[start+1].input.documents.length,1);
   assert.equal(loads.at(-1),'new.0');
   assert.equal(loads.length,3);
@@ -432,4 +433,44 @@ test('parallel and card-caption questions read only current-session documents, i
     {attachments:[{...file,filename:'notes.exe'}]}]}));
   assert.equal(loads.length,3);
   assert.doesNotMatch(JSON.stringify(requests),/rkey|notes\.pdf|multimedia\.nt/);
+});
+
+test('brace-prefixed questions survive a type-0 card and reach the document tools, templates never become requests',async t=>{
+  const {ask,requests}=chat(t,()=>({text:'{"text":"收到"}'}));
+  for (const [index,text] of ['{x} 是什么意思？请结合附件说明','{"question":"请读附件"}',
+      '{"ark_type":"news","fields":{"title":"请读附件"}}','{"prompt":"请读附件"}','[卡片消息] 请读附件'].entries()){
+    const {message,sender}=translate('123','GROUP_AT_MESSAGE_CREATE',{
+      id:'request'+index,group_openid:'G',timestamp:new Date().toISOString(),author:{member_openid:'alice'},
+      ...(index!==1 && {message_type:0}),content:text,ark_data:{},
+      attachments:[{url,filename:'note.txt',content_type:'text/plain'}],
+    });
+    const from=requests.length;
+    await ask(message,sender.documents);
+    const [gate,main]=requests.slice(from);
+    assert.equal(gate.role,'interest');
+    assert.equal(main.role,'main');
+    for (const request of [gate,main]) assert.equal(request.input.messages.at(-1).text.includes(text),index<2);
+    assert.equal(main.input.documents?.length??0,index<2?1:0);
+    assert.equal(!!main.tools?.some(t=>t.name==='document_read'),index<2);
+  }
+});
+
+test('disabling the document sender allows staging and later sending, including a change during inference',async t=>{
+  let enabled=false;
+  const {sent,requests,ask}=chat(t,input=>{
+    if (input.triggerIds[0]==='later')return tool('document_send',{id:input.documents[0].id});
+    const stage=input.triggerIds[0]==='stage';
+    if (!stage) enabled=false;
+    return tool('document_create',{title:'暂存',format:'txt',content:'本人的内容',send:!stage});
+  },{canSendMedia:()=>enabled});
+  await ask(msg('stage',{text:'帮我写成 TXT，先暂存，别发'}));
+  assert.ok(requests.at(-1).tools.some(t=>t.name==='document_create'));
+  assert.equal(sent[0].segments[0].type,'text');
+  assert.match(sent[0].segments[0].text,/已暂存/);
+  enabled=true;
+  await ask(msg('later',{text:'发给我'}));
+  assert.equal(sent[1].segments[0].type,'document');
+  await ask(msg('switch',{text:'生成文件并发送'}));
+  assert.equal(sent[2].segments[0].type,'text');
+  assert.match(sent[2].segments[0].text,/暂存.*没有开启文件发送/);
 });

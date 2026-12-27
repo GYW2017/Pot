@@ -18,7 +18,6 @@ import type { Research } from './session/research.js';
 import type { DrawTokens } from './draw-tokens.js';
 import type { DrawingQueues } from '../harness/drawings.js';
 import { gateLabel } from './events.js';
-import { mentionContextTokens } from '../harness/mention.js';
 import { qqProxy } from '../network/qq.js';
 import type { PollCursor } from './runtime/ipc.js';
 
@@ -106,11 +105,6 @@ export function projectState(view:StateSources,includeMembers:boolean,cursor?:Po
     gateContextTokens: view.config.gateContextTokens,
     mainContextTokens: view.config.mainContextTokens,
     mainContexts: Array.from(live?.mainHistories ?? [], ([id, h]) => ({
-      label: gateLabel(id),
-      ...h.stats(),
-    })),
-    mentionContextTokens,
-    mentionContexts: Array.from(live?.mentions?.histories ?? [], ([id, h]) => ({
       label: gateLabel(id),
       ...h.stats(),
     })),

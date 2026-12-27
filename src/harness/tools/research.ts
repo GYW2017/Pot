@@ -28,14 +28,4 @@ export function registerResearch(tools:MainToolRegistry) {
       return handled(host.delegate('联网查询',receipt,task));
     },
   });
-  tools.register({
-    title:'低兴趣查询确认',
-    name:'confirm_lookup',description:'确认门控为本次提问建议的查询并发送回执。'+
-      'lookupOffer 是待确认的查询。愿意时调用 confirm_lookup 并给一句自然的接单回执，否则直接回答或婉拒。',
-    schema:z.strictObject({acknowledgement:ack}),isAvailable:turn=>!!turn.lookupOffer,
-    execute:({acknowledgement},ctx)=>{
-      const host=chat(ctx.host);
-      return handled(host.delegate(host.offer+'查询',acknowledgement));
-    },
-  });
 }

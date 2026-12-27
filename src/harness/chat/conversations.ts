@@ -9,7 +9,7 @@ import type { HarnessPorts } from '../ports.js';
 
 type Storage = Pick<
   HarnessPorts,
-  'messages' | 'gateHistories' | 'mainHistories' | 'openHistory' | 'mentions'
+  'messages' | 'gateHistories' | 'mainHistories' | 'openHistory'
 >;
 
 // Automatic reconnects can reuse histories created by an earlier Harness.
@@ -41,7 +41,6 @@ export class Conversations {
         history = this.storage.openHistory?.(groupId, 'interest') ?? new GateHistory();
         this.gates.set(groupId, history);
       }
-      this.storage.mentions?.observe(message, history);
       history.append(message);
     }
     return true;
@@ -79,7 +78,6 @@ export class Conversations {
     redactConversation(message);
     this.gates.get(message.groupId)?.refresh(message);
     this.main.get(message.groupId)?.refresh(message);
-    this.storage.mentions?.histories.get(message.groupId)?.refresh(message);
   }
 
   // Do not recreate a forgotten conversation when an old receipt arrives.
@@ -114,7 +112,6 @@ export class Conversations {
     const histories=[
       this.gates.get(groupId) ?? this.storage.openHistory?.(groupId,'interest'),
       this.main.get(groupId) ?? this.storage.openHistory?.(groupId,'main'),
-      this.storage.mentions?.histories.get(groupId) ?? this.storage.openHistory?.(groupId,'mention'),
     ];
     const links=new MessageLinks();
     for (const history of histories) history?.collectLinks(links);
@@ -136,7 +133,6 @@ export class Conversations {
   forget(groupId: string) {
     this.gates.delete(groupId);
     this.main.delete(groupId);
-    this.storage.mentions?.histories.delete(groupId);
     this.messages.forget?.(groupId);
   }
 }

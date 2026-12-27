@@ -10,7 +10,7 @@ import { permitted, type ToolPolicy } from '../tools.js';
 import { researchMode } from './page-targets.js';
 
 // These flags describe what can be offered. Dispatch still checks live policy.
-export function gateCapabilities(
+export function turnCapabilities(
   triggers:Message[], replying:boolean, policy:ToolPolicy,
   ports:Pick<HarnessPorts,'models'|'profiles'|'archive'|'profileEnabled'|'search'|'schedules'|
     'detailReady'|'inspect'|'researchInChat'|'research'|'researchAvailable'|'web'|'canDraw'>,
@@ -25,7 +25,7 @@ export function gateCapabilities(
   context.profileEnabled = enabled('recall_memory') && ports.profileEnabled?.(last.groupId);
   context.ragEnabled = replying && enabled('recall_memory') &&
     ((!!profiles && context.profileEnabled !== false &&
-      triggers.some(m=>profiles.available?.(m.groupId,m.userId)!==false)) ||
+      profiles.available?.(last.groupId,last.userId)!==false) ||
       (!!ports.search && ports.search.available?.(last.groupId)!==false && models.roleReady('rag')));
   context.scheduleEnabled = replying && !!ports.schedules &&
     (enabled('schedule_create') || enabled('schedule_list'));
@@ -34,6 +34,7 @@ export function gateCapabilities(
   if (replying && enabled('web_research') && ports.researchInChat !== false && ports.research)
     Object.assign(context,researchMode(triggers,ports.researchAvailable));
   context.webEnabled = replying && enabled('web_research') && !ports.research && !!ports.web;
+  if (context.webEnabled) context.researchEnabled=true;
   context.drawEnabled =
     replying && enabled('draw') &&
     (ports.canDraw?.(last.groupId) ?? true) &&
