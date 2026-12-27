@@ -160,3 +160,29 @@ test('Main preserves an older album selected by the gate even without a direct q
   });
   assert.deepEqual(JSON.parse(ctx.content).messages[0].attachments,album.attachments);
 });
+
+test('a late description cannot move the history window or reach an omitted row',()=>{
+  const h=new GateHistory();
+  const photo=make('photo','one',{attachments:[{kind:'image',id:'file'}]});
+  h.append(photo);
+  for(let i=0;i<6;i++)h.append(make('row'+i,'a'.repeat(170)));
+  const a=make('a','first');
+  h.append(a);
+  const ask=m=>JSON.parse(h.prepare('stable','batch',[m],256000,96,{}, {kib:2,keep:1}).content);
+  const first=ask(a);
+  assert.equal(first.messages[0].id,'photo');
+  photo.attachments[0].description='late '+'x'.repeat(470);
+  h.refresh(photo);
+  const b=make('b','second');
+  h.append(b);
+  const second=ask(b);
+  assert.deepEqual(second.messages.slice(0,-1),first.messages);
+  assert.equal(second.mediaUpdates[0].id,'photo');
+  populate(h,50);
+  const c=make('c','third');
+  h.append(c);
+  const omitted=ask(c);
+  assert.ok(!omitted.messages.some(m=>m.id==='photo'));
+  assert.equal(omitted.mediaUpdates,undefined);
+  assert.doesNotMatch(JSON.stringify(omitted),/late x/);
+});

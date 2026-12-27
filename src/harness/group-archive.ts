@@ -1,4 +1,4 @@
-import { installVisibility,recordWithdrawal } from './archive-visibility.js';
+import { inheritVisibility,installVisibility,recordWithdrawal } from './archive-visibility.js';
 import { inlineText } from '../shared/reply-content.js';
 import { displayText } from '../shared/content.js';
 import { isGroup } from '../shared/channel.js';
@@ -157,17 +157,20 @@ class RoomLog {
     const cutoff=this.cutoff();
     if (entry.at < cutoff) return false;
     const id = scoped(entry.group, entry.id);
-    const receipt=db.prepare('SELECT expires<=unixepoch() AS expired FROM archive_receipts WHERE id=?').get(id);
-    if (receipt && !receipt.expired) return false;
     const clean = body(entry.text);
     const text = Buffer.byteLength(clean) <= 16384 ? clean : boundedText(clean, 16384);
-    let reply = entry.reply ? scoped(entry.group, entry.reply) : null;
-    if (!reply && entry.parent && validHash.test(entry.parent)) {
-      const matches = db.prepare('SELECT id FROM messages WHERE reference=? AND at>=? LIMIT 2').all(entry.parent,cutoff);
-      if (matches.length === 1) reply = String(matches[0]!.id);
-    }
     db.exec('BEGIN IMMEDIATE');
     try {
+      const receipt=db.prepare('SELECT expires<=unixepoch() AS expired FROM archive_receipts WHERE id=?').get(id);
+      if (receipt && !receipt.expired) {
+        db.exec('COMMIT');
+        return false;
+      }
+      let reply = entry.reply ? scoped(entry.group, entry.reply) : null;
+      if (!reply && entry.parent && validHash.test(entry.parent)) {
+        const matches = db.prepare('SELECT id FROM messages WHERE reference=? AND at>=? LIMIT 2').all(entry.parent,cutoff);
+        if (matches.length === 1) reply = String(matches[0]!.id);
+      }
       // A replay after the receipt window may reuse the ID. Retire only its own
       // stale marker in the same transaction, leaving bulk cleanup to maintenance.
       if (receipt) db.prepare('DELETE FROM archive_receipts WHERE id=? AND expires<=unixepoch()').run(id);
@@ -181,7 +184,9 @@ class RoomLog {
         const add = db.prepare('INSERT INTO media(message,position,kind,id,sha256,quoted) VALUES(?,?,?,?,?,?)');
         entry.media.forEach((m,i) => add.run(id, i, kind(m.kind), scoped(id, m.id), m.sha256 ?? null, Number(!!m.quoted)));
       }
+      const hidden=inserted && reply && inheritVisibility(db,id,reply);
       db.exec('COMMIT');
+      if (hidden) return 'hidden' as const;
       return !!inserted;
     } catch (error) {
       db.exec('ROLLBACK');
@@ -442,8 +447,13 @@ export class GroupArchive {
   private write(entry: Entry) {
     if (!isGroup(entry.group) || !this.allowed(entry.group)) return true;
     try {
-      const inserted = this.room(entry.group).append(entry);
+      const room=this.room(entry.group);
+      const inserted=room.append(entry);
       this.warned = false;
+      if (inserted==='hidden') {
+        this.invalidate(entry.group);
+        try { room.refreshMarkdown(room.cutoff()); } catch { this.failure(); }
+      }
       return inserted;
     } catch {
       this.failure();
@@ -504,16 +514,17 @@ export class GroupArchive {
     } catch { this.failure(); return true; }
   }
 
-  receive(m: Message, refs?: {current?: string; parent?: string}) {
+  receive(m: Message, refs?: {current?: string; parent?: string}, audience:'archive'|'model'='archive') {
     if (m.isSelf || !isGroup(m.groupId)) return true;
     if (parseCommand(m)) return !this.recalled(m.groupId,m.id);
     const media: Media[] = (m.attachments ?? []).map(a => ({id:a.id, kind:a.kind, quoted:a.quoted}));
     if (m.embedded?.some(e => e.kind === 'forward')) media.push({id:'forward', kind:'forward'});
-    return this.write({
+    const stored=this.write({
       group:m.groupId, id:m.id, sender:scoped(m.groupId,m.userId), at:m.timestamp ?? Date.now(),
       text:displayText(m), mentioned:m.mentionedBot, clipped:m.clipped, reply:m.replyToId,
       reference:refs?.current, parent:refs?.parent, media,
     });
+    return stored==='hidden' ? audience==='archive' : stored;
   }
 
   sent(reply: Reply, receipt: Delivery | void) {
@@ -529,11 +540,11 @@ export class GroupArchive {
       });
       else media.push({kind:segment.asset.kind, id:segment.asset.id});
     }
-    this.write({
+    const stored=this.write({
       group:reply.groupId, id:confirmed.id, at:Date.now(), sender:null, text:text.join(''),
       reply:reply.replyToId, reference:confirmed.reference, media,
     });
-    return confirmed;
+    return stored===true ? confirmed : {...confirmed,modelHidden:true as const};
   }
 
   image(m: Message, asset: string, sha256: string) {

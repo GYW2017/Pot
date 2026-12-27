@@ -6,7 +6,7 @@ export const toolSpecSchema = z.strictObject({
   description: z.string().min(1).max(1024),
   parameters: z.looseObject({type:z.literal('object')}),
 });
-export const maxTurnTools = 16;
+export const maxTurnTools = 32;
 export const toolSpecs = z.array(toolSpecSchema).min(1).max(maxTurnTools)
   .refine(list => new Set(list.map(t => t.name)).size === list.length);
 export const toolCallSchema = z.strictObject({

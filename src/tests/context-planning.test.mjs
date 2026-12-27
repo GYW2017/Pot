@@ -39,7 +39,7 @@ test('ambient is bounded read-only turn data after focus, never a persistent or 
       id==='none' ? {...high,context:{ambient:'none'}} : {reply:false};
   });
   await turn(message('foreign','别的群',{groupId:other}));
-  await turn(message('old','过期背景',{timestamp:Date.now()-130000}));
+  await turn(message('old','过期背景',{timestamp:Date.now()-16*60000}));
   await turn(message('gone','撤回前'));
   host.withdraw(room,'gone');
   await turn(message('src','上一句',{attachments:[{id:'x',kind:'image',description:'蓝色的猫'}]}));
@@ -351,4 +351,45 @@ test('disabling ambient context still permits explicitly selected references and
   assert.equal(data.recentAmbient,undefined);
   assert.deepEqual(data.linkedContext.map(r=>r.text),['指定原话']);
   assert.doesNotMatch(JSON.stringify(data),/不应再出现|随口一说/);
+});
+
+test('the 2 KiB linked budget prioritizes the original direct quote over newer gate guesses',async t=>{
+  const {turn,requests}=setup(t,({role,id})=>role==='interest'?
+    id==='ask'?{...high,related:['d','c','b']}:{reply:false}:undefined);
+  const album=Array.from({length:4},(_,i)=>({id:'p'+i,kind:'image',description:'画'.repeat(80)}));
+  await turn(message('root','直接引用的原文'+'蓝'.repeat(140),{attachments:album}));
+  for(const id of ['b','c','d'])await turn(message(id,'猜的前文'+'橙'.repeat(150),{attachments:album}));
+  await turn(message('ask','原文说了什么',{replyToId:'root',mentionedBot:true}));
+  const {linkedContext}=requests.at(-1).data;
+  assert.equal(linkedContext[0].id,'root');
+  assert.match(linkedContext[0].text,/直接引用的原文/);
+  assert.equal(linkedContext[0].media.length,4);
+  assert.ok(Buffer.byteLength(JSON.stringify(linkedContext))<=2048);
+});
+
+test('a reference through a skipped message pins a known ancestor outside the Main window once',async t=>{
+  const {turn,requests,config}=setup(t,({role,id})=>role==='interest'?
+    id==='middle'?{reply:false}:high:undefined);
+  config.historyWindowKiB.main=2;
+  config.recentMessages=2;
+  await turn(message('root','祖先原文'));
+  await turn(message('middle','中间引用',{replyToId:'root'}));
+  for(let i=0;i<12;i++)await turn(message('pad'+i,'噪音'.repeat(140)));
+  assert.ok(!requests.at(-1).data.messages.some(m=>m.id==='root'));
+  await turn(message('ask','原来说的是什么',{replyToId:'middle',mentionedBot:true}));
+  const data=requests.at(-1).data;
+  assert.deepEqual(data.linkedContext.map(m=>m.id),['middle']);
+  assert.deepEqual(data.messages.filter(m=>m.id==='root').map(m=>m.text),['祖先原文']);
+});
+
+test('slow rooms keep recent background beyond two minutes but still discard old chatter',async t=>{
+  const {turn,requests,config}=setup(t,({role,id})=>role==='interest'?id.startsWith('ask')?high:{reply:false}:undefined);
+  await turn(message('old','旧聊天',{timestamp:Date.now()-16*60000}));
+  await turn(message('last','仍在讨论',{timestamp:Date.now()-3*60000}));
+  await turn(message('ask','那个呢'));
+  assert.deepEqual(requests.at(-1).data.recentAmbient.map(m=>m.id),['last']);
+  config.ambientMinutes=2;
+  await turn(message('slow','三分钟前的闲聊',{timestamp:Date.now()-3*60000}));
+  await turn(message('ask2','现在呢'));
+  assert.equal(requests.at(-1).data.recentAmbient,undefined);
 });

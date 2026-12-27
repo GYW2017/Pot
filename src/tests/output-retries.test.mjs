@@ -110,7 +110,7 @@ test('the gate shows a valid nested decision and repairs only an unambiguous fla
     assert.deepEqual(result.decision.context,{ambient:'extended'});
     assert.ok(!Object.hasOwn(result.decision,'ambient'));
   }
-  assert.deepEqual(limits,[512,192]);
+  assert.deepEqual(limits,[256,96]);
   for(const bad of [{ambient:'wrong'},{context:{ambient:'none'}},{mention:true},{tool:'lookup'}])
     assert.throws(()=>readDecision(JSON.stringify({...data,...bad})),{code:'INVALID_MODEL_OUTPUT'});
 });
@@ -280,7 +280,7 @@ test('file and memory tool settings stay out of the gate, null hints do not cons
   assert.deepEqual(events.map(e=>e.attempt),[1,1,1]);
   assert.equal(new Set(calls.map(c=>c.system)).size,1);
   assert.deepEqual(calls.map(c=>JSON.parse(c.content).gateOptions),[undefined,undefined,undefined]);
-  for(const text of ['{"reply":null}','{"reply":true,"action":"send"}','{"reply":false,"focus":["1"]}'])
+  for(const text of ['{"reply":null}','{"reply":true,"action":"send"}','{"reply":true,"focus":["unknown"]}'])
     assert.throws(()=>readDecision(text),{code:'INVALID_MODEL_OUTPUT'});
 });
 
@@ -329,4 +329,36 @@ test('an invalid compact decision produces one redacted correction and keeps the
   assert.match(outputRetry,/g/);
   assert.doesNotMatch(outputRetry,/PRIVATE/);
   assert.deepEqual(second,requests[0]);
+});
+
+test('a negative decision ignores malformed focus, while related keeps four distinct visible IDs',async()=>{
+  for(const focus of [['not-in-batch'],[-1],'wrong',{},[{},null]]) {
+    assert.equal(readDecision(JSON.stringify({reply:false,focus})).focus,undefined);
+    assert.throws(()=>readDecision(JSON.stringify({reply:true,focus})),{code:'INVALID_MODEL_OUTPUT'});
+  }
+  const {models,events}=router(async()=>({text:JSON.stringify({
+    g:[false,'普通闲聊',2],focus:['absent'],related:['fake',7,null,'a','ask','a','absent','gone','b','c','d','e'],
+  })}));
+  const h=new GateHistory('interest'),last=trigger('ask');
+  for(const id of ['a','gone','b','c','d','e'])h.append(trigger(id));
+  h.withdraw('room','gone');
+  h.append(last);
+  const result=await models.ask('interest',{kind:'batch',triggers:[last],gateHistory:h},AbortSignal.timeout(1000));
+  assert.equal(result.decision.focus,undefined);
+  assert.deepEqual(result.decision.related,['a','b','c','d']);
+  assert.deepEqual(events.map(e=>e.attempt),[1]);
+});
+
+test('non-reasoning gate defaults use a compact limit, and only truncation expands a retry',async()=>{
+  assert.equal(cfg.profiles.openai.interest.reasoning,'none');
+  assert.equal(cfg.profiles.openai.interest.maxTokens,96);
+  const limits=[];
+  const {models}=router(async(req,target)=>{
+    limits.push(target.maxTokens);
+    if(limits.length===1)throw new BridgeError('INCOMPLETE','truncated');
+    if(limits.length===2)return {text:'not JSON'};
+    return {text:'{"g":[false,"普通闲聊",1]}'};
+  });
+  await models.ask('interest',{kind:'batch',triggers:[trigger()]},AbortSignal.timeout(1000));
+  assert.deepEqual(limits,[96,192,192]);
 });

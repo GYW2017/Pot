@@ -19,6 +19,7 @@
   "directInterestThreshold": 5,
   "mainContextTokens": 256000,
   "recentMessages": 10,
+  "ambientMinutes": 15,
   "maxContextChars": 6000,
   "timeoutMs": 30000,
   "outputRetries": 1,
@@ -26,7 +27,7 @@
   "connectionRetries": 2,
   "profiles": {
     "openai": {
-      "interest": { "provider": "openai", "model": "gpt-6.1-terra", "reasoning": "low", "maxTokens": 256 },
+      "interest": { "provider": "openai", "model": "gpt-6.1-terra", "reasoning": "none", "maxTokens": 96 },
       "main": { "provider": "openai", "model": "gpt-6.3-astra", "reasoning": "low", "maxTokens": 1024 },
       "rag": { "provider": "openai", "model": "gpt-6-luna", "reasoning": "none", "maxTokens": 256 },
       "memory": { "provider": "openai", "model": "gpt-6.1-terra", "reasoning": "low", "maxTokens": 512 }

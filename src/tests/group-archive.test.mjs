@@ -308,3 +308,37 @@ test('recalled entries remain visible with a flag, early notices suppress late d
   assert.equal(archive.receive(message(3,'past cutoff',{timestamp:Date.now()-4*86400000})),false);
   assert.deepEqual(archive.page(group).items.map(r=>[r.text,r.withdrawn]),[['kept for archive',true]]);
 });
+
+test('late replies inherit recall visibility across receipts, reference indexes, reordering and reopen',async t=>{
+  const {openDatabase}=await import('../../bin/harness/sqlite.js');
+  const dir=folder(t),archive=open(t,dir);
+  const file=join(dir,'groups',hash(group),'messages.sqlite');
+  archive.receive(message('origin','old'));
+  archive.receive(message('child','child',{replyToId:'origin'}),{current:hash('child-index')});
+  archive.withdraw(group,'origin');
+  const late=archive.sent({groupId:group,replyToId:'child',segments:[{type:'text',text:'late receipt'}]},{id:'bot'});
+  assert.equal(late.modelHidden,true);
+  assert.equal(archive.receive(message('reply','new reply',{replyToId:'bot'}),undefined,'model'),false);
+  archive.receive(message('ref','by index'),{parent:hash('child-index')});
+  archive.withdraw(group,'missing');
+  archive.receive(message('grandchild','arrived first',{replyToId:'parent'}));
+  archive.receive(message('parent','arrived last',{replyToId:'missing'}));
+  archive.receive(message('unrelated','keep'));
+  archive.close();
+  assert.equal(archive.receive(message('next','one more',{replyToId:'ref'}),undefined,'model'),false);
+  assert.deepEqual(archive.page(group).items.filter(x=>x.withdrawn).map(x=>x.text),['old']);
+  assert.equal(archive.page(group).items.length,9);
+  archive.close();
+  const db=openDatabase(file);
+  try {
+    assert.deepEqual(db.prepare('SELECT body FROM model_messages').all().map(row=>row.body),['keep']);
+    // Simulate a previous build that installed the view but missed late replies.
+    db.exec("UPDATE messages SET model_hidden=0 WHERE body IN ('late receipt','new reply','one more'); PRAGMA user_version=0");
+  } finally {db.close();}
+  archive.page(group);
+  archive.close();
+  const upgraded=openDatabase(file);
+  try {
+    assert.deepEqual(upgraded.prepare('SELECT body FROM model_messages').all().map(row=>row.body),['keep']);
+  } finally {upgraded.close();}
+});

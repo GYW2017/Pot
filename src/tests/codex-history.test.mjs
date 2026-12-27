@@ -353,3 +353,33 @@ test('real Codex stream preserves explicit zero reasoning and distinguishes a mi
   }
   assert.deepEqual(events.map(e=>e.usage.reasoningTokens),[0,undefined]);
 });
+
+for (const role of ['main','interest']) test(role+' keeps cached blocks stable after a late caption and a restart',async()=>{
+  const {router,calls}=setup();
+  let h=new GateHistory(role);
+  const photo=row('photo','原图',{attachments:[{kind:'image',id:'a'},{kind:'image',id:'b'}]});
+  h.append(photo);
+  for (let i=0;i<50;i++) h.append(row(i,'long enough for stable prefixes '.repeat(10)));
+  async function turn(id) {
+    const m=row(id,'test');
+    h.append(m);
+    await router.ask(role,{kind:role==='main'?'direct':'batch',triggers:[m],mainHistory:h,gateHistory:h},
+      AbortSignal.timeout(2000));
+    return calls.at(-1).parts;
+  }
+  const before=await turn('first');
+  assert.ok(before.length>=2);
+  assert.equal(before[0].messages[0].id,'photo');
+  photo.attachments[1].description='补上的蓝色帽子';
+  h.refresh(photo);
+  for (const id of ['next','restored']) {
+    if (id==='restored') h=new GateHistory(role,h.snapshot());
+    const after=await turn(id);
+    assert.deepEqual(after.slice(0,before.length-1),before.slice(0,-1));
+    assert.deepEqual(after.at(-1).mediaUpdates,[{id:'photo',captions:[{index:2,description:'补上的蓝色帽子'}]}]);
+    assert.equal(JSON.stringify(after).split('补上的蓝色帽子').length,2);
+  }
+  h.withdraw(photo.groupId,photo.id);
+  assert.doesNotMatch(JSON.stringify(await turn('clean')),/补上的蓝色帽子|mediaUpdates/);
+  assert.doesNotMatch(JSON.stringify(h.snapshot()),/补上的蓝色帽子/);
+});

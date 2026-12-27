@@ -44,8 +44,9 @@ const editors={
     maxBatch:['每批消息数',1,64],timeoutMs:['模型超时（毫秒）',1,300000],
     gateOutputRetries:['门控校验重试',0,3],outputRetries:['其他输出重试',0,3],connectionRetries:['连接重试',0,3],
   }],
-  history:['历史窗口','按角色限制每次请求携带的历史大小，单位为 KiB。',{
-    main:['主回复',0,4096],interest:['兴趣门控',0,4096],ambient:['旁观原文（0 关闭）',0,16],
+  history:['历史窗口','旁观原文最多 8 条。指定的引用链单独保留，不受旁观时长限制。',{
+    main:['主回复（KiB）',0,4096],interest:['兴趣门控（KiB）',0,4096],
+    ambient:['旁观原文（KiB，0 关闭）',0,16],ambientMinutes:['旁观时长（分钟）',1,30],
   }],
 };
 

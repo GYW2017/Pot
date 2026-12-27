@@ -5,7 +5,8 @@ import { z } from 'zod';
 import { BridgeError, type TokenUsage } from '../shared/errors.js';
 import { maxFrameBytes } from '../shared/model-contract.js';
 import { mediaMaxAge } from '../shared/media.js';
-import { historyWindow, type HistoryWindow } from './history-window.js';
+import { historicalLimit, historyWindow, type HistoryWindow } from './history-window.js';
+import { lateCaptions, captionPrefix, type LateCaptions } from './late-captions.js';
 import { mediaDeadline } from './media-retention.js';
 import type { Message, Trigger } from './contracts.js';
 import { savedTopics, TopicInterest } from './topic-interest.js';
@@ -64,7 +65,7 @@ function encode(message: Message, seq: number, text = message.text, minimal = fa
   return { seq, id, json, self, reply, source, expires, bytes: Buffer.byteLength(json) + 1, wire: escapedBytes(json) + 1 };
 }
 
-type Row = ReturnType<typeof encode>;
+type Row = ReturnType<typeof encode> & {late?:LateCaptions};
 type Checkpoint = { first: number; last: number; tokens: number };
 export type Timeline = 'interest' | 'main';
 const savedTimeline = z.strictObject({
@@ -76,6 +77,8 @@ const savedTimeline = z.strictObject({
   }).optional(),
   rows: z.array(z.string()),
   media: z.array(z.tuple([z.int().nonnegative(), z.int().nonnegative()])).optional(),
+  // Only the original blank positions, never a second copy of the captions.
+  late:z.array(z.tuple([z.int().nonnegative(),z.array(z.int().nonnegative())])).optional(),
   // Host-only quote links must survive a restart without entering model input.
   sources:z.array(z.tuple([z.int().nonnegative(),z.string().min(1).max(13)])).optional(),
   topics: savedTopics.optional(),
@@ -141,6 +144,7 @@ export class GateHistory {
     // tasks, attachments with download URLs, or per-request evidence are replayed.
     const deadlines = new Map(state.media);
     const sources = new Map(state.sources);
+    const late = new Map(state.late);
     for (const saved of state.rows) {
       // Older snapshots can contain unfiltered text. Preserve the serialized
       // prefix exactly unless a user-visible field needs redaction.
@@ -163,7 +167,9 @@ export class GateHistory {
       if (expires !== undefined) this.nextExpiry = Math.min(this.nextExpiry, expires);
       const source=sources.get(this.seq);
       const reply=typeof data.replyToId==='string' ? data.replyToId : undefined;
-      const row = { seq: ++this.seq, id:data.id as string, json, self, reply, source, expires, bytes, wire };
+      const positions=late.get(this.seq);
+      const row:Row = { seq: ++this.seq, id:data.id as string, json, self, reply, source, expires, bytes, wire };
+      if (positions) row.late=lateCaptions(json,positions);
       this.wire += row.wire;
       this.rows.push(row);
     }
@@ -172,9 +178,10 @@ export class GateHistory {
   snapshot() {
     this.expireMedia();
     const media = this.rows.flatMap((r, i) => r.expires === undefined ? [] : [[i,r.expires]]);
+    const late=this.rows.flatMap((r,i)=>r.late ? [[i,r.late.positions] as [number,number[]]] : []);
     const sources=this.rows.flatMap((r,i)=>r.source ? [[i,r.source] as [number,string]] : []);
     return { version: 1, mode: this.mode, session: this.cacheSessionId, compact: this.compactSessionId,
-      ...(sources.length && {sources}),
+      ...(sources.length && {sources}),...(late.length && {late}),
       media: media.length ? media : undefined,
       summary: this.summary, topics: this.topics?.snapshot(), rows: this.rows.map(row => row.json) };
   }
@@ -183,6 +190,7 @@ export class GateHistory {
 
   expireMedia(now = Date.now()) {
     if (now < this.nextExpiry) return;
+    this.contentRevision++;
     if (this.summary?.media && this.summary.media.until <= now) {
       this.summary = { covered:this.summary.covered, text:this.summary.media.fallback };
     }
@@ -198,6 +206,7 @@ export class GateHistory {
       delete data.attachments;
       row.json = JSON.stringify(data);
       row.expires = undefined;
+      row.late = undefined;
       row.bytes = Buffer.byteLength(row.json) + 1;
       row.wire = escapedBytes(row.json) + 1;
     }
@@ -288,6 +297,7 @@ export class GateHistory {
   private seq = 0;
   private wire = 0;
   private checkpoint?: Checkpoint;
+  private contentRevision = 0;
   private summary?: GateSummary;
   private compactions = 0;
   private refined = 0;
@@ -350,11 +360,13 @@ export class GateHistory {
       row.source=undefined;
       row.self=undefined;
       row.expires=undefined;
+      row.late=undefined;
       row.bytes=Buffer.byteLength(row.json)+1;
       row.wire=escapedBytes(row.json)+1;
     }
     // A compacted digest cannot reliably separate one speaker's contribution.
     if (!changed && !this.summary) return false;
+    this.contentRevision++;
     if (!found) this.summary=undefined;
     this.wire=this.rows.reduce((sum,row)=>sum+row.wire,0);
     this.checkpoint=undefined;
@@ -365,21 +377,27 @@ export class GateHistory {
     return true;
   }
 
-  // Resolve an attachment at its original arrival position. A priority @ may have
-  // already seen the placeholder, so its measured prefix cannot be reused unchanged.
+  // Preserve the measured prefix only for additions to empty caption slots.
+  // Corrections to previously visible content always invalidate it.
   refresh(message: Message) {
     this.expireMedia();
     const previous = this.records.get(message);
     if (!previous || this.redacted.has(previous)) return;
-    const row = encode(message, previous.seq);
+    const row:Row = encode(message, previous.seq);
     if (row.expires !== undefined) this.nextExpiry = Math.min(this.nextExpiry,row.expires);
     if(row.json===previous.json)return;
     this.records.set(message, row);
     const index = previous.seq - (this.rows[0]?.seq ?? Infinity);
     if (this.rows[index] !== previous) return;
+    if (row.seq<=this.latest || previous.late)
+      row.late=lateCaptions(row.json,previous.late?.base ?? previous.json);
+    this.contentRevision++;
     this.rows[index] = row;
     this.wire += row.wire - previous.wire;
-    if (this.checkpoint && row.seq <= this.checkpoint.last) this.checkpoint = undefined;
+    if (this.checkpoint && row.seq <= this.checkpoint.last) {
+      if (row.late) this.checkpoint.tokens+=Math.max(0,row.bytes-previous.bytes);
+      else this.checkpoint=undefined;
+    }
     this.boundPending();
     this.changed?.(this);
   }
@@ -467,25 +485,33 @@ export class GateHistory {
         this.clips++;
       }
     }
-    let view = window && !detached ? historyWindow(rows,start,window,
+    const remaining = Math.min(limit-reserve-tokens,wireLimit-wire);
+    const captions = pressure || detached ? undefined :
+      captionPrefix(rows,start,remaining,historicalLimit(window?.kib??0));
+    const projected = captions?.rows ?? rows;
+    let view = window && !detached ? historyWindow(projected,start,window,
       triggers.flatMap(m => [m.replyToId, m.quoteSourceId].flatMap(id => id ? [shortId(id,m.groupId)] : [])),
     ) : undefined;
     if (view) {
       // An extract must not turn an already bounded request into an overflow.
       const windowCost = Buffer.byteLength(prefix(history,view)) - Buffer.byteLength(prefix(history));
-      const saved = rows.reduce((n,row) => n+row.bytes,0) -
+      const saved = projected.reduce((n,row) => n+row.bytes,0) -
         view.messages.reduce((n,json) => n+Buffer.byteLength(json)+1,0);
       if (saved <= windowCost + 64) view = undefined;
       else reusable = false; // A window measurement cannot price the full timeline.
     }
-    const body = (view?.messages ?? rows.map(row => row.json)).join(',') + tail;
+    const messages = view?.messages ?? projected.map(row => row.json);
+    const updated = captions?.tail(messages,tail) ?? tail;
+    const body = messages.join(',') + updated;
     function render() { return prefix(history,view) + body; }
+    // A concurrent edit can invalidate or amend the previous measurement.
+    const revision=this.contentRevision;
     const record = (usage?: TokenUsage) => {
       const input = usage && usage.input + (usage.cacheRead ?? 0) + (usage.cacheWrite ?? 0);
       this.lastMessages = view?.messages.length ?? rows.length;
       this.lastOmitted = view?.omitted ?? 0;
       this.lastInput = input || undefined;
-      if (reusable && input && end >= this.latest && this.rows[0] === rows[0] && this.summary === history) {
+      if (reusable && revision===this.contentRevision && input && end >= this.latest && this.rows[0] === rows[0] && this.summary === history) {
         this.checkpoint = { first:rows[0]!.seq,last:end,tokens:input };
       }
     };

@@ -32,7 +32,7 @@ test('the generic JSONL contract rejects legacy flags, duplicate, excessive and 
   const parse=extra=>requestSchema.safeParse({id:'x',method:'complete',params:{...params,...extra}}).success;
   assert.ok(parse({tools:[spec]}));
   for (const bad of [{voiceTool:true},{scheduleTools:'initial'},{tools:[spec,spec]},
-    {tools:Array.from({length:17},(_,i)=>({...spec,name:'x'+i}))},
+    {tools:Array.from({length:33},(_,i)=>({...spec,name:'x'+i}))},
     {tools:[{...spec,parameters:{type:'string'}}]},{tools:[{...spec,name:'bad name'}]}]) assert.equal(parse(bad),false);
 });
 
@@ -245,14 +245,14 @@ test('deferred work owns its timeout after queueing, cannot replay and still obs
 
 test('tool registration and per-request limits are independent and checked after policy filtering',()=>{
   const registry=new ToolRegistry();
-  const add=i=>registry.register({...definition,name:'tool'+i,execute:()=>{},internal:i>=17});
+  const add=i=>registry.register({...definition,name:'tool'+i,execute:()=>{},internal:i>=33});
   for (let i=0;i<64;i++) add(i);
   assert.throws(()=>add(64),/full/);
   const policy=toolPolicy.parse({});
   assert.throws(()=>registry.resolve(input,policy,'model'),{code:'TOOL_LIMIT'});
   policy.disabled=['tool0'];
-  assert.equal(registry.resolve(input,policy,'model').specs.length,16);
-  assert.equal(registry.resolve(input,policy,'model',true).specs.length,47);
+  assert.equal(registry.resolve(input,policy,'model').specs.length,32);
+  assert.equal(registry.resolve(input,policy,'model',true).specs.length,31);
 });
 
 for (const phase of ['followUp','scheduled']) for (const kind of ['deliver','feedback','defer'])
@@ -619,4 +619,22 @@ test('/tool follows live registry and scope without model work, argument echo or
   assert.equal(calls,0);
   assert.equal(host.gateHistories.size+host.mainHistories.size,0);
   assert.equal(host.messages.get(groupId,'a'),undefined);
+});
+
+test('a turn offering every initial built-in can also declare an extension through JSONL',()=>{
+  const turn={
+    ...input,triggers:[{...input.triggers[0],text:'读一下 https://b23.tv/abcd'}],
+    scheduleEnabled:true,historyEnabled:true,fuzzyEnabled:true,profileEnabled:true,profileRead:true,
+    voiceEnabled:true,mentionOptions:[{source:0}],stickerEnabled:true,
+    drawEnabled:true,drawOptions:[{source:0,reference:'none'}],shareEnabled:true,researchEnabled:true,
+    documentEnabled:true,documentOptions:[{generated:true}],detailEnabled:true,
+    imageOptions:[{source:1,count:1}],ragEnabled:true,
+  };
+  const tools=createMainTools().register({...definition,execute:()=>assert.fail()});
+  const {specs}=tools.resolve(turn,toolPolicy.parse({}),'model');
+  assert.equal(specs.length,17);
+  assert.ok(specs.some(s=>s.name==='demo'));
+  assert.ok(requestSchema.safeParse({id:'tools',method:'complete',params:{
+    provider:'deepseek',model:'demo',role:'main',messages:[{role:'user',content:'demo'}],tools:specs,
+  }}).success);
 });

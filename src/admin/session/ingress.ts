@@ -98,7 +98,7 @@ export class MessageIngress {
       // replay after reconnect or restart must not trigger a second answer.
       if (draining && profileCommand) return;
       if (!profileCommand &&
-          !this.options.archive.receive(message, sender?.refs)) return;
+          !this.options.archive.receive(message, sender?.refs,'model')) return;
       const member = policy.official
         ? members.observe(message.groupId, message.userId, message.timestamp ?? Date.now(), sender)
         : undefined;

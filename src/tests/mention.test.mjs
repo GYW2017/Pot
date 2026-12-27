@@ -51,7 +51,7 @@ test('related IDs outside the visible prefix cannot supply evidence, grant looku
   const {turn,requests}=setup(t,{decide:data=>data.kind==='direct'?
     {g:[true,'直接请求',8],related:['old','old','unknown','foreign'],needRag:true,imageQuery:{source:1,images:'all'}}:
     {reply:false}});
-  await turn(chat('old','这是个很早的例子',{timestamp:Date.now()-180000}));
+  await turn(chat('old','这是个很早的例子',{timestamp:Date.now()-20*60000}));
   await turn(chat('foreign','其他群的例子',{groupId:other}));
   await turn(question('ask','还记得那个例子吗'));
   assert.deepEqual(requests.at(-1).data.linkedContext.map(m=>m.id),['old']);

@@ -1154,7 +1154,8 @@ test('the functional settings workspace groups models, resolver parameters, cach
         {key:'maxSeconds',label:'最长时长',min:1,max:60,value:60}]}],
       resolvers:{image:'pi',detail:'pi',audio:null,card:'share',document:'local'},
       cacheHours:{image:168,detail:168,audio:24},warning:''},
-    featureSettings:{voice:{version:'c',values:{provider:'qwen3-tts',enabled:false,voice:'',port:8091,model:'',timeoutSeconds:60}}},
+    featureSettings:{history:{version:'d',values:{main:64,interest:48,ambient:4,ambientMinutes:15}},
+      voice:{version:'c',values:{provider:'qwen3-tts',enabled:false,voice:'',port:8091,model:'',timeoutSeconds:60}}},
     agentModels:{stt:{model:'gpt-6.3-astra',reasoning:'low'}}};
   render(data);
   const tab=name=>Array.from($('featureTabs').children).find(btn=>btn.textContent===name).onclick();
@@ -1182,6 +1183,15 @@ test('the functional settings workspace groups models, resolver parameters, cach
   await voice.onsubmit({preventDefault(){}});
   assert.equal(calls[2].action,'feature-settings');
   assert.equal(calls[2].body.values.voice,'example');
+  tab('记忆与检索');
+  const history=visible('featureEditors')[0];
+  const age=$('setting-history-ambientMinutes');
+  assert.equal(age.value,'15');
+  age.value='25';
+  history.oninput();
+  await history.onsubmit({preventDefault(){}});
+  assert.deepEqual(calls[3],{action:'feature-settings',body:{key:'history',version:'d',
+    values:{main:64,interest:48,ambient:4,ambientMinutes:25}}});
   tab('文档');
   assert.equal($('cacheBox').hidden,true);
   assert.deepEqual(visible('contentResolvers').map(n=>n.getAttribute('data-task')),['document']);

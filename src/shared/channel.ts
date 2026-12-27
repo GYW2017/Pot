@@ -122,5 +122,5 @@ export type Reply = {
   segments: Segment[];
 } & ({proactive?:false;replyToId:string;sequence?:1|2;reference?:string} |
      {proactive:true;replyToId?:never;sequence?:never;reference?:never});
-export interface Delivery { id:string; reference?:string; voiceFallback?:true }
+export interface Delivery { id:string; reference?:string; voiceFallback?:true; modelHidden?:true }
 export interface OutputAdapter { send(reply: Reply, signal: AbortSignal, beforeDelivery?:()=>void): Promise<void | Delivery> }

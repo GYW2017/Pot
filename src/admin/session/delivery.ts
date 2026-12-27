@@ -53,7 +53,7 @@ export function sessionDelivery(options:DeliveryOptions):OutputAdapter {
       }
       const receipt = adapter() === transport
         ? archive.sent(reply, delivered) : delivered;
-      if (official && receipt?.reference && !signal.aborted && adapter()===transport) {
+      if (official && receipt?.reference && !receipt.modelHidden && !signal.aborted && adapter()===transport) {
         await media.remember(reply, receipt, () => !signal.aborted && adapter()===transport && canReply(reply.groupId));
       }
       events.counts.sent++;

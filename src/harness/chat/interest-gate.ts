@@ -4,7 +4,8 @@ import { backgroundFor } from './ambient.js';
 import { interestFor } from '../interest-policy.js';
 import { snapshotTurn } from './turn-snapshot.js';
 import type { GroupMemory } from './group-memory.js';
-import { permitted,type ToolPolicy } from '../tools.js';
+import { permitted } from '../tools.js';
+import type { Config } from '../contracts.js';
 import type { ContextInput } from '../agents.js';
 import { readDecision } from '../models/output.js';
 import type { Conversations } from './conversations.js';
@@ -51,7 +52,7 @@ function simplePrivateTurn(input:ContextInput) {
 
 export class InterestGate {
   constructor(
-    private readonly policy: InterestPolicy & {tools: ToolPolicy;recentMessages:number;historyWindowKiB:{ambient:number}},
+    private readonly policy: InterestPolicy & Pick<Config,'tools'|'recentMessages'|'historyWindowKiB'|'ambientMinutes'>,
     private readonly ports: GatePorts,
     private readonly history: Pick<Conversations, 'gates' | 'mainFor' | 'recent' | 'messages'>,
     private readonly images: Pick<ImagePreparation, 'imageParent'>,
@@ -151,8 +152,10 @@ export class InterestGate {
     context.contextPins=result.related;
     const excluded=new Set((context.recent??[]).filter(repeated).map(m=>shortId(m.id,groupId)));
     Object.assign(context,backgroundFor(gateHistory,this.history.mainFor(groupId),context.triggers,
-      result.related??[],this.policy.recentMessages,
-      result.context?.ambient==='none'?0:this.policy.historyWindowKiB.ambient,excluded));
+      result.related??[],excluded,{
+        limit:Math.min(this.policy.recentMessages,8),ageMs:this.policy.ambientMinutes*60000,
+        kib:result.context?.ambient==='none'?0:this.policy.historyWindowKiB.ambient,
+      }));
     const sources=context.detailEnabled ? imageSources(context.triggers,context.recent.filter(m=>!repeated(m)),m=>{
       const parent=this.images.imageParent(m);
       const digests=quotes.get(m)?.images;

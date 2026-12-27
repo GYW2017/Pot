@@ -89,7 +89,7 @@ export class Conversations {
     replyToId?: string,
     attachments?: AssetRef[],
   ) {
-    if (this.main.get(groupId) !== history) return;
+    if (receipt?.modelHidden || this.main.get(groupId) !== history) return;
     const message = messageSchema.parse({
       groupId,
       id: receipt?.id ?? 'sent-' + randomUUID(),

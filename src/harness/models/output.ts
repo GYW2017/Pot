@@ -8,9 +8,20 @@ export { reasons };
 const compactDecision=z.tuple([z.boolean(),z.enum(reasons),z.int().min(0).max(10)]);
 const hints = z.array(z.int().min(0).max(63)).max(3).optional().catch(undefined);
 const ambientMode = z.enum(['none','recent','extended']);
+function relatedIds(value:unknown,visible?:ReadonlySet<string>) {
+  if (!Array.isArray(value)) return;
+  const ids=new Set<string>();
+  for (const id of value) {
+    if (typeof id!=='string' || !id.trim() || id.length>13 || (visible && !visible.has(id))) continue;
+    ids.add(id);
+    if (ids.size===4) break;
+  }
+  return [...ids];
+}
+
 export const decisionSchema = z.strictObject({
   focus: z.array(z.int().min(0).max(63)).max(64).optional(),
-  related:z.array(z.string().min(1).max(13)).max(4).optional().catch(undefined),
+  related:z.unknown().transform(value=>relatedIds(value)).optional(),
   profileHints: hints,
   defer: z.boolean().optional(),
   context:z.object({ambient:ambientMode.optional()}).optional().catch(undefined),
@@ -56,7 +67,8 @@ function readJson(text: string): unknown {
   }
 }
 
-export function readDecision(text: string, retries = 0, triggers:readonly string[]=[]) {
+export function readDecision(text: string, retries = 0, triggers:readonly string[]=[],
+    visible?:(focus?:number[])=>ReadonlySet<string>) {
   let value = readJson(text);
   if (value === undefined) throw new GateOutputError('json', retries);
   // Compact decisions use the same semantics as the named fields. Never
@@ -80,6 +92,7 @@ export function readDecision(text: string, retries = 0, triggers:readonly string
     // drop unrecognized keys or coerce reply, indexes or action choices.
     const fields=value as Record<string,unknown>;
     for (const name of ['focus','defer']) if (fields[name]===null) delete fields[name];
+    if (fields.reply===false) delete fields.focus;
     // Map opaque IDs to the existing host-side focus indices. An unknown
     // or ambiguous ID fails validation rather than widening the author set.
     if (Array.isArray(fields.focus) && fields.focus.every(id=>typeof id==='string')) {
@@ -89,7 +102,13 @@ export function readDecision(text: string, retries = 0, triggers:readonly string
     for (const name of ['imageQuery','webQuery','recentRefs','needMentionContext','needRag']) delete fields[name];
   }
   const parsed = decisionSchema.safeParse(value);
-  if (parsed.success) return parsed.data;
+  if (parsed.success) {
+    // Discard invisible and withdrawn references before counting the four
+    // candidates. Do not materialize a long timeline for a plain decision.
+    if (visible && parsed.data.related?.length && value && typeof value==='object' && 'related' in value)
+      parsed.data.related=relatedIds(value.related,visible(parsed.data.focus));
+    return parsed.data;
+  }
   const first = parsed.error.issues[0];
   const field = first?.path[0];
   if (field === 'reply' || field === 'focus' || field === 'defer' || field === 'needRag')

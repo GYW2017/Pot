@@ -48,6 +48,12 @@ const profileRefresh = z.strictObject({
   hours, retentionDays, recentDays, mentionDailyRequests: mentionDailyRequests ?? dailyCalls ?? 8,
 }));
 
+export const historyWindows = z.strictObject({
+  interest: z.int().min(0).max(4096).default(48),
+  main: z.int().min(0).max(4096).default(64),
+  ambient: z.int().min(0).max(16).default(4),
+});
+
 export const configSchema = personaSchema.extend({
   botId: id,
   tools: toolPolicy,
@@ -75,10 +81,8 @@ export const configSchema = personaSchema.extend({
     maxFiles: z.int().optional(), // Accepted for old local files. Retention no longer depends on count.
   }).default({ maxMiB: 256, hours: mediaMaxHours }),
   // Soft request windows, independent of the full timeline's token ceiling.
-  historyWindowKiB: z.strictObject({
-    interest: z.int().min(0).max(4096).default(48),
-    main: z.int().min(0).max(4096).default(64),
-    ambient: z.int().min(0).max(16).default(4),
+  ambientMinutes: z.int().min(1).max(30).default(15),
+  historyWindowKiB: historyWindows.extend({
     mention: z.int().min(0).max(4096).optional(), // pre-migration config only
   }).transform(({mention,...windows})=>windows).prefault({}),
   mainContextTokens: z.int().min(2048).max(256000).default(256000),

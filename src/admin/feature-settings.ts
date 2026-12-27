@@ -2,7 +2,7 @@ import { lstatSync,readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { z } from 'zod';
 import { settings as comfySettings } from '../plugin/comfyui/workflow.js';
-import { configSchema,type Config } from '../harness/contracts.js';
+import { configSchema,historyWindows,type Config } from '../harness/contracts.js';
 import { updateConfig } from '../shared/config-store.js';
 import { InputError } from '../shared/errors.js';
 import { hash } from '../shared/storage.js';
@@ -19,7 +19,7 @@ const comfy=comfySettings.pick({port:true,timeoutSeconds:true,baseScale:true,ref
 const drawing=configSchema.shape.drawing.unwrap();
 const timing=configSchema.pick({directWindowMs:true,maxDirectWaitMs:true,windowMs:true,maxWaitMs:true,maxBatch:true,
   timeoutMs:true,gateOutputRetries:true,outputRetries:true,connectionRetries:true});
-const archive=configSchema.shape.historyWindowKiB.unwrap();
+const history=historyWindows.extend({ambientMinutes:configSchema.shape.ambientMinutes});
 const originals=z.strictObject({maxMiB:z.int().min(32).max(4096),hours:z.int().min(1).max(168)});
 type Data=Record<string,unknown>;
 const revision=(o:unknown)=>hash(JSON.stringify(o));
@@ -99,8 +99,16 @@ export class FeatureSettings {
       (d,v)=>{d.drawing=v;},v=>Object.assign(config.drawing,v));
     add('timing',harness,timing,d=>timing.strip().parse(d),
       (d,v)=>Object.assign(d,v),v=>Object.assign(config,v));
-    add('history',harness,archive,d=>configSchema.shape.historyWindowKiB.parse(d.historyWindowKiB),
-      (d,v)=>{d.historyWindowKiB=v;},v=>Object.assign(config.historyWindowKiB,v));
+    add('history',harness,history,d=>({
+      ...configSchema.shape.historyWindowKiB.parse(d.historyWindowKiB),
+      ambientMinutes:configSchema.shape.ambientMinutes.parse(d.ambientMinutes),
+    }),(d,{ambientMinutes,...windows})=>{
+      d.historyWindowKiB=windows;
+      d.ambientMinutes=ambientMinutes;
+    },({ambientMinutes,...windows})=>{
+      Object.assign(config.historyWindowKiB,windows);
+      config.ambientMinutes=ambientMinutes;
+    });
     add('originals',harness,originals,d=>{
       const {maxMiB,hours}=configSchema.shape.imageCache.parse(d.imageCache);
       return {maxMiB,hours};

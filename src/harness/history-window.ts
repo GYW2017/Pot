@@ -58,13 +58,17 @@ function historical(row: HistoryRow, budget: number) {
   return Buffer.byteLength(json) < row.bytes ? json : row.json;
 }
 
+export function historicalLimit(kib:number) {
+  return kib ? Math.min(4096, Math.max(768, Math.floor(kib*1024/12))) : Infinity;
+}
+
 export function historyWindow(
   rows: readonly HistoryRow[], start: number, window: HistoryWindow, references: string[],
 ) {
   const budget = window.kib * 1024;
   const past = start - rows[0]!.seq;
   if (!budget || past <= 0 || past >= rows.length) return;
-  const rowLimit = Math.min(4096, Math.max(768, Math.floor(budget/12)));
+  const rowLimit = historicalLimit(window.kib);
   let size = 0, oversized = false;
   for (let i=0; i<past; ++i) {
     const bytes = rows[i]!.bytes;

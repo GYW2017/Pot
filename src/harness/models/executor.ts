@@ -56,7 +56,7 @@ function gateCorrection(issue: GateIssue, last: boolean) {
     : '只输出一个完整 JSON 对象。');
 }
 
-// Keep the original prefix, source selection and output limit. Never feed
+// Keep the original prefix and source selection. Never feed
 // rejected text back into a prompt or forward it to a tool.
 function corrected(request: ModelRequest, code: string, retryHint?:string): ModelRequest {
   const hint =
@@ -243,6 +243,10 @@ export class ModelExecutor {
         if (bindings!==this.current) throw failure;
         continue;
       }
+      // Only an actual truncation warrants reserving extra gate output.
+      // Formatting errors and network retries keep their original limit.
+      if (role==='interest' && failure.code==='INCOMPLETE' && target.maxTokens<512)
+        target={...target,maxTokens:Math.min(512,target.maxTokens*2)};
       outputRetries++;
       retryCause = failure.code;
       request = corrected(original, failure.code, failure instanceof GateOutputError

@@ -48,22 +48,58 @@ export function fitAmbient(rows:AmbientRow[]|undefined,budget:number) {
   return start<rows.length?rows.slice(start):undefined;
 }
 
+const linkedBytes=2048;
+
+// Spend space in priority order, then restore arrival order. Share the
+// reserved space between multiple direct quotes before admitting guesses.
+function fitLinked(rows:AmbientRow[],direct:Set<string>) {
+  if (!rows.length) return;
+  const kept=new Map<string,AmbientRow>();
+  let remaining=linkedBytes-2;
+  const quotes=rows.filter(row=>direct.has(row.id));
+  const others=rows.filter(row=>!direct.has(row.id)).reverse();
+  for (const [i,row] of [...quotes,...others].entries()) {
+    const slots=Math.max(1,quotes.length-i);
+    const space=Math.floor((remaining-(slots-1))/slots);
+    let item=row;
+    let bytes=Buffer.byteLength(JSON.stringify(item));
+    if (bytes>space && direct.has(row.id)) {
+      // Keep at least the outer sentence or the first available excerpt.
+      const {id,userId,replyToId,text,image,media,embedded}=row;
+      const base={id,userId,replyToId,clipped:true as const};
+      const limit=space-Buffer.byteLength(JSON.stringify(base))-64;
+      if (limit<=0) continue;
+      const snippet=boundedText(text ?? image ?? media?.[0] ?? embedded?.[0]?.text ?? '',limit);
+      if (!snippet) continue;
+      item=text ? {...base,text:snippet} : image ? {...base,image:snippet} :
+        media ? {...base,media:[snippet]} : {...base,embedded:[{kind:embedded![0]!.kind,text:snippet}]};
+      bytes=Buffer.byteLength(JSON.stringify(item));
+    }
+    if (bytes>space) continue;
+    kept.set(row.id,item);
+    remaining-=bytes+1;
+  }
+  return kept.size ? rows.flatMap(row=>kept.get(row.id)??[]) : undefined;
+}
+
 export function backgroundFor(gate:GateHistory|undefined,main:GateHistory|undefined,
-    triggers:Message[],related:readonly string[],limit:number,kib:number,excluded:ReadonlySet<string>) {
+    triggers:Message[],related:readonly string[],excluded:ReadonlySet<string>,
+    {limit,ageMs,kib}:{limit:number;ageMs:number;kib:number}) {
   const last=triggers.at(-1)!;
   if (!gate || !isGroup(last.groupId)) return {};
   const ref=(s:string)=>shortId(s,last.groupId);
   const current=new Set(triggers.map(m=>ref(m.id)));
-  const links=triggers.flatMap(m=>m.replyToId?[ref(m.replyToId)]:[]);
-  const context=gate.before(last,Math.min(limit,8)+current.size,[...links,...related]);
+  const direct=new Set(triggers.flatMap(m=>m.replyToId?[ref(m.replyToId)]:[]));
+  const roots=[...direct,...related];
+  const context=gate.before(last,limit+current.size,roots);
   if (!context.length) return {};
   const known=main?.retainedIds();
   const byId=new Map(context.map(row=>[row.id,row]));
-  const pinned=new Set<string>();
-  for (const root of [...links,...related]) {
+  // Reserve explicit roots first, even if the first root has a long chain.
+  const pinned=new Set([...direct].slice(-8));
+  for (const root of roots) {
     let id:string|undefined=root;
     for(let depth=0;depth<4 && id && pinned.size<8;depth++) {
-      if (pinned.has(id)) break;
       pinned.add(id);
       id=byId.get(id)?.replyToId;
     }
@@ -71,13 +107,14 @@ export function backgroundFor(gate:GateHistory|undefined,main:GateHistory|undefi
   const ambient:AmbientRow[]=[],linked:AmbientRow[]=[];
   let stopped=false;
   for (const row of context.toReversed()) {
-    if (!row.userId || current.has(row.id) || excluded.has(row.id)) continue;
+    if (current.has(row.id) || excluded.has(row.id)) continue;
     if (row.isSelf || known?.has(row.id)) {stopped=true;continue;}
     const selected=pinned.has(row.id);
     const age=last.timestamp-row.timestamp*1000;
-    if (!selected && (stopped || !kib || age<0 || age>120000 || ambient.length>=Math.min(limit,8))) continue;
+    if (!selected && (stopped || !kib || age<0 || age>ageMs || ambient.length>=limit)) continue;
     const item=project(row);
     if (item) (selected?linked:ambient).unshift(item);
   }
-  return {recentAmbient:fitAmbient(ambient,kib*1024),linkedContext:fitAmbient(linked,2048)};
+  return {recentAmbient:fitAmbient(ambient,kib*1024),linkedContext:fitLinked(linked,direct),
+    contextPins:[...new Set([...related,...pinned].filter(id=>!excluded.has(id)))]};
 }

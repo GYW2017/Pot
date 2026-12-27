@@ -353,3 +353,18 @@ test('migrating pre-visibility archives backfills previous withdrawals and termi
   assert.equal(archive.page(groupId).items.length,4);
   assert.equal(archive.page(groupId).items.filter(m=>m.withdrawn).length,1);
 });
+
+test('a confirmed reply that arrives after recall stays administrative and cannot repopulate either live timeline',async t=>{
+  const {host,archive,push}=setup(t,{ports:{output:{async send(reply){
+    archive.withdraw(groupId,reply.replyToId);
+    host.withdraw(groupId,reply.replyToId);
+    return archive.sent(reply,{id:'late-bot'});
+  }}}});
+  push(msg('origin','取消这条',{mentionedBot:true}));
+  await host.flush();
+  assert.equal(host.messages.get(groupId,'late-bot'),undefined);
+  for(const histories of [host.mainHistories,host.gateHistories])
+    assert.doesNotMatch(JSON.stringify(histories.get(groupId).snapshot()),/取消这条|测试回复/);
+  assert.deepEqual(archive.page(groupId).items.map(m=>[m.text,m.withdrawn]),
+    [['测试回复',false],['取消这条',true]]);
+});

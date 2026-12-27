@@ -107,7 +107,7 @@ async function run() {
       process.once('SIGTERM', stop);
       try {
         const receive = (message: Message,documents?:DocumentSource[]) => {
-          if (archive && !archive.receive(message)) return;
+          if (archive && !archive.receive(message,undefined,receiveOnly?'archive':'model')) return;
           if (receiveOnly) {
             if (!message.isSelf && bot.messages.append(message)) emit({ type: 'received', id: message.id });
             return;

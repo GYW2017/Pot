@@ -1361,7 +1361,11 @@ test('feature settings isolate model permissions and hot reload TTS, search and 
   await rejected(payload('timing',{gateOutputRetries:7}));
   assert.equal(first.featureSettings.history.values.ambient,4);
   await rejected(payload('history',{ambient:17}));
-  const reduced=await change('history',{ambient:0});
+  assert.equal(first.featureSettings.history.values.ambientMinutes,15);
+  await rejected(payload('history',{ambientMinutes:31}));
+  const reduced=await change('history',{ambient:0,ambientMinutes:25});
+  assert.equal(reduced.featureSettings.history.values.ambientMinutes,25);
+  assert.equal(JSON.parse(readFileSync(cwd+'/config/harness.json')).ambientMinutes,25);
   assert.equal(reduced.historyWindowKiB.ambient,0);
   assert.equal(JSON.parse(readFileSync(cwd+'/config/harness.json')).historyWindowKiB.ambient,0);
   await rejected(payload('voice',{enabled:true,voice:''}));

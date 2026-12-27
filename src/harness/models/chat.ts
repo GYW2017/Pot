@@ -64,18 +64,23 @@ export function createChatModel(
         input.researchEnabled ||
         input.scheduleEnabled)
         ? 512
-        : role === 'interest' ? 192 : 0;
+        : 0;
     const fileBudget=tools?.has('document_create') ? Math.min(2048,Math.floor(engine.config.mainContextTokens/8)) : 0;
-    // Reasoning and visible JSON share the output limit. A Pi role can be
-    // routed to a reasoning model even when its profile budgets only 96 tokens.
-    const gateBudget = role === 'interest' && target.reasoning !== 'none' ? 512 : 0;
+    // Keep the configured compact budget for non-reasoning gates. Explicit
+    // reasoning selections share the same limit with their visible answer.
+    const gateBudget = role === 'interest' && target.reasoning !== 'none' ? 256 : 0;
     const budget = { ...target, maxTokens: Math.max(target.maxTokens, minimum, fileBudget, gateBudget) };
     const outputRetries = role === 'interest' ? engine.config.gateOutputRetries : engine.config.outputRetries;
+    // A retry reuses the exact prompt. Leave room for truncation recovery
+    // without requesting that larger completion on the first attempt.
+    const reserve = role==='interest' && outputRetries
+      ? Math.max(budget.maxTokens,Math.min(512,budget.maxTokens*2**outputRetries))
+      : budget.maxTokens;
     const prepared = buildContext(
       engine.config,
       role,
       input,
-      budget.maxTokens + (outputRetries ? 96 : 0),
+      reserve + (outputRetries ? 96 : 0),
     );
     const { system, sourceIds, record, compaction } = prepared;
     const timeline =
@@ -122,17 +127,23 @@ export function createChatModel(
       },
       ({ text, toolCall, declaredTools }, attempt) => {
         check();
-        const decision = role === 'interest' ? readDecision(text, attempt - 1, prepared.triggerIds) : undefined;
+        const decision = role === 'interest' ? readDecision(text, attempt - 1, prepared.triggerIds,focus=>{
+          const selected=input.kind!=='direct' && focus?.length
+            ? prepared.triggerIds.filter((_,i)=>focus.includes(i)) : prepared.triggerIds;
+          const rows:{id:string;withdrawn?:boolean}[]=JSON.parse(content).messages??[];
+          const visible=new Set<string>();
+          for (const row of rows) {
+            if (row.id===selected.at(-1)) break;
+            if (!row.withdrawn && !selected.includes(row.id)) visible.add(row.id);
+          }
+          return visible;
+        }) : undefined;
         if (
           decision && considersReply(input, decision) &&
           decision.focus &&
           (!decision.focus.length || decision.focus.some((i) => i >= sourceIds.length))
         ) {
           throw new GateOutputError('focus', attempt - 1);
-        }
-        if (decision?.related?.length) {
-          const visible=new Set<string>((JSON.parse(content).messages??[]).map((m:{id:string})=>m.id));
-          decision.related=[...new Set(decision.related.filter(id=>visible.has(id)))];
         }
         let answer:MainAnswer|undefined;
         if (role === 'main') {
