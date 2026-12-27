@@ -282,7 +282,7 @@ export class Controller {
     await this.chat.stickers.close();
     await this.drawings.idle();
     await this.schedules.close();
-    await this.meter.flush();
+    await this.meter.close();
   }
 
   async disconnect(reason = '', resume?: () => void) {

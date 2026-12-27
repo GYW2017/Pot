@@ -312,3 +312,19 @@ test('compact gate decisions preserve scoring and hints, reject ambiguous action
   assert.equal(response.decision.reply,false);
   assert.deepEqual(events.map(e=>e.gateIssue),['focus',undefined]);
 });
+
+test('an invalid compact decision produces one redacted correction and keeps the original question',async()=>{
+  const requests=[];
+  const {models,events}=router(async req=>{
+    const data=JSON.parse(req.content);
+    requests.push(data);
+    return {text:requests.length===1 ? '{"g":[true,"PRIVATE",15]}' : '{"g":[true,"直接请求",8]}'};
+  });
+  const result=await models.ask('interest',{kind:'direct',triggers:[trigger()]},AbortSignal.timeout(1000));
+  assert.equal(result.decision.interestScore,8);
+  assert.deepEqual(events.map(e=>e.gateIssue),['compact',undefined]);
+  const {outputRetry,...second}=requests[1];
+  assert.match(outputRetry,/g/);
+  assert.doesNotMatch(outputRetry,/PRIVATE/);
+  assert.deepEqual(second,requests[0]);
+});

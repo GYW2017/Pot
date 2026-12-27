@@ -313,3 +313,45 @@ test('Astra declares only current tools after the same stable history on the rea
   assert.equal(session.main.prefixToolChanges,2);
   assert.equal(session.main.cacheRead,0,'matching local blocks is not a remote cache hit');
 });
+
+test('real Codex prefixes survive private follow-ups and schedule management without reusing grants', {timeout:20000}, async t=>{
+  const {provider,selection,requests}=await offlineCodex(t,'gpt-6.3-astra');
+  const events=[];
+  const router=new ModelRouter(cfg,'deepseek',{'openai-codex':provider},e=>events.push(e),selection);
+  const h=new GateHistory('main');
+  const privateMessage=(id,text)=>row(id,text,{groupId:'qq:123:friend:fixture',explicit:true});
+  for(let i=0;i<145;i++)h.append(privateMessage(i,'讨论了几种图书的整理方式和图书馆位置。'));
+  const m=privateMessage('live','取消我的提醒');
+  h.append(m);
+  const ask=extra=>router.ask('main',{kind:'direct',triggers:[m],mainHistory:h,
+    profileEnabled:true,detailEnabled:true,...extra},AbortSignal.timeout(5000));
+  const direct={privateTurn:{canDefer:true,threshold:5},scheduleEnabled:true};
+  await ask(direct);
+  await ask({...direct,followUp:true,toolFeedback:{name:'document_read',data:{status:'unavailable'}}});
+  await ask({scheduleEnabled:true,scheduleFeedback:{action:'list',purpose:'cancel',entries:[]}});
+  await ask({scheduleFeedback:{action:'cancel',message:'已取消'}});
+  await ask(direct);
+  const calls=requests();
+  assert.equal(calls.length,5);
+  assert.equal(new Set(calls.map(r=>r.historyHead)).size,1);
+  assert.equal(new Set(calls.map(r=>r.id)).size,1);
+  assert.deepEqual(calls.map(r=>r.tools),[['schedule_create','schedule_list'],[],['schedule_cancel'],[],['schedule_create','schedule_list']]);
+  const tails=calls.map(r=>JSON.parse(r.messages.at(-1)));
+  assert.deepEqual(tails.map(t=>!!t.privateTurn),[true,false,false,false,true]);
+  assert.deepEqual(tails.map(t=>t.scheduleFeedback?.action),[undefined,undefined,'list','cancel',undefined]);
+  for(const {historyPrefix:p} of events.slice(1)){
+    assert.ok(p.blocks>0);
+    assert.equal(p.matched,p.blocks);
+    assert.ok(!p.instructionsChanged);
+  }
+});
+
+test('real Codex stream preserves explicit zero reasoning and distinguishes a missing counter',async t=>{
+  const {provider,selection}=await offlineCodex(t);
+  const events=[];
+  const router=new ModelRouter(cfg,'deepseek',{'openai-codex':provider},e=>events.push(e),selection);
+  for(const text of ['explicit-zero-reasoning','missing-counter']) {
+    await router.ask('main',{kind:'direct',triggers:[row(text,text)]},AbortSignal.timeout(5000));
+  }
+  assert.deepEqual(events.map(e=>e.usage.reasoningTokens),[0,undefined]);
+});

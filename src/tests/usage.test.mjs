@@ -280,3 +280,36 @@ test('reasoning is an optional subset of measured output and never charged twice
   const row=new UsageMeter(file).snapshot().today.interest;
   assert.deepEqual([row.output,row.totalTokens,row.splitCalls,row.splitOutput,row.reasoningTokens],[38,50,1,20,16]);
 });
+
+test('invalid durations retain diagnostics and the last expiry updates an idle delta cursor',async t=>{
+  const file=storage(t);
+  t.mock.timers.enable({apis:['Date','setTimeout'],now:Date.parse('2026-12-27T03:00Z')});
+  let notifications=0;
+  const meter=new UsageMeter(file,()=>notifications++);
+  for (const durationMs of [NaN,-1,Infinity]) meter.record({...sample(undefined,'interest',true),durationMs});
+  assert.deepEqual(meter.snapshot().diagnostics.map(e=>e.durationMs),[0,0,0]);
+  await meter.flush();
+  t.mock.timers.tick(7*86400000-1);
+  meter.rollDay();
+  const version=meter.version,before=notifications;
+  t.mock.timers.tick(1);
+  assert.ok(notifications>before);
+  assert.ok(meter.version>version);
+  assert.deepEqual(meter.snapshot().diagnostics,[]);
+  await meter.close();
+  assert.deepEqual(JSON.parse(readFileSync(file.replace(/\.json$/,'.diagnostics.json'),'utf8')),[]);
+});
+
+test('invalid, oversized and non-file diagnostics remain untouched and issue a warning',async t=>{
+  for (const original of ['invalid',' '.repeat(128*1024+1),null]) {
+    const file=storage(t),diagnostics=file.replace(/\.json$/,'.diagnostics.json');
+    if(original===null)mkdirSync(diagnostics);else writeFileSync(diagnostics,original);
+    const meter=new UsageMeter(file);
+    assert.match(meter.snapshot().warning,/诊断文件异常/);
+    meter.record(sample(undefined,'interest',true));
+    assert.equal(meter.snapshot().diagnostics.length,1);
+    await meter.close();
+    if (original===null) assert.ok(statSync(diagnostics).isDirectory());
+    else assert.equal(readFileSync(diagnostics,'utf8'),original);
+  }
+});

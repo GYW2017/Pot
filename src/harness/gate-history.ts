@@ -1,5 +1,6 @@
 import { maskMentions, redactCredentials } from '../shared/sensitive-text.js';
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
+import { MessageLinks, shortId } from './message-links.js';
 import { z } from 'zod';
 import { BridgeError, type TokenUsage } from '../shared/errors.js';
 import { maxFrameBytes } from '../shared/model-contract.js';
@@ -10,6 +11,8 @@ import type { Message, Trigger } from './contracts.js';
 import { savedTopics, TopicInterest } from './topic-interest.js';
 
 import { boundedText, digestHistory, type Compaction, type GateSummary } from './gate-summary.js';
+
+export { shortId };
 
 // Allow room for the JSONL envelope and any escaped model name.
 const frameBytes = maxFrameBytes - 4096;
@@ -29,23 +32,20 @@ function escapedBytes(value: string) {
   return Buffer.byteLength(JSON.stringify(value)) - 2;
 }
 
-export function shortId(value: string, group: string) {
-  if (value.length <= 12) return value;
-  return '#' + createHash('sha256').update(JSON.stringify([group, value])).digest('base64url').slice(0, 12);
-}
-
 function encode(message: Message, seq: number, text = message.text, minimal = false) {
   const expires = mediaDeadline(message);
   const ref = (id: string) => shortId(id, message.groupId);
   const id = ref(message.id);
   const timestamp = Math.floor(message.timestamp / 1000);
+  const reply=message.replyToId ? ref(message.replyToId) : undefined;
+  const source=message.quoteSourceId ? ref(message.quoteSourceId) : undefined;
   const json = JSON.stringify({
     id, userId: minimal ? undefined : ref(message.userId),
     senderName: minimal ? undefined : message.senderName,
     timestamp: minimal ? undefined : timestamp,
     isSelf: message.isSelf || undefined,
     unresolvedQuote: message.unresolvedQuote,
-    replyToId: !minimal && message.replyToId ? ref(message.replyToId) : undefined,
+    replyToId: minimal ? undefined : reply,
     embedded: minimal ? undefined : message.embedded,
     clipped: message.clipped || (minimal && message.embedded ? true : undefined),
     attachments: !minimal && message.attachments.length
@@ -55,7 +55,7 @@ function encode(message: Message, seq: number, text = message.text, minimal = fa
     text,
   });
   const self = message.isSelf ? {id, timestamp} : undefined;
-  return { seq, id, json, self, expires, bytes: Buffer.byteLength(json) + 1, wire: escapedBytes(json) + 1 };
+  return { seq, id, json, self, reply, source, expires, bytes: Buffer.byteLength(json) + 1, wire: escapedBytes(json) + 1 };
 }
 
 type Row = ReturnType<typeof encode>;
@@ -70,6 +70,8 @@ const savedTimeline = z.strictObject({
   }).optional(),
   rows: z.array(z.string()),
   media: z.array(z.tuple([z.int().nonnegative(), z.int().nonnegative()])).optional(),
+  // Host-only quote links must survive a restart without entering model input.
+  sources:z.array(z.tuple([z.int().nonnegative(),z.string().min(1).max(13)])).optional(),
   topics: savedTopics.optional(),
 });
 
@@ -132,6 +134,7 @@ export class GateHistory {
     // Restore only the already serialized model prefix. No triggers, pending
     // tasks, attachments with download URLs, or per-request evidence are replayed.
     const deadlines = new Map(state.media);
+    const sources = new Map(state.sources);
     for (const saved of state.rows) {
       // Older snapshots can contain unfiltered text. Preserve the serialized
       // prefix exactly unless a user-visible field needs redaction.
@@ -152,7 +155,9 @@ export class GateHistory {
         ? Math.min(Date.now() + mediaMaxAge, deadlines.get(this.seq) ?? (data.timestamp ?? 0) * 1000 + mediaMaxAge)
         : undefined;
       if (expires !== undefined) this.nextExpiry = Math.min(this.nextExpiry, expires);
-      const row = { seq: ++this.seq, id:data.id as string, json, self, expires, bytes, wire };
+      const source=sources.get(this.seq);
+      const reply=typeof data.replyToId==='string' ? data.replyToId : undefined;
+      const row = { seq: ++this.seq, id:data.id as string, json, self, reply, source, expires, bytes, wire };
       this.wire += row.wire;
       this.rows.push(row);
     }
@@ -161,7 +166,9 @@ export class GateHistory {
   snapshot() {
     this.expireMedia();
     const media = this.rows.flatMap((r, i) => r.expires === undefined ? [] : [[i,r.expires]]);
+    const sources=this.rows.flatMap((r,i)=>r.source ? [[i,r.source] as [number,string]] : []);
     return { version: 1, mode: this.mode, session: this.cacheSessionId, compact: this.compactSessionId,
+      ...(sources.length && {sources}),
       media: media.length ? media : undefined,
       summary: this.summary, topics: this.topics?.snapshot(), rows: this.rows.map(row => row.json) };
   }
@@ -324,15 +331,26 @@ export class GateHistory {
     return result;
   }
 
-  withdraw(group:string,messageId:string) {
+  collectLinks(links:MessageLinks) {
+    for (const row of this.rows) links.add(row.id,row.reply,row.source);
+  }
+
+  withdraw(group:string,messageId:string,related?:ReadonlySet<string>) {
     const id=shortId(messageId,group);
+    if (!related) {
+      const links=new MessageLinks();
+      this.collectLinks(links);
+      related=links.descendants([id]);
+    }
     let found=false,changed=false;
     for (const row of this.rows) {
-      if (row.id!==id && (!row.json.includes('"replyToId"') || JSON.parse(row.json).replyToId!==id)) continue;
+      if (!related.has(row.id)) continue;
       if (row.id===id) found=true;
       changed=true;
       this.redacted.add(row);
       row.json=JSON.stringify({id:row.id,text:'〔消息已撤回〕',clipped:true,withdrawn:true});
+      row.reply=undefined;
+      row.source=undefined;
       row.self=undefined;
       row.expires=undefined;
       row.bytes=Buffer.byteLength(row.json)+1;

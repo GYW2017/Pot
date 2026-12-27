@@ -4,6 +4,8 @@ import { setImmediate as tick } from 'node:timers/promises';
 import { loadConfig } from '../../bin/harness/config.js';
 import { Harness } from '../../bin/harness/harness.js';
 import { ModelRouter } from '../../bin/harness/models.js';
+import { GateHistory } from '../../bin/harness/gate-history.js';
+import { InMemoryMessages } from '../../bin/harness/services.js';
 import { Scheduler } from '../../bin/harness/scheduler.js';
 import { answer, gate } from './role-fixtures.mjs';
 
@@ -187,7 +189,7 @@ test('an unrelated recall rebuilds one clean gate or Main turn, never a delivery
 
 test('a OneBot recall cancels a turn quoting a withdrawn descendant before it can be requeued',async()=>{
   const room='ob11:1:group:10';
-  for (const stage of ['interest','main']) for (const field of ['replyToId','quoteSourceId']) {
+  for (const stage of ['interest','main']) for (const field of ['replyToId','quoteSourceId']) for(const depth of [2,3,12]) {
     const started=Promise.withResolvers(),release=Promise.withResolvers();
     const calls=[];
     const models=new ModelRouter(defaults,'deepseek',{deepseek:{async complete(req){
@@ -199,9 +201,14 @@ test('a OneBot recall cancels a turn quoting a withdrawn descendant before it ca
     const {host,tasks,sent}=fixture({},{models});
     try {
       host.receive(message(room,'old'));
-      host.receive(message(room,'child',{replyToId:'old'}));
+      let previous='old';
+      for(let i=1;i<depth;i++) {
+        const id='child-'+i;
+        host.receive(message(room,id,{[i%2 ? 'replyToId' : field]:previous}));
+        previous=id;
+      }
       await host.flush();
-      host.receive({...direct(room,'m1'),[field]:'child'});
+      host.receive({...direct(room,'m1'),[field]:previous});
       await started.promise;
       host.withdraw(room,'old');
       release.resolve();
@@ -215,4 +222,35 @@ test('a OneBot recall cancels a turn quoting a withdrawn descendant before it ca
       await host.stop();
     }
   }
+});
+
+test('recall walks wrapped and cyclic links, scrubs all timelines and retains host-only links across restore',async t=>{
+  const group='ob11:1:group:10',store=new InMemoryMessages(3);
+  const root='long-origin-outside-ring',child='long-quote-source-child';
+  const gate=new GateHistory('interest'),main=new GateHistory('main'),mention=new GateHistory('mention');
+  for(const m of [message(group,root),message(group,child,{quoteSourceId:root}),
+    message(group,'second',{replyToId:child}),message(group,'third',{quoteSourceId:'second'}),
+    message(group,'unrelated')]){
+    store.append(m);
+    for (const h of [gate,main,mention]) h.append({...m,attachments:[]});
+  }
+  const restored=[gate,main,mention].map((h,i)=>new GateHistory(['interest','main','mention'][i],h.snapshot()));
+  const [a,b,c]=restored;
+  const host=new Harness(defaults,{messages:store,gateHistories:new Map([[group,a]]),
+    mainHistories:new Map([[group,b]]),mentions:{histories:new Map([[group,c]]),scheduler:{cancelSource(){}}},
+    models:{},output:{async send(){assert.fail();}}});
+  assert.ok(!store.get(group,root) && !store.get(group,child));
+  host.withdraw(group,root);
+  assert.equal(store.get(group,'third'),undefined);
+  assert.ok(store.get(group,'unrelated'));
+  for (const h of restored) {
+    const rows=h.snapshot().rows.map(r=>JSON.parse(r));
+    assert.equal(rows.filter(r=>r.withdrawn).length,4);
+    assert.equal(rows[4].text,'question unrelated');
+    assert.doesNotMatch(JSON.stringify(rows),/quoteSourceId|long-quote-source-child/);
+  }
+  const loop=new InMemoryMessages(3);
+  for (const [id,replyToId] of [['filler',null],['a','c'],['b','a'],['c','b']])
+    loop.append(message(group,id,{replyToId}));
+  assert.deepEqual(new Set(loop.withdraw(group,'a')),new Set(['a','b','c']));
 });

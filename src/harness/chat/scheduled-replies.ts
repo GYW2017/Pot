@@ -49,6 +49,10 @@ export class ScheduledReplies {
           triggers: context.triggers,
           interest: context.interest,
           mainHistory: history,
+          // Preserve conversation-level instructions without replaying
+          // any private evidence, image data or original tool grants.
+          profileEnabled:context.profileEnabled,
+          detailEnabled:context.detailEnabled,
           tools:this.ports.tools,
           scheduleEnabled: manage,
           scheduleFeedback: feedback,

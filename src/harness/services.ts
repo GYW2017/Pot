@@ -1,3 +1,4 @@
+import { MessageLinks, shortId } from './message-links.js';
 import { mediaDeadline } from './media-retention.js';
 import type {
   AssetRef, Evidence, MemoryWriter, Message, SearchBackend,
@@ -6,7 +7,7 @@ import type {
 // Sequence within a group is defined by arrival order, even for delayed platform events.
 export interface MessageStore {
   forget?(groupId:string):void;
-  withdraw?(groupId:string,messageId:string):string[];
+  withdraw?(groupId:string,messageId:string,links?:MessageLinks):string[];
   append(message: Message): boolean;
   get(groupId: string, id: string): Message | undefined;
   recent(groupId: string, throughId: string, limit: number): Message[];
@@ -40,12 +41,17 @@ export class InMemoryMessages implements MessageStore {
 
   forget(groupId:string) {this.groups.delete(groupId);}
 
-  withdraw(groupId:string,messageId:string) {
+  withdraw(groupId:string,messageId:string,links=new MessageLinks()) {
     const group=this.groups.get(groupId);
     const removed:string[]=[];
     if (!group) return removed;
+    const ref=(id:string)=>shortId(id,groupId);
     for (const m of group.rows) {
-      if (m.id!==messageId && m.replyToId!==messageId && m.quoteSourceId!==messageId) continue;
+      links.add(ref(m.id),m.replyToId && ref(m.replyToId),m.quoteSourceId && ref(m.quoteSourceId));
+    }
+    const related=links.descendants([ref(messageId)]);
+    for (const m of group.rows) {
+      if (!group.index.has(m.id) || !related.has(ref(m.id))) continue;
       removed.push(m.id);
       // Pending work may hold this object. Neutralize it in place too.
       m.text='〔消息已撤回〕';

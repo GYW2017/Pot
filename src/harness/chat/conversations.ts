@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { messageSchema, type Message, type Delivery, type AssetRef } from '../contracts.js';
 import { redactConversation } from '../commands.js';
 import { GateHistory } from '../gate-history.js';
+import { MessageLinks, shortId } from '../message-links.js';
 import { InMemoryMessages } from '../services.js';
 import type { HarnessPorts } from '../ports.js';
 
@@ -110,14 +111,17 @@ export class Conversations {
   withdraw(groupId:string,messageId:string) {
     const original=this.messages.get(groupId,messageId);
     const position=original && this.order.get(original);
-    const ids=new Set([messageId,...(this.messages.withdraw?.(groupId,messageId) ?? [])]);
     const histories=[
       this.gates.get(groupId) ?? this.storage.openHistory?.(groupId,'interest'),
       this.main.get(groupId) ?? this.storage.openHistory?.(groupId,'main'),
       this.storage.mentions?.histories.get(groupId) ?? this.storage.openHistory?.(groupId,'mention'),
     ];
-    let affected=!!original;
-    for (const history of histories) if (history?.withdraw(groupId,messageId)) affected=true;
+    const links=new MessageLinks();
+    for (const history of histories) history?.collectLinks(links);
+    const ids=new Set([messageId,...(this.messages.withdraw?.(groupId,messageId,links) ?? [])]);
+    const related=links.descendants(Array.from(ids,id=>shortId(id,groupId)));
+    let affected=!!original || ids.size>1;
+    for (const history of histories) if (history?.withdraw(groupId,messageId,related)) affected=true;
     // Earlier turns could not have seen a later message. If a source
     // has already left the ring buffer, conservatively discard stale work.
     const mayContain=(trigger:string)=>{

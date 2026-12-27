@@ -1,5 +1,5 @@
 import { existsSync, readFileSync } from 'node:fs';
-import { UsageDiagnostics } from './usage-diagnostics.js';
+import { duration, UsageDiagnostics } from './usage-diagnostics.js';
 import { JsonWriter } from './json-writer.js';
 import { z } from 'zod';
 import { agentRole, modelSchema } from '../shared/model-contract.js';
@@ -99,7 +99,7 @@ function breakdown(rows:Row[]) {
 /** Counts only provider-reported usage. The file contains aggregates, never past messages. */
 export class UsageMeter {
   private revision = 0;
-  get version() { return this.revision; }
+  get version() { this.diagnostics.prune(); return this.revision; }
   private readonly writer?: JsonWriter;
   private readonly diagnostics:UsageDiagnostics;
   private readonly session: Row[] = [];
@@ -107,7 +107,10 @@ export class UsageMeter {
   private data: z.infer<typeof stored> = { version: 1, day: dayFormat.format(Date.now()), today: [], all: [] };
   private warning = '';
   constructor(file?: string, changed=()=>{}) {
-    this.diagnostics=new UsageDiagnostics(file && file.replace(/(\.json)?$/i,'.diagnostics.json'),changed);
+    this.diagnostics=new UsageDiagnostics(file && file.replace(/(\.json)?$/i,'.diagnostics.json'),()=>{
+      this.revision++;
+      changed();
+    });
     if (file && existsSync(file)) {
       try {
         this.data = stored.parse(JSON.parse(readFileSync(file, 'utf8')));
@@ -123,6 +126,7 @@ export class UsageMeter {
     });
   }
 
+  async close() { this.diagnostics.stop(); await this.flush(); }
   async flush() { await Promise.all([this.writer?.flush(),this.diagnostics.flush()]); }
 
   rollDay() {
@@ -174,7 +178,7 @@ export class UsageMeter {
     const retryCause=safeFailureCode(event.retryCause);
     const transport=safeTransport(event.transport);
     const retryDelayMs=safeRetryDelay(event.retryDelayMs);
-    this.recent.unshift({ time: Date.now(), role, task, routing:event.routing, provider, model, gateGroup, durationMs,
+    this.recent.unshift({ time: Date.now(), role, task, routing:event.routing, provider, model, gateGroup, durationMs:duration(durationMs),
       ...(failureCode && {failureCode}),...(gateIssue && {gateIssue}),
       ...(retryCause && {retryCause}),
       ...(transport && {transport}),...(retryDelayMs!==undefined && {retryDelayMs}),...(attempt && {attempt}),

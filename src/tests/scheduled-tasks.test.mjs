@@ -653,3 +653,19 @@ test('a worker drain lets claimed timers finish and leaves later occurrences for
   await replacement.idle();
   assert.deepEqual(started,['first','next']);
 });
+
+test('the real timer receipt keeps the same group prompt with vision and profiles enabled',async t=>{
+  const {ask,calls}=bot(t,data=>data.scheduleFeedback ? json({text:'{{time}}提醒你'}) :
+    data.triggerIds.includes('reminder') ? json({schedule:create({afterSeconds:90})}) : json({text:'收到'}),
+    {profileEnabled:()=>true,inspect:async()=>undefined});
+  await ask('reminder','90 秒后提醒我浇水');
+  await ask('normal','谢谢');
+  const main=calls.filter(call=>call.role==='main');
+  assert.equal(main.length,3);
+  assert.equal(new Set(main.map(c=>c.system)).size,1);
+  assert.match(main[0].system,/imageDetail/);
+  assert.match(main[0].system,/profileHints/);
+  assert.equal(main[1].tools,undefined);
+  assert.ok(main[1].data.scheduleFeedback);
+  assert.equal(main[2].data.scheduleFeedback,undefined);
+});

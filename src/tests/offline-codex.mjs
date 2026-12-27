@@ -53,7 +53,8 @@ globalThis.fetch = async (url, init) => {
       {type:'response.output_item.done',output_index,item:part},
     ]),
     {type:'response.completed',response:{id:'resp_1',status:'completed',output,
-      usage:{input_tokens:100,output_tokens:5,total_tokens:105,input_tokens_details:{cached_tokens:0}}}},
+      usage:{input_tokens:100,output_tokens:5,total_tokens:105,input_tokens_details:{cached_tokens:0},
+        ...(last.includes('explicit-zero-reasoning') && {output_tokens_details:{reasoning_tokens:0}})}}},
   ];
   return new Response(events.map(e=>'data: '+JSON.stringify(e)+'\n\n').join(''),
     {headers:{'content-type':'text/event-stream'}});
