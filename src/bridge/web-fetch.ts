@@ -111,7 +111,7 @@ function forwardPage(proxy:URL,url:URL,address:string|undefined,headers:Record<s
   const client=proxy.protocol==='https:' ? https : http;
   return new Promise<Page>((resolve,reject)=>{
     const req=client.get({
-      hostname:proxy.hostname,port:proxy.port ? Number(proxy.port) : proxy.protocol==='https:' ? 443 : 80,
+      hostname:proxy.hostname.replace(/^\[|\]$/g,''),port:proxy.port ? Number(proxy.port) : proxy.protocol==='https:' ? 443 : 80,
       path:target.href,agent:false,signal,maxHeaderSize,
       headers:{...headers,...(auth && {'Proxy-Authorization':auth})},
     },resolve);

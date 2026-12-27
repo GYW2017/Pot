@@ -93,7 +93,7 @@ export async function executeCommand(command:Command, message:Message, ctx:Comma
     if(!op || message.clipped)return reply('用法 /tasks、/tasks result 编号、/tasks cancel 编号');
     return reply(ctx.schedules.execute(message,{action:op[1]!.toLowerCase() as 'cancel'|'result',id:op[2]!,source:0}));
   }
-  if (name!=='draw' && argument) {
+  if (name!=='draw' && argument && !(name==='tool' && argument.toLowerCase()==='status')) {
     return reply(name==='model'?'用 /model 查看当前模型。聊天指令不能切换模型。':'用法 /'+name);
   }
   switch(name) {

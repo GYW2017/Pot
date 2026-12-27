@@ -1424,3 +1424,17 @@ test('a cascaded recall erases pending events and rejects each affected member�
   for(const work of [workA,workB]) assert.equal(store.commit(work,result(),now+six),'stale');
   assert.deepEqual(store.db.prepare('SELECT body FROM events ORDER BY rowid').all().map(r=>r.body),['','','正常内容']);
 });
+
+test('recalling an administrator command invalidates another member’s pending profile and prepared work',t=>{
+  const store=new GroupProfiles(profileDir(),group,6,7);
+  t.after(()=>store.close());
+  store.append(input('evidence'),undefined,now);
+  store.observeRole('moderator','admin');
+  store.requestMention(key,now,memberKey(group,'moderator'),sourceKey(group,'command'),1);
+  assert.ok(store.detail(key).requested.includes('admin'));
+  const work=store.prepare(key,now);
+  assert.ok(work);
+  store.withdraw('command');
+  assert.ok(!store.detail(key).requested.includes('admin'));
+  assert.equal(store.commit(work,result(),now),'stale');
+});

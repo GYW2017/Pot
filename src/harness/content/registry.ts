@@ -1,12 +1,12 @@
 import { isDeepStrictEqual } from 'node:util';
 import { catalog } from '../../plugin/content/catalog.js';
 import { contentConfig,defaults } from './config.js';
-import type { Capabilities,ContentPlugin,Resolvers,Senders,VisionModels } from './plugin.js';
+import type { Capabilities,ContentPlugin,Resolvers,Senders,ContentModels } from './plugin.js';
 
 const kinds=['image','detail','document','card','audio'] as const;
 type Kind=typeof kinds[number];
 
-function resolve(raw:unknown,models:VisionModels|undefined,plugins:readonly ContentPlugin[],
+function resolve(raw:unknown,models:ContentModels|undefined,plugins:readonly ContentPlugin[],
     current?:{config:ReturnType<typeof contentConfig.parse>;providers:Map<string,Capabilities>}) {
   const config=contentConfig.parse(raw);
   const types=new Map(plugins.map(plugin=>[plugin.id,plugin]));
@@ -37,7 +37,7 @@ function resolve(raw:unknown,models:VisionModels|undefined,plugins:readonly Cont
 export class ContentRegistry {
   private readonly listeners=new Set<()=>void>();
   private active:ReturnType<typeof resolve>;
-  constructor(private readonly models?:VisionModels,raw:unknown=defaults,
+  constructor(private readonly models?:ContentModels,raw:unknown=defaults,
       private readonly plugins:readonly ContentPlugin[]=catalog) {
     this.active=resolve(raw,models,plugins);
   }

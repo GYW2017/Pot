@@ -68,6 +68,8 @@ function documentSource(message:string,index:number,kind:'group'|'private',peer:
   const format=inputFormat(attachmentName(data.name,data.file_name,data.file),'file');
   if (!format) return;
   const source:DocumentSource={id:message+'.'+index,format,size:attachmentSize(data.size,data.file_size)};
+  const parsed=fileId.safeParse(data.file_id ?? data.id);
+  if (parsed.success) source.uploadKey=createHash('sha256').update(parsed.data).digest('hex');
   if (typeof data.url==='string' && data.url) {
     try {
       const url=fileUrl(data.url).href;
@@ -78,7 +80,6 @@ function documentSource(message:string,index:number,kind:'group'|'private',peer:
     try { source.url=imageUrl(data.url).href; return source; }
     catch { /* An independent opaque file ID may still be usable. */ }
   }
-  const parsed=fileId.safeParse(data.file_id ?? data.id);
   if (!parsed.success) return;
   Object.defineProperty(source,fileHandle,{value:{kind,peer,fileId:parsed.data,busId:busId.safeParse(data.busid).data}});
   return source;
@@ -99,7 +100,7 @@ export function decodeUpload(config:Settings,frame:unknown,documents:DocumentSou
   if (!event || event.self_id!==config.selfId || event.user_id===config.selfId || !allowed(config,'group',event.group_id)) return;
   const raw=fileId.safeParse(event.file.file_id ?? event.file.id ?? event.file.file);
   if (!raw.success) return;
-  const eventId='upload:'+createHash('sha256').update(raw.data).digest('hex').slice(0,16);
+  const eventId='upload:'+createHash('sha256').update(JSON.stringify([event.user_id,raw.data])).digest('hex').slice(0,16);
   const source=documentSource(eventId,0,'group',event.group_id,event.file);
   if (!source) return;
   documents.push(source);
@@ -158,6 +159,10 @@ export function decode(config: Settings, frame: unknown,documents?:DocumentSourc
     let cardText:string|undefined;
     const mediaSegments:Extract<NonNullable<Message['segments']>[number],{assetId:string}>[]=[];
     for (const [index, { type, data }] of m.message.entries()) {
+      // A caption is not the complete message when the adapter omitted a
+      // segment (music, location, unsupported cards, over-budget media, etc.).
+      if ((type!=='text' && type!=='image') || (type==='text' && typeof data.text!=='string') ||
+          (type==='image' && result.attachments.length>=32)) result.noRepeat=true;
       if (type === 'text' && typeof data.text === 'string') result.text += data.text;
       if (type === 'at') {
         const target=String(data.qq);
@@ -206,7 +211,7 @@ export function decode(config: Settings, frame: unknown,documents?:DocumentSourc
       result.noRepeat=true;
     }
   }
-  if (!direct && !result.mentionedBot && !ambiguousMention && mentioned.size===1) result.mentionTarget=true;
+  if (!direct && !ambiguousMention && mentioned.size===1) result.mentionTarget=true;
   if (hooks?.sender && !direct) {
     if (mentioned.size===1 && !ambiguousMention) hooks.sender.targets=[...mentioned];
     else if (mentioned.size || ambiguousMention) hooks.sender.ambiguousTarget=true;

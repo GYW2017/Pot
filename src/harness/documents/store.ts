@@ -27,6 +27,8 @@ export class SessionDocuments {
   private readonly grants=new WeakMap<Message,string[]>();
   private readonly deliveries=new WeakMap<DocumentSegment,Entry>();
   private readonly quoted=new WeakSet<Message>();
+  private readonly withdrawn=new Map<string,{group:string;expires:number}>();
+  private upload(group:string,owner:string,key:string) { return JSON.stringify([group,owner,key]); }
   private timer?:NodeJS.Timeout;
   constructor(private readonly load:Loader,private readonly now=Date.now,
       private readonly content=new ContentRegistry()) {}
@@ -38,7 +40,8 @@ export class SessionDocuments {
   private prune() {
     const now=this.now();
     for (const [key,item] of this.entries) if (item.expires<=now) this.entries.delete(key);
-    if (!this.entries.size) { clearInterval(this.timer);this.timer=undefined; }
+    for (const [key,item] of this.withdrawn) if (item.expires<=now) this.withdrawn.delete(key);
+    if (!this.entries.size && !this.withdrawn.size) { clearInterval(this.timer);this.timer=undefined; }
   }
 
   private add(item:Entry) {
@@ -65,6 +68,18 @@ export class SessionDocuments {
       const attachment=m.attachments.findIndex(a=>a.id===source.id && mediaType(a.kind)==='file' &&
         (currentAttachment(m,a) || !!source.quoted && !!a.quoted && a.path==='1'));
       if (attachment<0 || (source.size??0)>inputBytes) continue;
+      if (source.uploadKey) {
+        // The protocol can announce the very same upload twice in either order.
+        // Bind both message aliases to the first fixed lease in this session.
+        if (this.withdrawn.has(this.upload(m.groupId,m.userId,source.uploadKey))) continue;
+        const same=Array.from(this.entries.values()).find(item=>item.group===m.groupId &&
+          item.owner===m.userId && item.original?.uploadKey===source.uploadKey);
+        if (same) {
+          acceptedQuote ||= !!source.quoted;
+          if (!same.sourceIds.includes(m.id)) same.sourceIds.push(m.id);
+          continue;
+        }
+      }
       acceptedQuote ||= !!source.quoted;
       this.add({group:m.groupId,owner:m.userId,sourceIds:[m.id],original:{...source},
         option:{id:token(),format:source.format,attachment,size:source.size,generated:false},expires:this.now()+hour});
@@ -158,12 +173,17 @@ export class SessionDocuments {
   }
 
   withdraw(group:string,id:string) {
-    for (const [key,item] of this.entries)
-      if (item.group===group && item.sourceIds.includes(id)) this.entries.delete(key);
+    for (const [key,item] of this.entries) {
+      if (item.group!==group || !item.sourceIds.includes(id)) continue;
+      const upload=item.original?.uploadKey;
+      if (upload) this.withdrawn.set(this.upload(group,item.owner,upload),{group,expires:item.expires});
+      this.entries.delete(key);
+    }
     this.prune();
   }
 
   clear(matches:(group:string)=>boolean) {
+    for (const [key,item] of this.withdrawn) if (matches(item.group)) this.withdrawn.delete(key);
     for (const [key,item] of this.entries) if (matches(item.group)) this.entries.delete(key);
     this.prune();
   }

@@ -6,10 +6,11 @@ import { configSchema,historyWindows,type Config } from '../harness/contracts.js
 import { updateConfig } from '../shared/config-store.js';
 import { InputError } from '../shared/errors.js';
 import { hash } from '../shared/storage.js';
-import { voiceSettings } from './local-voice.js';
+import { services } from '../harness/service-catalog.js';
+import { voiceSettings,voiceProtocols } from './local-voice.js';
 
 const port=z.int().min(1).max(65535);
-const protocol=z.enum(['qwen3-tts','openai-compatible']);
+const protocol=z.enum(voiceProtocols.map(item=>item.id));
 const speech=z.strictObject({
   enabled:z.boolean(),provider:protocol,port,voice:z.string().regex(/^[a-zA-Z0-9_-]{0,64}$/),
   model:z.string().trim().max(128),timeoutSeconds:z.int().min(1).max(180),
@@ -43,6 +44,7 @@ export class FeatureSettings {
       try {
         let value=project(read(file));
         const view:Data={values:value,version:revision(value),restart:!apply};
+        if (key==='voice') view.protocols=voiceProtocols;
         const profiles=()=>{
           if (key!=='voice') return;
           const v=voiceSettings.parse(read(file));
@@ -69,7 +71,7 @@ export class FeatureSettings {
       const v=voiceSettings.parse(d);
       const provider=protocol.parse(v.provider);
       const active=v.profiles[provider] ?? v;
-      return speech.parse({provider,enabled:v.enabled,port:active.port??8091,timeoutSeconds:v.timeoutSeconds,
+      return speech.parse({provider,enabled:v.enabled,port:active.port??voiceProtocols.find(p=>p.id===provider)?.defaultPort,timeoutSeconds:v.timeoutSeconds,
         voice:active.voice??'',model:active.model??''});
     },(d,v)=>{
       if (v.enabled && !v.voice) throw new InputError('启用语音合成需要指定音色。');
@@ -82,12 +84,12 @@ export class FeatureSettings {
       Object.assign(d,v,active,{profiles});
       voiceSettings.parse(d);
     },()=>reload('voice'));
-    add('search',join(root,'search.local.json'),search,d=>{
-      const {searxng,disabledPort}=z.object({searxng:z.object({port}).nullable(),disabledPort:port.optional()}).parse(d);
-      return {enabled:!!searxng,port:searxng?.port??disabledPort??8080};
+    const local=services.find(s=>s.localSearch);
+    if (local) add('search',join(root,'search.local.json'),search,d=>{
+      const service=z.object({port}).nullable().parse(d[local.id]);
+      return {enabled:!!service,port:service?.port??port.optional().parse(d.disabledPort)??local.localSearch!.defaultPort};
     },(d,v)=>{
-      // Keep null as the explicit off switch for the transport, even across upgrades.
-      d.searxng=v.enabled?{port:v.port}:null;
+      d[local.id]=v.enabled?{port:v.port}:null;
       if (v.enabled) delete d.disabledPort;
       else d.disabledPort=v.port;
     },()=>reload('search'));

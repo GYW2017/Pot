@@ -1,5 +1,6 @@
 import { IdleCache,hour } from '../shared/idle-cache.js';
 import { MessageLinks, shortId } from './message-links.js';
+import { sourceKey } from '../shared/storage.js';
 import { mediaDeadline } from './media-retention.js';
 import type {
   AssetRef, Evidence, MemoryWriter, Message, SearchBackend,
@@ -8,6 +9,7 @@ import type {
 // Sequence within a group is defined by arrival order, even for delayed platform events.
 export interface MessageStore {
   forget?(groupId:string):void;
+  matchingSources?(groupId:string,sources:ReadonlySet<string>):string[];
   withdraw?(groupId:string,messageId:string,links?:MessageLinks):string[];
   append(message: Message): boolean;
   get(groupId: string, id: string): Message | undefined;
@@ -41,6 +43,12 @@ export class InMemoryMessages implements MessageStore {
   }
 
   forget(groupId:string) {this.groups.delete(groupId);}
+
+  matchingSources(groupId:string,sources:ReadonlySet<string>) {
+    const group=this.groups.get(groupId);
+    if (!group) return [];
+    return [...group.index.keys()].filter(id=>sources.has(sourceKey(groupId,id)));
+  }
 
   withdraw(groupId:string,messageId:string,links=new MessageLinks()) {
     const group=this.groups.get(groupId);

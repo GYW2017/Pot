@@ -1,7 +1,16 @@
+import { manifests } from '../../plugin/content/manifests.js';
 import { lstatSync,readFileSync } from 'node:fs';
 import { z } from 'zod';
 
 const id=z.string().regex(/^[a-zA-Z][a-zA-Z0-9_.-]{0,63}$/);
+const aliases=new Map<string,string>();
+if (new Set(manifests.map(item=>item.id)).size!==manifests.length)
+  throw Error('Duplicate content plugin manifest.');
+for (const entry of manifests) for (const name of entry.aliases??[]) {
+  if (aliases.has(name) || manifests.some(item=>item.id===name)) throw Error('Duplicate content alias.');
+  aliases.set(name,entry.id);
+}
+const pluginId=id.transform(value=>aliases.get(value)??value);
 const hours=z.int().min(1).max(8760);
 export const selection=z.strictObject({
   image:id.nullable(),detail:id.nullable(),document:id.nullable(),card:id.nullable(),
@@ -10,7 +19,7 @@ export const selection=z.strictObject({
 export const senderSelection=z.strictObject({image:id.nullable(),audio:id.nullable(),document:id.nullable()});
 export const cacheHours=z.strictObject({image:hours.default(168),detail:hours.default(168),audio:hours.default(24)});
 export const contentConfig=z.strictObject({
-  providers:z.record(id,z.strictObject({plugin:id,options:z.record(z.string(),z.unknown()).default({})})),
+  providers:z.record(id,z.strictObject({plugin:pluginId,options:z.record(z.string(),z.unknown()).default({})})),
   resolvers:selection,
   senders:senderSelection.optional(),
   cacheHours:cacheHours.prefault({}),
@@ -32,13 +41,31 @@ export function upgradeContent(raw:unknown) {
     config.providers[key]={plugin,options:{}};
     return key;
   }
-  ensure('speech','pi-stt');
-  const standard=ensure('standard','standard-media');
-  ensure('compatible','compatible-image');
-  config.senders??={image:standard,audio:standard,document:ensure('local','local-document')};
+  const senders={image:null,audio:null,document:null} as Record<keyof z.infer<typeof senderSelection>,string|null>;
+  for (const item of manifests) {
+    if (!item.autoInstall && (config.senders || !item.send?.length)) continue;
+    const key=ensure(item.instance,item.id);
+    for (const kind of item.send??[]) {
+      if (senders[kind]) throw Error('Conflicting sender defaults.');
+      senders[kind]=key;
+    }
+  }
+  config.senders??=senders;
   return contentConfig.parse(config);
 }
-export const defaults=upgradeContent({
-  providers:{pi:{plugin:'pi-vision'},local:{plugin:'local-document'},share:{plugin:'share-card'},speech:{plugin:'pi-stt'}},
-  resolvers:{image:'pi',detail:'pi',document:'local',card:'share'},
-});
+
+function builtInDefaults() {
+  const providers:Record<string,{plugin:string}>={};
+  const resolvers:z.infer<typeof selection>={image:null,detail:null,document:null,card:null,audio:null,video:null};
+  for (const item of manifests) {
+    if (!item.resolve?.length && !item.autoInstall && !item.send?.length) continue;
+    if (Object.hasOwn(providers,item.instance)) throw Error('Duplicate default content service.');
+    providers[item.instance]={plugin:item.id};
+    for (const kind of item.resolve??[]) {
+      if (resolvers[kind]) throw Error('Conflicting resolver defaults.');
+      resolvers[kind]=item.instance;
+    }
+  }
+  return upgradeContent({providers,resolvers});
+}
+export const defaults=builtInDefaults();

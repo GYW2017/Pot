@@ -98,6 +98,8 @@ export class GroupProfiles {
     const file=join(dir,'state.sqlite');
     this.db=openDatabase(file,'NORMAL');
     this.db.exec(`CREATE TABLE IF NOT EXISTS members(key TEXT PRIMARY KEY, state TEXT NOT NULL);
+      CREATE INDEX IF NOT EXISTS profile_command_source ON members(json_extract(state,'$.requests.admin.source'))
+        WHERE json_valid(state);
       CREATE TABLE IF NOT EXISTS actors(key TEXT PRIMARY KEY, role TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS mention_refreshes(source TEXT PRIMARY KEY, actor TEXT NOT NULL, day TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS mention_refresh_day ON mention_refreshes(day,actor);
@@ -489,7 +491,12 @@ export class GroupProfiles {
     this.transaction(()=>{
       const rows=this.db.prepare("UPDATE events SET body='' WHERE source IN (SELECT value FROM json_each(?)) RETURNING member")
         .all(JSON.stringify(sources));
-      for (const key of new Set(rows.map(row=>String(row.member)))) {
+      // Administrative requests are stored on the target member, not
+      // necessarily on an event by that member (or any event at all).
+      const commands=this.db.prepare(`SELECT key FROM members WHERE json_valid(state)
+        AND json_extract(state,'$.requests.admin.source') IN (SELECT value FROM json_each(?))`).all(JSON.stringify(sources));
+      const affected=new Set([...rows.map(row=>String(row.member)),...commands.map(row=>String(row.key))]);
+      for (const key of affected) {
         const s=this.load(key);
         if (!s) continue;
         for(const f of s.profile.facts)f.evidence=f.evidence.filter(e=>!removed.has(e.source));

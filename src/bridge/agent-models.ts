@@ -4,25 +4,11 @@ import { join } from 'node:path';
 import { getAgentDir, type ModelRuntime, type SettingsManager } from '@earendil-works/pi-coding-agent';
 import { getSupportedThinkingLevels } from '@earendil-works/pi-ai/models';
 import type { Model,ModelThinkingLevel } from '@earendil-works/pi-ai';
-import { sttDefault,agentAssignments,agentRole,inheritFrom,type AgentRole,type AgentAssignments } from './protocol.js';
+import { drawingAdapter } from './pi-drawing.js';
+import { sttDefault,speechAdapter } from './pi-speech.js';
+import { agentAssignments,agentRole,inheritFrom,type AgentRole,type AgentAssignments } from './protocol.js';
 
 type Assignment={provider:string;model:string;thinkingLevel?:ModelThinkingLevel};
-
-export function codexSpeech(model:Model<string>) {
-  return model.provider===sttDefault.provider && model.id===sttDefault.model &&
-    model.api==='openai-codex-responses' && model.baseUrl==='https://chatgpt.com/backend-api';
-}
-
-export function codexImages(model:Model<string>){
-  return model.provider==='openai-codex' && model.api==='openai-codex-responses' &&
-    model.baseUrl==='https://chatgpt.com/backend-api' && model.input.includes('image');
-}
-
-export function searchBackend(model:Model<string>) {
-  if (model.provider==='openai-codex' && model.api==='openai-codex-responses' &&
-      model.baseUrl==='https://chatgpt.com/backend-api') return 'Codex';
-  if (model.provider==='deepseek' && /^https:\/\/api\.deepseek\.com(?:\/|$)/.test(model.baseUrl)) return 'DeepSeek';
-}
 
 export function defaultModel(settings:SettingsManager):Assignment {
   const provider=settings.getDefaultProvider()??'deepseek';
@@ -69,8 +55,8 @@ export async function saveAssignments(runtime:ModelRuntime,settings:SettingsMana
     if(!available.has(entry.provider))available.set(entry.provider,await runtime.getAvailable(entry.provider));
     const model=available.get(entry.provider)?.find(m=>m.id===entry.model);
     if(!model || ((role==='vision'||role==='detail') && !model.input.includes('image')))return false;
-    if(role==='draw' && !codexImages(model))return false;
-    if(role==='stt' && !codexSpeech(model))return false;
+    if(role==='draw' && !drawingAdapter(model))return false;
+    if(role==='stt' && !speechAdapter(model))return false;
     if(entry.thinkingLevel && !getSupportedThinkingLevels(model).includes(entry.thinkingLevel))return false;
   }
   const dir=getAgentDir();

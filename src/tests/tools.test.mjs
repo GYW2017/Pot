@@ -638,3 +638,48 @@ test('a turn offering every initial built-in can also declare an extension throu
     provider:'deepseek',model:'demo',role:'main',messages:[{role:'user',content:'demo'}],tools:specs,
   }}).success);
 });
+
+test('/tool status distinguishes a rate-limited gate from direct private text',async t=>{
+  const cfg=config(),sent=[];
+  const target={provider:'deepseek',model:'chat',ready:true,reasoning:'none',images:false,search:false};
+  const models=new ModelRouter(cfg,'deepseek',{deepseek:{complete:()=>assert.fail('unexpected model call')}},
+    undefined,{...target,agents:{interest:{...target,model:'gate'}}});
+  models.engine.bindings.noteFailure('deepseek','RATE_LIMITED',undefined,'interest','gate');
+  assert.ok(models.roleReady('main'));
+  assert.ok(!models.roleReady('interest'));
+  const host=new Harness(cfg,{models,output:{async send(r){sent.push(r.segments[0].text);}}});
+  t.after(()=>host.stop());
+  for (const scope of ['qq:123:group:test','qq:123:friend:user']) {
+    host.receive({id:'status',groupId:scope,userId:'alice',text:'/tool status'});
+    await host.flush();
+  }
+  assert.match(sent[0],/【暂不可用】聊天/);
+  assert.match(sent[1],/【仅简单文字】聊天/);
+});
+
+test('explicit provider names are bound to the capabilities advertised by Pi and fail closed after rotation',t=>{
+  const root=mkdtempSync(join(tmpdir(),'pot-catalog-'));
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  writeFileSync(join(root,'voice.local.json'),'{"enabled":false}');
+  writeFileSync(join(root,'comfyui.json'),JSON.stringify({
+    port:8188,timeoutSeconds:600,baseScale:1,refineScale:1.25,refineDenoise:0.3,upscale:1.5,models:{},
+  }));
+  const cfg=config();
+  cfg.tools.providers={draw:'chatgpt-image',web_research:'chatgpt-search'};
+  const provider={webFetch:async()=>assert.fail(),search:async()=>assert.fail(),generate:async()=>assert.fail()};
+  const target={provider:'openai-codex',model:'test',reasoning:'none',ready:true,images:true,
+    imageGeneration:true,drawingPlugin:'chatgpt-image',search:true,searchPlugin:'chatgpt-search'};
+  const router=new ModelRouter(cfg,'deepseek',{'openai-codex':provider},undefined,target);
+  const {drawings,webAgent}=toolProviders(root,cfg,router,true);
+  const active=drawings.providers.resolve(drawings.defaultId);
+  assert.ok(active.available());
+  assert.ok(webAgent.providerIds().includes('chatgpt-search'));
+  assert.ok(!webAgent.providerIds().includes('deepseek-search'));
+  router.refreshPi({...target,provider:'deepseek',drawingPlugin:undefined,imageGeneration:undefined,
+    searchPlugin:'deepseek-search'},{deepseek:provider});
+  assert.ok(!active.available());
+  assert.equal(drawings.providers.resolve(drawings.defaultId),undefined);
+  assert.ok(!webAgent.providerIds().includes('chatgpt-search'));
+  assert.ok(webAgent.providerIds().includes('deepseek-search'));
+  assert.ok(webAgent.providerIds().includes('pi'));
+});

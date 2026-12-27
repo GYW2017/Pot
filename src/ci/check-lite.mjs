@@ -17,6 +17,13 @@ try {
   const {ContentRegistry}=await import(pathToFileURL(join(dir,'bin/harness/content/registry.js')));
   const registry=new ContentRegistry({ready:false});
   assert.deepEqual(registry.choices.image,['pi']);
+  const {services}=await import(pathToFileURL(join(dir,'bin/harness/service-catalog.js')));
+  const ids=new Set(services.map(plugin=>plugin.id));
+  for (const id of ['chatgpt-image','chatgpt-search','deepseek-search','qwen3-tts','openai-compatible','searxng','comfyui','pi'])
+    assert.ok(ids.has(id),id);
+  assert.equal(registry.config.providers.speech.plugin,'chatgpt-stt');
+  assert.equal(registry.get('audio'),undefined);
+  assert.equal(typeof registry.sender('audio'),'function');
   assert.equal(typeof registry.get('card'),'function');
   const extractDocument=registry.get('document');
   const xml = '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">' +

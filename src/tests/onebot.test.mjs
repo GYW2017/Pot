@@ -342,3 +342,41 @@ test('OneBot allows 25 seconds for inline image ACKs, keeps the text deadline an
   await assert.rejects(send(picture),{code:'ONEBOT_SEND'});
   assert.equal(bot.pending.size,0);
 });
+
+test('one explicit target survives a bot mention, group refresh uses trusted role and unknown rich segments never repeat',async()=>{
+  const {isProfileCommand,refreshTarget}=await import('../../bin/admin/profiles.js');
+  for (const [parts,id] of [[[at(900),at(8),text('刷新画像')],'8'],[[text('刷新我的画像')],'5']]) {
+    const sender={};
+    const m=decode(config,group(parts,{sender:{role:'admin'}}),[],{sender});
+    if (id==='8') {
+      assert.ok(m.mentionedBot);
+      assert.ok(m.mentionTarget);
+      assert.deepEqual(sender.targets,['8']);
+    }
+    assert.ok(isProfileCommand(m.text,sender.targets));
+    assert.equal(refreshTarget(m,sender),id);
+    assert.equal(refreshTarget(m,{...sender,role:'member'}),undefined);
+  }
+  assert.ok(decode(config,group([text('听这首歌'),{type:'music',data:{id:'one'}}])).noRepeat);
+  assert.ok(!decode(config,group([text('纯文字')])).noRepeat);
+});
+
+test('async upload is unconfirmed, media rejection is not a lost quote and retries repeat the delivery guard',async()=>{
+  const frames=[];
+  const socket=Object.assign(new EventEmitter(),{readyState:1,send(line){frames.push(JSON.parse(line));}});
+  const bot=OneBot.attach(config,socket,()=>{});
+  const send=(segment,check)=>bot.send({groupId:'ob11:900:group:3',replyToId:'1',sourceIds:['1'],segments:[segment]},
+    AbortSignal.timeout(1000),check);
+  const ack=fields=>socket.emit('message',JSON.stringify({echo:frames.at(-1).echo,...fields}));
+  const upload=send({type:'document',name:'example.txt',data:Buffer.from('hello')});
+  ack({status:'async',retcode:1});
+  await assert.rejects(upload,{code:'ONEBOT_SEND'});
+  const ordinary=send({type:'text',text:'test'});
+  ack({status:'failed',retcode:100,wording:'reply failed: invalid image format'});
+  await assert.rejects(ordinary,{code:'ONEBOT_SEND'});
+  const cancelled=send({type:'text',text:'test'},()=>{throw Error('revoked');});
+  ack({status:'failed',retcode:100,wording:'reply message not found'});
+  await assert.rejects(cancelled,/revoked/);
+  assert.equal(frames.length,3);
+  socket.emit('close');
+});

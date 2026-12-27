@@ -7,7 +7,7 @@ import { webFetch } from './web-fetch.js';
 import { configurePiNetwork } from './pi-network.js';
 import { interruptedTransport } from './provider-error.js';
 import { boundedJsonLines, BoundedJsonlWriter, leadingJsonId } from '../shared/bounded-jsonl.js';
-import { BridgeError, maxFrameBytes, maxBridgeRequests, piTargetFor, requestSchema, type Completion, type DrawParams, type TokenUsage, type TransportFailure, type WebFetchTask } from './protocol.js';
+import { BridgeError, maxFrameBytes, maxBridgeRequests, requestSchema, type Completion, type DrawParams, type TokenUsage, type TransportFailure, type WebFetchTask } from './protocol.js';
 
 const { values } = parseArgs({
   options: {
@@ -24,8 +24,6 @@ const native = values['pi-settings'] ? await import('./pi-settings.js').then(m=>
   throw new BridgeError('PI_SETTINGS','Could not load the Pi profile.');
 }) : undefined;
 const pi = createPi(enabled, values['image-cache'],native);
-const nativeSearch=native && piTargetFor(native.selection,'web').provider==='deepseek' &&
-  piTargetFor(native.selection,'web').search;
 
 // Standalone JSONL clients keep the single-request contract. The managed host
 // correlates responses by ID and can opt into bounded out-of-order completion.
@@ -55,8 +53,7 @@ async function complete(id: string, params: Completion | DrawParams | WebFetchTa
   try {
     const result = 'url' in params ? await webFetch(params,controller.signal)
       : 'query' in params
-      ? await searchWeb(params.query,nativeSearch??enabled.deepseek,controller.signal,
-        nativeSearch?(await native!.runtime.getAuth('deepseek',{signal:controller.signal}))?.auth.apiKey??'':undefined)
+      ? await searchWeb(params.query,controller.signal,native,enabled.deepseek?'deepseek':undefined)
       : 'prompt' in params ? await drawImage(native!,values['image-cache']!,params,controller.signal)
       : await pi.complete(params, controller.signal, params.role==='web' ? progress : undefined);
     controller.signal.throwIfAborted();

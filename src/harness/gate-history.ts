@@ -1,11 +1,12 @@
 import { maskMentions, redactCredentials } from '../shared/sensitive-text.js';
+import { sourceKey } from '../shared/storage.js';
 import { randomUUID } from 'node:crypto';
 import { MessageLinks, shortId } from './message-links.js';
 import { z } from 'zod';
 import { BridgeError, type TokenUsage } from '../shared/errors.js';
 import { maxFrameBytes } from '../shared/model-contract.js';
 import { mediaMaxAge } from '../shared/media.js';
-import { historicalLimit, historyWindow, type HistoryWindow } from './history-window.js';
+import { historicalLimit, historyWindow, recoverLinks, type HistoryWindow } from './history-window.js';
 import { lateCaptions, captionPrefix, type LateCaptions } from './late-captions.js';
 import { mediaDeadline } from './media-retention.js';
 import type { Message, Trigger } from './contracts.js';
@@ -344,6 +345,14 @@ export class GateHistory {
     for (const row of this.rows) links.add(row.id,row.reply,row.source);
   }
 
+  // Long message IDs are already abbreviated in saved timelines. Both
+  // representations derive from the same room-scoped digest.
+  collectHidden(group:string,keys:ReadonlySet<string>,ids:Set<string>) {
+    for (const row of this.rows) {
+      if (!this.redacted.has(row) && row.id.length<=12 && keys.has(sourceKey(group,row.id))) ids.add(row.id);
+    }
+  }
+
   withdraw(group:string,messageId:string,related?:ReadonlySet<string>) {
     const id=shortId(messageId,group);
     if (!related) {
@@ -353,7 +362,7 @@ export class GateHistory {
     }
     let found=false,changed=false;
     for (const row of this.rows) {
-      if (!related.has(row.id)) continue;
+      if (!related.has(row.id) || this.redacted.has(row)) continue;
       if (row.id===id) found=true;
       changed=true;
       this.redacted.add(row);
@@ -445,6 +454,10 @@ export class GateHistory {
     let compaction: Compaction | undefined;
     let reusable = !detached && !stale;
     const pressure = tokens + reserve >= limit * threshold || wire >= wireLimit * threshold;
+    const references=triggers.flatMap(m=>[m.replyToId,m.quoteSourceId].flatMap(id=>id?[shortId(id,m.groupId)]:[]));
+    const earlier=pressure && !detached && (references.length || window?.pins?.length)
+      ? rows.slice(0,start-first) : [];
+    let recovered:string[]=[];
     if (pressure && !detached && start > first) {
       // Budget changed prefixes from UTF-8 bytes. Preserve a recent suffix plus
       // all triggers, including noncontiguous ones separated by direct requests.
@@ -486,14 +499,17 @@ export class GateHistory {
         reusable = false;
         this.clips++;
       }
+      if (earlier.length) {
+        const left=available-rows.reduce((n,row)=>n+row.bytes,0);
+        recovered=recoverLinks(earlier,rows,Math.min(2048,left),references,window?.pins??[]);
+        if (recovered.length) reusable=false;
+      }
     }
     const remaining = Math.min(limit-reserve-tokens,wireLimit-wire);
     const captions = pressure || detached ? undefined :
       captionPrefix(rows,start,remaining,historicalLimit(window?.kib??0));
     const projected = captions?.rows ?? rows;
-    let view = window && !detached ? historyWindow(projected,start,window,
-      triggers.flatMap(m => [m.replyToId, m.quoteSourceId].flatMap(id => id ? [shortId(id,m.groupId)] : [])),
-    ) : undefined;
+    let view = window && !detached ? historyWindow(projected,start,window,references) : undefined;
     if (view) {
       // An extract must not turn an already bounded request into an overflow.
       const windowCost = Buffer.byteLength(prefix(history,view)) - Buffer.byteLength(prefix(history));
@@ -503,22 +519,23 @@ export class GateHistory {
       else reusable = false; // A window measurement cannot price the full timeline.
     }
     const messages = view?.messages ?? projected.map(row => row.json);
-    const updated = captions?.tail(messages,tail) ?? tail;
+    if (recovered.length) messages.unshift(...recovered);
+    const past = recovered.length + rows.findIndex(row => row.seq === start) - (view?.omitted ?? 0);
+    const updated = captions?.tail(messages,tail,past,window?.kib??0) ?? tail;
     const body = messages.join(',') + updated;
     function render() { return prefix(history,view) + body; }
     // A concurrent edit can invalidate or amend the previous measurement.
     const revision=this.contentRevision;
     const record = (usage?: TokenUsage) => {
       const input = usage && usage.input + (usage.cacheRead ?? 0) + (usage.cacheWrite ?? 0);
-      this.lastMessages = view?.messages.length ?? rows.length;
+      this.lastMessages = messages.length;
       this.lastOmitted = view?.omitted ?? 0;
       this.lastInput = input || undefined;
       if (reusable && revision===this.contentRevision && input && end >= this.latest && this.rows[0] === rows[0] && this.summary === history) {
         this.checkpoint = { first:rows[0]!.seq,last:end,tokens:input };
       }
     };
-    const past = rows.findIndex(row => row.seq === start) - (view?.omitted ?? 0);
-    const historyLayout = past > 0 && limit >= 16384 ? {past, linked:view?.linked ?? 0} : undefined;
+    const historyLayout = past > 0 && limit >= 16384 ? {past, linked:recovered.length+(view?.linked??0)} : undefined;
     return {system,content:render(),sourceIds:triggers.map(m=>m.id),triggerIds:ids,record,compaction,historyLayout};
   }
 }

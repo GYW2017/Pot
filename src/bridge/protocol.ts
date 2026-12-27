@@ -23,6 +23,8 @@ const completion = modelSchema.extend({
   tools: toolSpecs.optional(),
   sessionId:z.uuidv4().optional(),
   jsonObject: z.boolean().optional(),
+  imagePlugin:z.string().regex(/^[a-z][a-z0-9-]{0,63}$/).optional(),
+  audioPlugin:z.string().regex(/^[a-z][a-z0-9-]{0,63}$/).optional(),
   audioPcm:z.string().min(4).max(2560000).pipe(z.base64()).optional(),
   captionId: z.uuidv4().optional(),
   imageSha256: z.union([digest, z.array(digest).min(2).max(maxImageBatch)
@@ -33,9 +35,9 @@ const completion = modelSchema.extend({
     content: z.string().min(1).max(maxFrameBytes),
   })).min(1).max(128),
   timeoutMs: z.int().min(1).max(300000).default(30000),
-}).refine(p=>p.role==='stt' ? !!p.audioPcm && !p.imageSha256 && !p.captionId && !p.tools &&
+}).refine(p=>!p.imagePlugin || !!p.imageSha256).refine(p=>p.role==='stt' ? !!p.audioPlugin && !!p.audioPcm && !p.imageSha256 && !p.captionId && !p.tools &&
   !p.sessionId && !p.jsonObject && !p.webSearch && p.messages.length===1 && p.messages[0]?.role==='user'
-  : p.audioPcm===undefined);
+  : p.audioPcm===undefined && p.audioPlugin===undefined);
 
 export const requestSchema = z.discriminatedUnion('method', [
   z.strictObject({ id, method: z.literal('hello') }),

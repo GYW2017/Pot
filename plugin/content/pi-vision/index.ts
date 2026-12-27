@@ -1,11 +1,13 @@
+import manifest from './manifest.js';
 import { z } from 'zod';
 import { definePlugin } from '../../../harness/content/plugin.js';
 import { BridgeError } from '../../../shared/errors.js';
 
-export default definePlugin('pi-vision',z.strictObject({maxTokens:z.int().min(384).max(4096).default(512)}),({maxTokens}, {models})=>{
+export default definePlugin(manifest.id,z.strictObject({maxTokens:z.int().min(384).max(4096).default(512)}),({maxTokens}, {models})=>{
+  const vision=models?.visionFor?.(manifest.id)??models;
   function active() {
-    if (!models) throw new BridgeError('DISABLED','No vision model configured.');
-    return models;
+    if (!vision) throw new BridgeError('DISABLED','No vision model configured.');
+    return vision;
   }
   return {
     image:{

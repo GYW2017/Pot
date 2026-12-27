@@ -17,13 +17,20 @@ class ActionError extends BridgeError {
   constructor(code:string,readonly frame?:any) {super(code,'OneBot action not confirmed.');}
 }
 
+function rejected(frame:unknown):frame is Record<string,unknown> {
+  if (!frame || typeof frame!=='object') return false;
+  const {status,retcode}=frame as Record<string,unknown>;
+  return status==='failed' && Number.isSafeInteger(retcode) && retcode!==0 && retcode!==1;
+}
+
 function explicitReplyRejection(frame:unknown) {
-  if (!frame || typeof frame!=='object' || (frame as any).status!=='failed') return false;
-  const row=frame as Record<string,any>;
-  const text=[row.msg,row.wording,row.message,row.data?.message,row.data?.msg]
-    .filter(value=>typeof value==='string').join(' ').slice(0,1024);
-  return /(?:reply|quote|引用|回复)/iu.test(text) &&
-    /(?:not\s*found|missing|invalid|expired|withdrawn|recall|不存在|未找到|无效|失效|过期|撤回)/iu.test(text);
+  if (!rejected(frame)) return false;
+  const data=frame.data as Record<string,unknown>|undefined;
+  // Require the failure to describe the reply target in a single field.
+  // A failed reply carrying invalid media is not a bad quote.
+  const missing=/\b(?:quoted reply|reply|quoted?|referenced)(?: (?:message|target|segment|id)){0,2}(?: is| was)? (?:not found|missing|invalid|expired|withdrawn|recalled)\b|\b(?:invalid|missing|expired) (?:reply|quote)(?: id| message| segment)\b|(?:引用|回复)(?:的)?(?:原)?(?:消息|目标|消息段)?(?:已|被)?(?:不存在|未找到|无效|失效|过期|撤回)/iu;
+  return [frame.msg,frame.wording,frame.message,data?.message,data?.msg].some(value=>
+    typeof value==='string' && value.length<=1024 && missing.test(value));
 }
 
 // A quiet room still answers WebSocket ping. A dead peer may never emit
@@ -208,7 +215,7 @@ export class OneBot implements OutputAdapter {
       const id=data?.message_id;
       return (Number.isSafeInteger(id)||(typeof id==='string'&&/^-?\d{1,20}$/.test(id)))?{id:String(id)}:undefined;
     } catch(error) {
-      if (reply.segments[0]?.type==='document' && error instanceof ActionError && error.frame)
+      if (reply.segments[0]?.type==='document' && error instanceof ActionError && rejected(error.frame))
         throw new BridgeError('DOCUMENT_UPLOAD','OneBot rejected the document upload.');
       if (!reply.proactive && error instanceof ActionError && explicitReplyRejection(error.frame)) {
         signal.throwIfAborted();

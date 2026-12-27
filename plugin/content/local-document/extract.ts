@@ -1,6 +1,6 @@
 import { Worker } from 'node:worker_threads';
-import { inputBytes,type InputFormat } from '../../shared/documents.js';
-import { redactCredentials } from '../../shared/sensitive-text.js';
+import { inputBytes,type InputFormat } from '../../../shared/documents.js';
+import { redactCredentials } from '../../../shared/sensitive-text.js';
 
 let active=0;
 const limit=128*1024;

@@ -48,13 +48,31 @@ const check = process.argv.includes('--typecheck');
 prepare(stage, true);
 rmSync(stage + '/src', { force: true, recursive: true });
 for (const part of ['bridge', 'harness', 'admin', 'network', 'shared']) cpSync('src/' + part, stage + '/src/' + part, { recursive: true });
-for (const name of ['onebot11', 'qq', 'comfyui', 'content']) cpSync('plugin/' + name, stage + '/src/plugin/' + name, { recursive: true });
+for (const name of ['onebot11', 'qq', 'comfyui', 'content', 'providers']) cpSync('plugin/' + name, stage + '/src/plugin/' + name, { recursive: true });
 // Discover only trusted, compiled plugins. Runtime config cannot import a module.
 const plugins=readdirSync('plugin/content').sort().filter(id=>
   /^[a-z][a-z0-9-]*$/.test(id) && existsSync('plugin/content/'+id+'/index.ts'));
 writeFileSync(stage+'/src/plugin/content/catalog.ts',
   plugins.map((id,i)=>"import p"+i+" from './"+id+"/index.js';").join('\n')+
   '\nexport const catalog=['+plugins.map((_,i)=>'p'+i).join(',')+'];\n');
+// Metadata and bridge adapters use isolated entry points. Loading the Pi
+// bridge does not execute the host's document parsers or transport plugins.
+function contentCatalog(name,entry,variable,type,contract,folder='content') {
+  const installed=readdirSync('plugin/'+folder).sort().filter(id=>
+    /^[a-z][a-z0-9-]*$/.test(id) && existsSync('plugin/'+folder+'/'+id+'/'+entry+'.ts'));
+  writeFileSync(stage+'/src/plugin/'+folder+'/'+name+'.ts',
+    "import type { "+type+" } from '"+contract+"';\n"+
+    installed.map((id,i)=>"import p"+i+" from './"+id+"/"+entry+".js';").join('\n')+
+    '\nexport const '+variable+':readonly '+type+'[]=['+installed.map((_,i)=>'p'+i).join(',')+'];\n');
+}
+contentCatalog('drawing-catalog','draw','drawingAdapters','DrawingAdapter','../../bridge/provider-plugin.js','providers');
+contentCatalog('search-catalog','search','searchAdapters','SearchAdapter','../../bridge/provider-plugin.js','providers');
+contentCatalog('search-profiles','profile','searchProfiles','SearchProfile','../../shared/search-plugin.js','providers');
+contentCatalog('services','index','services','ServicePlugin','../../harness/service-plugin.js','providers');
+contentCatalog('manifests','manifest','manifests','ContentManifest','../../harness/content/manifest.js');
+contentCatalog('vision-adapters','bridge','visionAdapters','VisionAdapter','../../bridge/provider-plugin.js');
+contentCatalog('vision-catalog','vision','visionFactories','VisionFactory','../../harness/models/vision.js');
+contentCatalog('speech-catalog','speech','speechAdapters','SpeechAdapter','../../shared/speech-plugin.js');
 copyFileSync('config/tsconfig.json', stage + '/tsconfig.json');
 run(process.execPath, [stage + '/node_modules/typescript/bin/tsc', '-p', stage, ...(check ? ['--noEmit'] : [])]);
 if (!check) {

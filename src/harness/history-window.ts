@@ -43,6 +43,30 @@ function linkedRow(row: HistoryRow, limit: number) {
   return Buffer.byteLength(json) < row.bytes ? json : row.json;
 }
 
+// A hard compaction may move an explicit reference into the digest before
+// the soft window sees it. Recover only the selected rows of this request.
+export function recoverLinks(older:readonly HistoryRow[], remaining:readonly HistoryRow[],
+    budget:number, roots:string[], pins:string[]) {
+  const visible=new Set(remaining.map(row=>row.id));
+  const wanted=new Set([...roots,...pins]);
+  const missing=older.filter(row=>wanted.has(row.id) && !visible.has(row.id));
+  const direct=new Set(roots);
+  const kept=new Map<HistoryRow,string>();
+  const ordered=missing.slice().sort((a,b)=>Number(direct.has(b.id))-Number(direct.has(a.id)) || a.bytes-b.bytes);
+  const quotes=ordered.filter(row=>direct.has(row.id)).length;
+  for (const [i,row] of ordered.entries()) {
+    if (budget<=0) break;
+    const slots=i<quotes ? quotes-i : ordered.length-i;
+    const limit=Math.floor(budget/slots);
+    const value=linkedRow(row,limit);
+    const size=Buffer.byteLength(value)+1;
+    if (size>budget) continue;
+    kept.set(row,value);
+    budget-=size;
+  }
+  return missing.flatMap(row=>kept.get(row)??[]);
+}
+
 // A past transcript can dwarf all neighboring turns. Only trim its copy
 // for this request. Never change the live row or the original user trigger.
 function historical(row: HistoryRow, budget: number) {

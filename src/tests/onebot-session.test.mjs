@@ -123,3 +123,41 @@ test('out-of-order worker snapshots cannot reinstate revoked sending or a discon
   assert.equal(recovery.session.sending,false);
   assert.equal(JSON.stringify(recovery),'{}');
 });
+
+test('late reply links evict a recalled descendant from both live model timelines',async t=>{
+  const base=mkdtempSync(join(tmpdir(),'pot-ob-late-'));
+  t.after(()=>rmSync(base,{recursive:true,force:true}));
+  const cfg={...loadConfig(new URL('../../config/harness.json',import.meta.url)),directWindowMs:0};
+  const frame={time:Math.floor(Date.now()/1000),self_id:88,user_id:11,group_id:22};
+  const event=(id,message)=>({...frame,post_type:'message',message_type:'group',message_id:id,message});
+  const quote=id=>({type:'reply',data:{id}});
+  const server=new WebSocketServer({host:'127.0.0.1',port:0});
+  await once(server,'listening');
+  const addr='ws://127.0.0.1:'+server.address().port;
+  const requests=[];
+  const models=new ModelRouter(cfg,'deepseek',{deepseek:{async complete(req){
+    requests.push([req.role,req.content]);
+    return {text:req.role==='interest'?'{"g":[true,"直接请求",9]}':'{"text":"reply"}'};
+  }}});
+  const panel=new Controller({config:cfg,models,file:join(base,'admin.local.json'),allowSend:true,initialUrl:addr});
+  try{
+    const next=once(server,'connection');
+    await panel.action('connect',{url:addr,mode:'forward',groups:['22'],friends:[],token:'fixture'});
+    const [ws]=await next;let reply=100;
+    ws.on('message',raw=>{const {echo,action}=JSON.parse(raw);
+      ws.send(JSON.stringify({echo,status:'ok',retcode:0,data:action==='get_status'?{online:true}:action==='get_login_info'?{user_id:88}:{message_id:++reply}}));
+    });
+    await until(()=>panel.snapshot().phase==='online');await panel.action('send-mode',{enabled:true});
+    ws.send(JSON.stringify({...frame,post_type:'notice',notice_type:'group_recall',message_id:10,operator_id:11}));
+    ws.send(JSON.stringify(event(30,[quote(20),at,text('leaf-unique-AX30')])));
+    await until(()=>panel.live.messages.get(room,'30'));await panel.live.flush();
+    assert.match(JSON.stringify(requests),/leaf-unique-AX30/);
+    requests.length=0;
+    ws.send(JSON.stringify(event(20,[quote(10),text('hidden connector')])));
+    ws.send(JSON.stringify(event(60,[at,text('other topic')])));
+    await until(()=>panel.live.messages.get(room,'60'));await panel.live.flush();
+    assert.equal(panel.live.messages.get(room,'30'),undefined);
+    assert.ok(requests.some(([role])=>role==='main'));
+    assert.doesNotMatch(JSON.stringify(requests),/leaf-unique-AX30|hidden connector/);
+  }finally{await panel.shutdown();for(const c of server.clients)c.terminate();server.close();}
+});

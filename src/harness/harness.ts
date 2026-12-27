@@ -151,6 +151,20 @@ export class Harness {
     return this.timers.run(job, signal, save, beginEffect);
   }
 
+  // A missing link can arrive after its child was admitted. The archive
+  // knows scoped digests, while queued work still owns platform IDs.
+  purgeSources(groupId:string,sources:readonly string[]) {
+    const keys=new Set(sources);
+    const live=this.messages.matchingSources?.(groupId,keys)??[];
+    for (const id of live) if (this.messages.get(groupId,id)) this.withdraw(groupId,id);
+    if (this.conversations.purgeHistory(groupId,keys)) {
+      // The record left the live ring. An in-flight prompt or detached tool
+      // view may contain it, and there is no reliable arrival cutoff left.
+      this.cancelGroups(group=>group===groupId);
+    }
+    return live;
+  }
+
   withdraw(groupId:string,messageId:string,userId?:string) {
     this.groupMemory.withdraw(groupId);
     const {ids,mayContain:inMemory}=this.conversations.withdraw(groupId,messageId);

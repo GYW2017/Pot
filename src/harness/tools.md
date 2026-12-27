@@ -94,8 +94,10 @@
 | 工具 | 可选供应方 | 设置 |
 | --- | --- | --- |
 | 语音 | `qwen3-tts`、`openai-compatible` | 两种适配器都只连接本机。兼容服务须支持 `POST /v1/audio/speech`，返回单声道 16 位 PCM WAV，最多 60 秒和 6 MiB。 |
-| 绘图 | `pi`、`comfyui.模型名` | Pi 使用绘图角色。ComfyUI 使用 `config/comfyui.json` 中的模型，继续校验用户注册。默认参考尺寸为 1024×1024。 |
-| 联网 | `pi`、`searxng` | 开启 `--qq-search`。Pi 跟随联网角色。SearXNG 读取 `config/search.local.json` 的 `searxng.port`，须支持 JSON 查询。两者共用抓取校验和联网角色总结。 |
+| 绘图 | `pi`、`chatgpt-image`、`comfyui.模型名` | Pi 使用绘图角色。ComfyUI 使用 `config/comfyui.json` 中的模型，继续校验用户注册。默认参考尺寸为 1024×1024。 |
+| 联网 | `pi`、`chatgpt-search`、`deepseek-search`、`searxng` | 开启 `--qq-search`。Pi 跟随联网角色。SearXNG 读取 `config/search.local.json` 的 `searxng.port`，须支持 JSON 查询。各插件共用抓取校验和联网角色总结。 |
+
+保留 `pi` 会跟随对应角色切换。指定具体插件会锁定实现，当前 Pi 登录或模型不支持时暂停该项能力。详见[供应方注册](../../plugin/providers/README.md)。
 
 `config/voice.local.json` 的旧版配置仍然生效。可以用 `profiles` 分别填写各家端口和音色。顶层字段只属于 `provider` 指定的协议，省略时属于 `qwen3-tts`。切换其他协议前必须为它填写独立的 `profiles` 项。示例中的语音默认关闭。
 

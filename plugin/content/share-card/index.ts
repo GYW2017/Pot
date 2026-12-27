@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { definePlugin } from '../../../harness/content/plugin.js';
-import { parseShareCard } from '../../../harness/share-card.js';
+import { parseShareCard } from './resolve.js';
 
 export default definePlugin('share-card',z.strictObject({
   timeoutSeconds:z.int().min(1).max(30).default(30),

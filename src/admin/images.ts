@@ -12,7 +12,7 @@ import type { Prepare } from '../harness/ports.js';
 import { mediaDeadline } from '../harness/media-retention.js';
 import { RecognitionContext, recognitionScope, type Recognition } from '../harness/recognition.js';
 import { ContentRegistry } from '../harness/content/registry.js';
-import type { Resolvers,VisionModels } from '../harness/content/plugin.js';
+import type { Resolvers,ContentModels } from '../harness/content/plugin.js';
 import { IdleCache,hour } from '../shared/idle-cache.js';
 import { ImageSummaries } from './image-summaries.js';
 import { SingleFlight } from '../network/single-flight.js';
@@ -58,7 +58,7 @@ export class ImageCache {
   private reserved=0;
 
   constructor(private readonly root: string, private readonly limits: Config['imageCache'],
-      content:ContentRegistry|VisionModels, private readonly download = downloadImage) {
+      content:ContentRegistry|ContentModels, private readonly download = downloadImage) {
     this.content=content instanceof ContentRegistry ? content : new ContentRegistry(content);
     this.lifetime = Math.min(limits.hours, mediaMaxHours) * hour;
     mkdirSync(root, {recursive:true,mode:0o700});

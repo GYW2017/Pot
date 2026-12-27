@@ -27,7 +27,13 @@ export function toolStatus(message:Message,config:Config,ports:HarnessPorts,
   const ready=(ok:boolean)=>ok?'可用':'暂不可用';
   const media=(kind:'image'|'audio'|'document')=>ports.canSendMedia?.(kind)!==false;
   const profile=group && !!caps.profileEnabled && enabled('recall_memory');
-  add(ready(ports.models.ready && ports.models.roleReady('main')),'聊天');
+  const mainReady=ports.models.ready && ports.models.roleReady('main');
+  const gateReady=ports.models.roleReady('interest');
+  const chatReady=mainReady && (gateReady || channel.scopeKind==='private');
+  if (mainReady && !gateReady && channel.scopeKind==='private') {
+    add('仅简单文字','聊天');
+    add('暂不可用','兴趣门控');
+  } else add(ready(chatReady),'聊天');
   if (channel.repeat && ruleFor(config.repeat,groupId).enabled) add('可用','自动复读');
   for (const [name,label] of [['image','图片识别'],['audio','语音转写']] as const) {
     const available=ports.inputReady?.(name);
@@ -76,7 +82,7 @@ export function toolStatus(message:Message,config:Config,ports:HarnessPorts,
           ok=!!caps.scheduleEnabled;
         }
     }
-    add(ok===undefined?'按场景启用':ok && !ports.models.ready?'待模型恢复':ready(ok),title);
+    add(ok===undefined?'按场景启用':ok && !chatReady?'待模型恢复':ready(ok),title);
   }
   return ['当前会话 · 功能状态',...[...rows].map(([status,names])=>'【'+status+'】'+names.join('、')),
     '根据当前会话权限和本地状态显示，未探测外部服务。'].join('\n');

@@ -186,3 +186,50 @@ test('a late description cannot move the history window or reach an omitted row'
   assert.equal(omitted.mediaUpdates,undefined);
   assert.doesNotMatch(JSON.stringify(omitted),/late x/);
 });
+
+test('all nine short explicit quotes fit without ambient messages',async()=>{
+  const {backgroundFor}=await import('../../bin/harness/chat/ambient.js');
+  const gate=new GateHistory(),roots=[],triggers=[];
+  for (let i=0;i<9;i++) {
+    const root=make('r'+i,'short '+i);
+    roots.push(root.id);
+    gate.append(root);
+    triggers.push(make('q'+i,'?',{replyToId:root.id}));
+  }
+  for (const m of triggers) gate.append(m);
+  const result=backgroundFor(gate,undefined,triggers,[],new Set(),{limit:8,ageMs:0,kib:0});
+  assert.deepEqual(result.linkedContext.map(m=>m.id),roots);
+  assert.ok(Buffer.byteLength(JSON.stringify(result.linkedContext))<=2048);
+});
+
+test('a pinned ancestor survives hard compaction and refinement within the main request budget',()=>{
+  const h=new GateHistory('main');
+  for (let i=0;i<360;i++) h.append(make(i,(i===78?'root-marker':'filler')+'x'.repeat(850)));
+  const current=make('ask','explain',{replyToId:'connector'});
+  h.append(current);
+  const prepared=h.prepare('stable','direct',[current],256000,512,{}, {kib:64,keep:10,pins:['78','connector']});
+  assert.ok(h.stats().compactions);
+  for (const content of [prepared.content,prepared.compaction?.refine('shortened')??prepared.content]) {
+    assert.ok(Buffer.byteLength(content)<256000);
+    const {messages}=JSON.parse(content);
+    assert.equal(messages.at(-1).id,'ask');
+    assert.equal(messages.filter(m=>m.id==='78' && m.text.includes('root-marker')).length,1);
+  }
+});
+
+test('late captions for an album share the historical byte budget including JSON escaping',()=>{
+  const h=new GateHistory('main');
+  const album=make('album','one',{attachments:Array.from({length:10},(_,i)=>({kind:'image',id:'file'+i}))});
+  h.append(album);
+  const ask=m=>{
+    h.append(m);
+    return JSON.parse(h.prepare('stable','direct',[m],256000,96,{}, {kib:2,keep:1}).content);
+  };
+  ask(make('a','first'));
+  for (const item of album.attachments) item.description='花"'.repeat(235);
+  h.refresh(album);
+  const {messages,mediaUpdates}=ask(make('b','second'));
+  assert.equal(mediaUpdates[0].id,'album');
+  assert.ok(mediaUpdates[0].clipped);
+  assert.ok(Buffer.byteLength(JSON.stringify({messages:messages.slice(0,-1),mediaUpdates}))<=2048);
+});

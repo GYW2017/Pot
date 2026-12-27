@@ -45,6 +45,7 @@ export class ScheduledTasks {
   private db?:DatabaseSync;
   private timer?:NodeJS.Timeout;
   private paused=false;
+  private readonly pendingRecall=new Set<string>();
   private targets=new Map<string,string>();
   private runner?:TimedRunner;
   private readonly running=new Map<string,{controller:AbortController;scope:string;kind:TimedJob['kind'];done:Promise<void>}>();
@@ -74,6 +75,7 @@ export class ScheduledTasks {
       if (!columns.includes('source')) db.exec('ALTER TABLE jobs ADD COLUMN source TEXT');
       if (!columns.includes('retry_count')) db.exec('ALTER TABLE jobs ADD COLUMN retry_count INTEGER NOT NULL DEFAULT 0');
       if (!columns.includes('scheduled_due')) db.exec('ALTER TABLE jobs ADD COLUMN scheduled_due INTEGER');
+      db.exec('CREATE INDEX IF NOT EXISTS jobs_legacy ON jobs(scope) WHERE due IS NOT NULL AND (archive_source IS NULL OR prompt_archive_source IS NULL)');
       this.prune(db,Date.now());
       this.db=db;
       return db;
@@ -81,7 +83,7 @@ export class ScheduledTasks {
   }
 
   private prune(db:DatabaseSync,now:number){
-    db.prepare('DELETE FROM jobs WHERE due IS NULL AND last<?').run(now-retention);
+    db.prepare("DELETE FROM jobs WHERE due IS NULL AND status<>'needs_confirmation' AND last<?").run(now-retention);
     db.prepare('DELETE FROM receipts WHERE created<?').run(now-retention);
   }
 
@@ -97,6 +99,15 @@ export class ScheduledTasks {
     this.storageError();
   }
 
+  // If archive cleanup has not committed, wait before claiming any task
+  // in that conversation. Other rooms remain independent.
+  holdForRecall(group:string,blocked:boolean) {
+    const scope=hash(group);
+    if (blocked) this.pendingRecall.add(scope);
+    else this.pendingRecall.delete(scope);
+    this.arm();
+  }
+
   // Only a live adapter supplies target addresses. Models and persisted
   // instructions never choose a conversation, account or recipient.
   bind(groups:string[],runner?:TimedRunner,reconnecting=false){
@@ -106,48 +117,61 @@ export class ScheduledTasks {
     this.arm();
   }
 
+  // Older rows use a salted digest. Only a verified original message ID
+  // can recover that association. Never guess the source from task text.
+  private reconcileLegacy(db:DatabaseSync,group?:string) {
+    const rows=db.prepare(`SELECT id,scope,owner,source,prompt_source,reply FROM jobs
+      WHERE due IS NOT NULL AND (archive_source IS NULL OR prompt_archive_source IS NULL)`).all();
+    for (const row of rows) {
+      const room=group && hash(group)===row.scope ? group : this.targets.get(String(row.scope));
+      if (!room) continue;
+      const id=row.reply;
+      if (typeof id==='string' && hash(String(row.scope),String(row.owner),id)===row.source &&
+          row.prompt_source===row.source) {
+        const key=sourceKey(room,id);
+        db.prepare('UPDATE jobs SET archive_source=?,prompt_archive_source=? WHERE id=?').run(key,key,row.id!);
+      } else {
+        db.prepare("UPDATE jobs SET status='needs_confirmation',due=NULL,scheduled_due=NULL,reply=NULL,expires=NULL,result=NULL WHERE id=?").run(row.id!);
+      }
+    }
+  }
+
   withdraw(group:string,messageId:string,user:string) {
-    if (!this.db && !existsSync(this.file)) return;
-    const scope=hash(group),owner=hash(group,user),source=hash(scope,owner,messageId);
-    try {
-      const row=this.open().prepare("UPDATE jobs SET due=NULL,status='cancelled',last=?,body='',prompt=NULL,result=NULL,reply=NULL WHERE scope=? AND owner=? AND (source=? OR prompt_source=?) RETURNING id")
-        .get(Date.now(),scope,owner,source,source);
-      if (!row) return;
-      this.running.get(String(row.id))?.controller.abort();
-      this.notify();
-      this.arm();
-    } catch { this.storageError(); }
+    return this.withdrawLinked(group,[sourceKey(group,messageId)],[messageId],hash(group,user));
   }
 
   // Only trusted recall paths pass scoped IDs, never model arguments. Keep
   // the source of frozen instructions even after another message retimes them.
-  withdrawLinked(group:string,sources:readonly string[],liveIds:readonly string[]=[]) {
+  withdrawLinked(group:string,sources:readonly string[],liveIds:readonly string[]=[],owner?:string) {
     if (!sources.length || (!this.db && !existsSync(this.file))) return;
     const scope=hash(group);
     try {
       const db=this.open();
+      this.reconcileLegacy(db,group);
       const keys=JSON.stringify(sources);
       const legacy=new Set<string>();
-      if (liveIds.length) {
+      if (owner) for (const id of liveIds) legacy.add(hash(scope,owner,id));
+      else if (liveIds.length) {
         for (const row of db.prepare('SELECT DISTINCT owner FROM jobs WHERE scope=? AND (archive_source IS NULL OR (prompt IS NOT NULL AND prompt_archive_source IS NULL))').all(scope))
           for (const id of liveIds) legacy.add(hash(scope,String(row.owner),id));
       }
       const previous=JSON.stringify([...legacy]);
       const rows=db.prepare(`UPDATE jobs SET due=NULL,status='cancelled',last=?,body='',prompt=NULL,result=NULL,reply=NULL
-        WHERE scope=? AND status<>'cancelled' AND (archive_source IN (SELECT value FROM json_each(?))
+        WHERE scope=? AND (? IS NULL OR owner=?) AND status<>'cancelled' AND (archive_source IN (SELECT value FROM json_each(?))
         OR prompt_archive_source IN (SELECT value FROM json_each(?))
         OR source IN (SELECT value FROM json_each(?)) OR prompt_source IN (SELECT value FROM json_each(?)))
-        RETURNING id`).all(Date.now(),scope,keys,keys,previous,previous);
+        RETURNING id`).all(Date.now(),scope,owner??null,owner??null,keys,keys,previous,previous);
       if (!rows.length) return;
       for (const row of rows) this.running.get(String(row.id))?.controller.abort();
       this.notify();
       this.arm();
-    } catch { this.storageError(); }
+    } catch { this.storageError(); return false; }
   }
 
   forget(group:string){
     const scope=hash(group);
     this.targets.delete(scope);
+    this.pendingRecall.delete(scope);
     for(const work of this.running.values())if(work.scope===scope)work.controller.abort();
     if(this.db || existsSync(this.file)){
       try{this.open().prepare('DELETE FROM jobs WHERE scope=?').run(scope);}
@@ -160,7 +184,7 @@ export class ScheduledTasks {
     const rows:{group:string;id:string;kind:string;due:number|null;status:string;last:number|null}[]=[];
     if(this.db || existsSync(this.file)){
       try{
-        const recent=this.open().prepare('SELECT id,scope,kind,due,last,status FROM jobs WHERE due IS NOT NULL OR last>=? ORDER BY due IS NULL,due,last DESC')
+        const recent=this.open().prepare('SELECT id,scope,kind,due,last,status FROM jobs WHERE due IS NOT NULL OR status=\'needs_confirmation\' OR last>=? ORDER BY due IS NULL,due,last DESC')
           .all(Date.now()-retention) as unknown as Row[];
         for(const row of recent){
           const group=this.targets.get(row.scope);
@@ -178,6 +202,7 @@ export class ScheduledTasks {
   }
 
   private summary(row:Row){
+    if (row.status==='needs_confirmation') return label(row.kind)+' · 旧任务来源无法验证，已暂停。请重新指定时间和完整内容，或取消。';
     const when=readRule(row.rule);
     if (!when) return [label(row.kind),'时间规则无效',clean(row.body)].join(' · ');
     const status=this.status(row);
@@ -196,6 +221,7 @@ export class ScheduledTasks {
   invoke(sender:Sender,action:ScheduleTool):Result {
     const report=(message:string,extra:Partial<Result>={}):Result=>({action:action.action,message,...extra});
     const scope=hash(sender.groupId),owner=hash(sender.groupId,sender.userId);
+    if(this.pendingRecall.has(scope))return report('撤回记录尚未同步，定时任务暂不可用。');
     if(!this.targets.has(scope) || !this.runner)return report('当前会话未开启定时任务。');
     const checked=scheduleTool.safeParse(action);
     if(!checked.success)return report('时间或任务内容无效，请重新说明。');
@@ -224,9 +250,9 @@ export class ScheduledTasks {
       try{
         if(tool.action==='cancel'){
           db.prepare('DELETE FROM jobs WHERE id=? AND scope=? AND owner=?').run(id,scope,owner);
-          response=report('已取消「'+clean(row!.body)+'」。',{id,committed:true});
+          response=report(row!.status==='needs_confirmation'?'已取消旧任务。':'已取消「'+clean(row!.body)+'」。',{id,committed:true});
         }else{
-          if(!row){
+          if(!row || row.status==='needs_confirmation'){
             const usage=db.prepare('SELECT COUNT(*) AS total, COUNT(CASE WHEN owner=? THEN 1 END) AS mine FROM jobs WHERE scope=? AND due IS NOT NULL')
               .get(owner,scope)!;
             if(Number(usage.mine)>=activeLimit || Number(usage.total)>=64){
@@ -234,7 +260,12 @@ export class ScheduledTasks {
               return report('定时任务已满，请先取消不再需要的任务。');
             }
           }
-          if(row && (this.running.has(id) || row.due===null)){
+          const confirming=row?.status==='needs_confirmation';
+          if (confirming && (!tool.when || !tool.text || ((tool.kind??row!.kind)==='agent' && !tool.prompt))) {
+            db.exec('ROLLBACK');
+            return report('旧任务来源无法验证，已暂停。请重新指定时间和完整内容。');
+          }
+          if(row && (this.running.has(id) || (row.due===null && !confirming))){
             db.exec('ROLLBACK');
             return report('该任务正在执行或已结束，无法修改。');
           }
@@ -290,7 +321,7 @@ export class ScheduledTasks {
   }
 
   private canStart(row:Row) {
-    if(this.running.size>=4 || !this.targets.has(row.scope) || this.running.has(row.id))return false;
+    if(this.running.size>=4 || this.pendingRecall.has(row.scope) || !this.targets.has(row.scope) || this.running.has(row.id))return false;
     if(row.kind==='reminder')return true;
     // Leave room for clock-only reminders while long searches are in progress.
     const agents=[...this.running.values()].filter(w=>w.kind==='agent');
@@ -299,7 +330,9 @@ export class ScheduledTasks {
 
   private pending(){
     if(!this.runner || !this.targets.size || (!this.db && !existsSync(this.file)))return [];
-    const rows=this.open().prepare('SELECT id,scope,kind,due FROM jobs WHERE due IS NOT NULL ORDER BY due').all() as unknown as Row[];
+    const db=this.open();
+    this.reconcileLegacy(db);
+    const rows=db.prepare('SELECT id,scope,kind,due FROM jobs WHERE due IS NOT NULL ORDER BY due').all() as unknown as Row[];
     return rows.filter(row=>this.canStart(row));
   }
 

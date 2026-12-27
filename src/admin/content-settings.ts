@@ -2,10 +2,13 @@ import { z } from 'zod';
 import { updateConfig } from '../shared/config-store.js';
 import { hash } from '../shared/storage.js';
 import { InputError } from '../shared/errors.js';
+import { manifests } from '../plugin/content/manifests.js';
 import { ContentRegistry } from '../harness/content/registry.js';
 import { cacheHours,contentConfig,defaults,selection,senderSelection,upgradeContent,readContentConfig } from '../harness/content/config.js';
-import type { VisionModels } from '../harness/content/plugin.js';
+import type { ContentModels } from '../harness/content/plugin.js';
 
+const descriptors=new Map(manifests.map(item=>[item.id,item]));
+const httpPlugin=manifests.find(plugin=>plugin.editor==='http-image')?.id;
 const revision=z.string().length(64);
 const change=z.strictObject({version:revision,resolvers:selection,cacheHours});
 const service=z.strictObject({
@@ -20,7 +23,7 @@ const version=(raw:unknown)=>hash(JSON.stringify(upgradeContent(raw)));
 export class ContentSettings {
   readonly registry:ContentRegistry;
   private warning='';
-  constructor(private readonly file:string,models:VisionModels) {
+  constructor(private readonly file:string,models:ContentModels) {
     try { this.registry=new ContentRegistry(models,readContentConfig(file)); }
     catch {
       this.warning='内容解析配置无效，请检查 content.local.json 后重新载入。';
@@ -31,14 +34,16 @@ export class ContentSettings {
   snapshot() {
     const {config,choices,senderChoices}=this.registry;
     const services=Object.entries(config.providers).map(([id,{plugin,options}])=>({
-      id,plugin,sends:Object.entries(senderChoices).filter(([,ids])=>ids.includes(id)).map(([kind])=>kind),
+      id,plugin,label:descriptors.get(plugin)?.label,roles:descriptors.get(plugin)?.roles,hint:descriptors.get(plugin)?.hint,
+      sends:Object.entries(senderChoices).filter(([,ids])=>ids.includes(id)).map(([kind])=>kind),
       controls:Object.entries(this.registry.controls(plugin)??{}).map(([key,rule])=>({
         ...rule,key,value:options[key]??rule.initial,
       })),tasks:Object.entries(choices).filter(([,ids])=>ids.includes(id)).map(([kind])=>kind),
-      ...(plugin==='http-vision' && {timeoutSeconds:options.timeoutSeconds ?? 30}),
+      ...(descriptors.get(plugin)?.editor==='http-image' && {editor:'http-image',timeoutSeconds:options.timeoutSeconds ?? 30}),
     }));
     return {version:version(config),resolvers:config.resolvers,senders:config.senders,senderChoices,
       cacheHours:config.cacheHours,choices,services,
+      canAddImageService:!!httpPlugin,
       audioReady:this.registry.get('audio')?.supports('audio/pcm','transcribe') ?? false,
       warning:this.warning};
   }
@@ -82,7 +87,7 @@ export class ContentSettings {
     const {id,action,endpoint,timeoutSeconds,tasks,version}=service.parse(raw);
     const next=structuredClone(this.registry.config);
     const existing=Object.hasOwn(next.providers,id) ? next.providers[id] : undefined;
-    if (Object.hasOwn(Object.prototype,id) || (action==='add' ? !!existing : existing?.plugin!=='http-vision'))
+    if (!httpPlugin || Object.hasOwn(Object.prototype,id) || (action==='add' ? !!existing : existing?.plugin!==httpPlugin))
       throw new InputError('服务名称已使用或不可修改。');
     if (action==='remove') {
       if (Object.values(next.resolvers).includes(id)) throw new InputError('请先切换或关闭使用该服务的解析器。');
@@ -93,7 +98,7 @@ export class ContentSettings {
       const options={endpoint:endpoint || existing?.options.endpoint,timeoutSeconds,tasks:[...new Set(tasks)]};
       for (const kind of ['image','detail'] as const) if (next.resolvers[kind]===id && !tasks.includes(kind))
         throw new InputError('请先切换使用该能力的解析器。');
-      next.providers[id]={plugin:'http-vision',options};
+      next.providers[id]={plugin:httpPlugin,options};
     }
     this.commit(version,next);
   }

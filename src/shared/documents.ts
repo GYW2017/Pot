@@ -9,6 +9,7 @@ export type InputFormat=z.infer<typeof outputFormats> | 'pdf' | 'docx';
 // validated QQ CDN URL or a scoped loader bound to the current adapter.
 export type DocumentSource={
   id:string;format:InputFormat;size?:number;url?:string;quoted?:true;
+  uploadKey?:string; // Host-only, never included in DocumentOption.
   load?:(signal:AbortSignal)=>Promise<Buffer>;
 };
 export type DocumentOption={

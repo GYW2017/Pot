@@ -3,7 +3,8 @@ import { Providers } from '../harness/providers.js';
 import { local } from './loopback.js';
 import { z } from 'zod';
 import { BridgeError } from '../shared/errors.js';
-import { maxVoiceBytes } from '../shared/media.js';
+import type { Synthesizer } from '../harness/service-plugin.js';
+import { services,defaultVoice } from '../harness/service-catalog.js';
 import type { VoiceProvider } from '../harness/contracts.js';
 
 const endpoint = z.strictObject({
@@ -13,29 +14,18 @@ const endpoint = z.strictObject({
 });
 export const voiceSettings = endpoint.partial({port:true,voice:true}).extend({
   enabled: z.boolean(),
-  provider: z.string().min(1).default('qwen3-tts'),
+  provider: z.string().min(1).default(defaultVoice?.id??'unconfigured'),
   profiles:z.record(z.string(),endpoint).default({}),
   timeoutSeconds: z.int().min(1).max(180).default(60),
 });
 const unavailable = () => new BridgeError('VOICE_SERVICE', 'Local speech service unavailable.');
 
-type Settings = z.infer<typeof endpoint>;
-type Adapter = (config:Settings, text:string, signal:AbortSignal)=>Promise<Buffer>;
-const adapters = new Providers<Adapter>();
-adapters.register('qwen3-tts',()=>async ({port,voice},input,abort)=>{
-  const probe=AbortSignal.any([abort,AbortSignal.timeout(3000)]);
-  const models=JSON.parse((await local(port,'/v1/models',probe)).toString());
-  if (!Array.isArray(models.data) || !models.data.some((model:{id?:unknown;root?:unknown})=>
-    model?.id==='qwen3-tts' && typeof model.root==='string' && model.root.endsWith('-Base'))) throw unavailable();
-  const names=JSON.parse((await local(port,'/v1/audio/voices',probe)).toString()).voices;
-  if (!Array.isArray(names) || !names.includes(voice)) throw unavailable();
-  return local(port,'/v1/audio/speech',abort,{
-    model:'qwen3-tts',task_type:'Base',language:'Chinese',voice,input,response_format:'wav',
-  },maxVoiceBytes);
+const adapters=new Providers<Synthesizer>();
+for (const {id,voice} of services.toSorted((a,b)=>Number(!!b.voice?.default)-Number(!!a.voice?.default))) if (voice) adapters.register(id,()=>voice);
+export const voiceProtocols=adapters.ids().map(id=>{
+  const {usesModel,defaultPort}=adapters.resolve(id)!;
+  return {id,usesModel,defaultPort};
 });
-adapters.register('openai-compatible',()=>({port,voice,model},input,signal)=>
-  local(port,'/v1/audio/speech',signal,{model:model ?? 'tts-1',voice,input,response_format:'wav'},maxVoiceBytes));
-
 
 export function localVoice(file: string, selected?: () => string | undefined): VoiceProvider | undefined {
   let config: z.infer<typeof voiceSettings>;
@@ -69,7 +59,7 @@ export function localVoice(file: string, selected?: () => string | undefined): V
         const adapter=adapters.resolve(id);
         const profile=endpointFor(id);
         if (!adapter || !profile?.voice) throw unavailable();
-        const data = await adapter(profile,text,abort);
+        const data = await adapter.render(profile,text,abort,local);
         abort.throwIfAborted();
         if (data.length < 44 || data.toString('latin1',0,4)!=='RIFF' || data.toString('latin1',8,12)!=='WAVE')
           throw unavailable();

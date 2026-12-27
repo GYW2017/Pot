@@ -371,13 +371,20 @@ test('recognition reuses a fixed request prefix across distinct images and never
 test('recognition memory keys are scoped by modality and old observations never enter the image prompt',async()=>{
   const {RecognitionContext}=await import('../../bin/harness/recognition.js');
   const a=new RecognitionContext(), b=new RecognitionContext();
-  const prefix=a.request();
+  const prompts=[];
+  const router=new ModelRouter(config,'deepseek',{deepseek:{async complete(req){
+    prompts.push([req.system,req.content]);return {text:'图像摘要'};
+  }}});
+  const describe=()=>router.describeImage('a'.repeat(64),AbortSignal.timeout(1000),undefined,a);
+  await describe();
   a.remember('image','same','image label');
   a.remember('audio','same','audio label');
   assert.equal(a.recall('image','same'),'image label');
   assert.equal(a.recall('audio','same'),'audio label');
   assert.equal(b.recall('image','same'),undefined);
-  assert.equal(a.request(),prefix);
+  await describe();
+  assert.deepEqual(prompts[1],prompts[0]);
+  assert.doesNotMatch(JSON.stringify(prompts),/image label|audio label/);
   a.forget('image','same');
   assert.equal(a.recall('image','same'),undefined);
   assert.equal(a.recall('audio','same'),'audio label');

@@ -68,7 +68,7 @@ function readJson(text: string): unknown {
 }
 
 export function readDecision(text: string, retries = 0, triggers:readonly string[]=[],
-    visible?:(focus?:number[])=>ReadonlySet<string>) {
+    visible?:(focus?:number[])=>ReadonlySet<string>,direct=false) {
   let value = readJson(text);
   if (value === undefined) throw new GateOutputError('json', retries);
   // Compact decisions use the same semantics as the named fields. Never
@@ -92,11 +92,20 @@ export function readDecision(text: string, retries = 0, triggers:readonly string
     // drop unrecognized keys or coerce reply, indexes or action choices.
     const fields=value as Record<string,unknown>;
     for (const name of ['focus','defer']) if (fields[name]===null) delete fields[name];
-    if (fields.reply===false) delete fields.focus;
     // Map opaque IDs to the existing host-side focus indices. An unknown
     // or ambiguous ID fails validation rather than widening the author set.
     if (Array.isArray(fields.focus) && fields.focus.every(id=>typeof id==='string')) {
       fields.focus=fields.focus.map(id=>triggers.indexOf(id)===triggers.lastIndexOf(id)?triggers.indexOf(id):-1);
+    }
+    // A scored direct request can still be promoted by the host. In that
+    // case an invalid selection must be corrected before resolving a sender.
+    if (fields.reply===false && fields.focus!==undefined) {
+      const promoted=fields.reason!=='明确要求安静' && (direct || fields.reason==='直接请求') &&
+        typeof fields.interestScore==='number' && Number.isInteger(fields.interestScore) &&
+        fields.interestScore>=0 && fields.interestScore<=10;
+      const focus=decisionSchema.shape.focus.safeParse(fields.focus);
+      if (!promoted && (!focus.success || !focus.data?.length || (triggers.length && focus.data.some(i=>i>=triggers.length))))
+        delete fields.focus;
     }
     // Old cached output can never dispatch work. Only Main owns lookups.
     for (const name of ['imageQuery','webQuery','recentRefs','needMentionContext','needRag']) delete fields[name];

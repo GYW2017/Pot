@@ -6,7 +6,7 @@ import { permitted } from '../tools.js';
 import { mainTools } from '../main-tools.js';
 import { readDecision, readMainAnswer, type MainAnswer } from './output.js';
 import { falseVoiceDependency } from '../voice-tool.js';
-import { considersReply } from '../topic-interest.js';
+import { considersReply, requiresAnswer } from '../topic-interest.js';
 import type { ModelExecutor } from './executor.js';
 
 export function createChatModel(
@@ -137,7 +137,7 @@ export function createChatModel(
             if (!row.withdrawn && !selected.includes(row.id)) visible.add(row.id);
           }
           return visible;
-        }) : undefined;
+        },requiresAnswer(input)) : undefined;
         if (
           decision && considersReply(input, decision) &&
           decision.focus &&

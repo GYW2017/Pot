@@ -75,6 +75,9 @@ export class ModelRouter {
   get recovering() {
     return this.engine.bindings.recovering;
   }
+  visionFor(id:string) {
+    return createVisionModel(this.engine,id);
+  }
   get visionCacheVersion() {
     return this.vision.visionCacheVersion();
   }

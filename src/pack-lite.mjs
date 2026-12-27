@@ -4,14 +4,28 @@ import { cpSync, existsSync, readFileSync, mkdtempSync, rmSync, writeFileSync } 
 import { fileURLToPath } from 'node:url';
 
 process.chdir(fileURLToPath(new URL('../', import.meta.url)));
+function hostFile(file) {
+  const path=file.replaceAll('\\','/');
+  if (path.startsWith('bin/plugin/providers/'))
+    return !/\/(draw|search|drawing-catalog|search-catalog)\.js$/.test(path);
+  if (path.startsWith('bin/plugin/content/'))
+    return !/\/(bridge|speech|vision-adapters|speech-catalog)\.js$/.test(path);
+  return true;
+}
+
 const stage = mkdtempSync('tmp/host-');
 try {
   for (const path of [
     'start.sh',
-    'bin/admin', 'bin/harness', 'bin/plugin/onebot11', 'bin/plugin/qq', 'bin/plugin/comfyui', 'bin/plugin/content', 'bin/bridge/protocol.js', 'bin/bridge/image-file.js',
+    'bin/admin', 'bin/harness', 'bin/plugin/onebot11', 'bin/plugin/qq', 'bin/plugin/comfyui', 'bin/plugin/content', 'bin/plugin/providers', 'bin/bridge/protocol.js', 'bin/bridge/image-file.js',
     'bin/network', 'bin/shared', 'config/harness.defaults.json',
   ]) {
-    cpSync(path, stage + '/' + path, { recursive: true });
+    cpSync(path,stage+'/'+path,{
+      recursive:true,
+      // The Lite host uses a separate Pi bridge. Keep only host-side entries
+      // and metadata, never orphaned adapter imports into the missing SDK.
+      filter:hostFile,
+    });
   }
   writeFileSync(stage + '/bin/package.json', '{"private":true,"type":"module"}\n');
   // Zod uses the ESM export and ws loads a CommonJS implementation from its ESM wrapper.

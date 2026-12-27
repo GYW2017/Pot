@@ -91,7 +91,7 @@ const target={provider:'openai-codex',model:'test-main',reasoning:'none',ready:t
 test('only the dedicated search call gets a hosted tool and only provider citations are fetchable',async()=>{
   let useTool=true;
   const runtime={
-    getModel:()=>({provider:target.provider,id:target.model,input:['text'],api:'openai-codex-responses',reasoning:false}),
+    getModel:()=>({provider:target.provider,id:target.model,input:['text'],api:'openai-codex-responses',baseUrl:'https://chatgpt.com/backend-api',reasoning:false}),
     async completeSimple(_model,_context,options) {
       if (useTool) {
         assert.deepEqual(options.onPayload({}).tools,[{type:'web_search',external_web_access:true}]);
@@ -121,7 +121,7 @@ test('JSONL transports bare Codex links to WebFetch, then sends actual page text
   writeFileSync(entry,[
     "import {createInterface} from 'node:readline';",
     "import {Readable} from 'node:stream';",
-    "import {SearchSources} from '"+base+"search.js';",
+    "import {SearchSources} from '"+base+"../plugin/providers/chatgpt-search/search.js';",
     "import {webFetch} from '"+base+"web-fetch.js';",
     "import {requestSchema} from '"+base+"protocol.js';",
     "for await(const line of createInterface({input:process.stdin})){",
@@ -324,7 +324,7 @@ test('provider activity extends a slow web search, silent stalls stop without fa
 });
 
 test('distinguish no search, incomplete search, empty results, failed pages and summary quality',async()=>{
-  const {SearchSources}=await import('../../bin/bridge/search.js');
+  const {SearchSources}=await import('../../bin/plugin/providers/chatgpt-search/search.js');
   const {BridgeError}=await import('../../bin/bridge/protocol.js');
   const sources=new SearchSources();
   assert.throws(()=>sources.results(),{code:'SEARCH_NOT_CALLED'});
@@ -573,4 +573,29 @@ test('only supported alternate ports and literal public documentation filters pa
       url+'?auth=oauth&auth=private',url+'?code=404&code=secret',url+'?code=ERR_FOO&access_token=private',
       url+'?auth=oauth%26ticket%3Dsecret',url+'?api_key=test',url+'?%63ode=private',url+'?key=123'])
     await assert.rejects(webFetch({url:bad},signal(),async()=>assert.fail('blocked before network')),{code:'WEBFETCH_BLOCKED'});
+});
+
+test('IPv6 proxy authorities use unbracketed socket hostnames and valid absolute request paths',async t=>{
+  for(const [name,value] of Object.entries({no_proxy:'',NO_PROXY:'',http_proxy:'http://[::1]:8484'})) {
+    const old=process.env[name];
+    process.env[name]=value;
+    t.after(()=>{if(old==null)delete process.env[name];else process.env[name]=old;});
+  }
+  const actual=http.get;
+  const local=http.createServer((req,res)=>{
+    res.writeHead(200,{'content-type':'text/plain'});
+    res.end('via proxy');
+  });
+  local.listen(0,'127.0.0.1');
+  await once(local,'listening');
+  t.after(()=>local.close());
+  let sent;
+  t.mock.method(http,'get',(options,cb)=>{
+    sent=options;
+    return actual({...options,hostname:'127.0.0.1',port:local.address().port},cb);
+  });
+  await webFetch({url:'http://b23.tv/sample'},signal());
+  assert.equal(sent.hostname,'::1');
+  assert.equal(sent.port,8484);
+  assert.equal(sent.path,'http://b23.tv/sample');
 });

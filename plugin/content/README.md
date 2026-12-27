@@ -14,7 +14,7 @@ QQ 与 OneBot 的同步解码器把平台消息转换成 `Message`，只整理�
     "pi": { "plugin": "pi-vision" },
     "local": { "plugin": "local-document" },
     "share": { "plugin": "share-card" },
-    "speech": { "plugin": "pi-stt" },
+    "speech": { "plugin": "chatgpt-stt" },
     "standard": { "plugin": "standard-media" },
     "ocr": {
       "plugin": "http-vision",
@@ -44,7 +44,9 @@ QQ 与 OneBot 的同步解码器把平台消息转换成 `Message`，只整理�
 
 ## QQ 语音转写
 
-在「功能设置 → 语音」选择 Pi 语音模型并保存。默认使用 `openai-codex/gpt-6.3-astra` 和 `low`。这个角色独立于主回复和 TTS。发送语音还需启用 TTS、语音回复工具和语音发送编码器。可单独调整转写时长和缓存时间。启用后，已授权回复的 QQ 会话内的新录音会传给所选模型。只读群、转发、引用中的录音不参与转写。
+在「功能设置 → 语音」将接收端的语音转写指定为「ChatGPT 语音转写 · speech」。`audio` 是能力名，`speech` 是本机配置的实例名，`chatgpt-stt` 是实现。仅分配模型不会启用转写。插件复用 Pi 中的 ChatGPT 登录，默认使用 `openai-codex/gpt-6.3-astra` 和 `low`。模型、登录方式或服务地址不匹配时，转写会显示未就绪。这个角色独立于主回复和 TTS。发送语音还需启用 TTS、语音回复工具和语音发送编码器。可单独调整转写时长和缓存时间。启用后，已授权回复的 QQ 会话内的新录音会传给所选模型。只读群、转发、引用中的录音不参与转写。
+
+旧配置中的 `plugin: "pi-stt"` 在读取时映射到 `chatgpt-stt`，保留自定义实例名、时长、缓存和开关。下次保存内容配置时写入新 ID。语音转写、回复语音合成和发送编码独立配置。
 
 仅下载通过 QQ 域名校验的当前录音，限制 6 MiB 和 60 秒。SILK 使用隔离的 WASM 解码器，单声道 16 kHz PCM WAV 可直接使用，其他受支持的采样率与压缩格式需要本机 FFmpeg。音频通过独立的 Pi 请求发送，原始字节不落盘。缓存命中前也会检查当前转写时长上限，超限的录音不会读取或延长旧缓存。转写作为附件描述进入聊天上下文，不触发斜杠命令。群存档仍只存媒体标识。
 
@@ -59,6 +61,11 @@ QQ 与 OneBot 的同步解码器把平台消息转换成 `Message`，只整理�
 ## 新增插件
 
 在 `plugin/content/<名称>/index.ts` 默认导出 [definePlugin](../../src/harness/content/plugin.ts) 创建的工厂。名称使用小写英文字母开头，可含数字和连字符。用 Zod 校验设置，只返回实现的操作。构建阶段收集受信任的源码，运行时配置只能选择已安装的插件。新增源码后需重新构建。
+
+- `manifest.ts` 描述插件 ID、显示名、默认实例和旧 ID。用 `autoInstall` 注册可选实例，只有 `resolve` 或 `send` 才会设置相应的默认路线。带有私有参数的实例在本机配置中创建。
+- `index.ts` 实现 [Resolvers 与 Senders](../../src/harness/content/plugin.ts) 的一个或多个操作。HTTP 图片识别可以完全绕过模型。只需变更 `resolvers.image` 就能替换摘要服务，原图补查、图片发送保持原配置。
+- 使用 Pi 的转写插件另提供 `speech.ts`，实现 [SpeechAdapter](../../src/shared/speech-plugin.ts)。模型识图插件的 `vision.ts` 负责提示词和结果校验，`bridge.ts` 负责多模态输入编码。适配器只能接收通过校验的媒体。
+- 合成、绘图和搜索的注册方式见[服务插件](../providers/README.md)。
 
 ## 闲置清理
 

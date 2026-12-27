@@ -120,7 +120,7 @@ test('Pi credentials stay in Pi for model requests and web search, including a s
   writeFileSync(dir+'/settings.json',JSON.stringify({defaultProvider:'deepseek',defaultModel:'deepseek-flash'}));
   const {call}=start(t,['--pi-settings'],true,{PI_CODING_AGENT_DIR:dir,PI_OFFLINE:'1',TEST_PI_FILE_AUTH:'1'});
   assert.deepEqual((await call({id:'selected',method:'selection'})).result,{
-    ...ds,reasoning:'none',ready:true,images:true,search:true,
+    ...ds,reasoning:'none',ready:true,images:true,search:true,searchPlugin:'deepseek-search',
   });
   assert.equal((await call(complete('reply','Reply only with OK.'))).result.text,'OK');
   assert.equal((await call({id:'search',method:'search',params:{query:'no results'}})).result.results.length,0);

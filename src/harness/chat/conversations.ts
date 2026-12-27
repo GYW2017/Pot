@@ -106,6 +106,25 @@ export class Conversations {
     return message;
   }
 
+  purgeHistory(groupId:string,keys:ReadonlySet<string>) {
+    const histories=[
+      this.gates.get(groupId) ?? this.storage.openHistory?.(groupId,'interest'),
+      this.main.get(groupId) ?? this.storage.openHistory?.(groupId,'main'),
+    ];
+    const links=new MessageLinks();
+    const ids=new Set([...keys].map(key=>'#'+Buffer.from(key,'hex').toString('base64url').slice(0,12)));
+    for (const history of histories) {
+      history?.collectLinks(links);
+      history?.collectHidden(groupId,keys,ids);
+    }
+    const related=links.descendants(ids);
+    let affected=false;
+    for (const history of histories) {
+      if (history?.withdraw(groupId,'',related)) affected=true;
+    }
+    return affected;
+  }
+
   withdraw(groupId:string,messageId:string) {
     const original=this.messages.get(groupId,messageId);
     const position=original && this.order.get(original);

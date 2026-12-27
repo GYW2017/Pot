@@ -1153,12 +1153,13 @@ test('the functional settings workspace groups models, resolver parameters, cach
   const data={dialogues:[],toolSettings:{editable:true,version:'a',names:['draw','reply_voice','web_research'],
     disabled:[],choices:{draw:['pi'],reply_voice:[]},models:{key:{name:'demo/one',current:true,rule:{}}},groups:{},providers:{}},
     contentSettings:{version:'b',choices:{image:['pi'],detail:['pi'],audio:['speech'],document:['local'],card:['share']},
-      services:[{id:'speech',plugin:'pi-stt',tasks:['audio'],controls:[
+      services:[{id:'speech',plugin:'chatgpt-stt',label:'ChatGPT 语音转写',roles:{audio:'stt'},tasks:['audio'],controls:[
         {key:'maxSeconds',label:'最长时长',min:1,max:60,value:60}]}],
       resolvers:{image:'pi',detail:'pi',audio:null,card:'share',document:'local'},
       cacheHours:{image:168,detail:168,audio:24},warning:''},
     featureSettings:{history:{version:'d',values:{main:64,interest:48,ambient:4,ambientMinutes:15}},
-      voice:{version:'c',values:{provider:'qwen3-tts',enabled:false,voice:'',port:8091,model:'',timeoutSeconds:60}}},
+      voice:{version:'c',protocols:[{id:'qwen3-tts',defaultPort:8091,usesModel:false},
+        {id:'example-speech',defaultPort:9234,usesModel:true}],values:{provider:'qwen3-tts',enabled:false,voice:'',port:8091,model:'',timeoutSeconds:60}}},
     agentModels:{stt:{model:'gpt-6.3-astra',reasoning:'low'}}};
   render(data);
   const tab=name=>Array.from($('featureTabs').children).find(btn=>btn.textContent===name).onclick();
@@ -1181,6 +1182,13 @@ test('the functional settings workspace groups models, resolver parameters, cach
   await $('toolForm').onsubmit({preventDefault(){}});
   assert.deepEqual(calls[1].body,{version:'a',model:'key',disabled:['reply_voice']});
   const voice=visible('featureEditors')[0];
+  assert.ok($('setting-voice-model').disabled);
+  const protocol=$('setting-voice-provider');
+  assert.ok(Array.from(protocol.children).some(o=>o.textContent==='example-speech'));
+  protocol.value='example-speech';
+  protocol.onchange();
+  assert.equal($('setting-voice-port').value,'9234');
+  assert.equal($('setting-voice-model').disabled,false);
   $('setting-voice-voice').value='example';
   voice.oninput();
   await voice.onsubmit({preventDefault(){}});

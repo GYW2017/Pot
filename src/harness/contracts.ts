@@ -109,6 +109,8 @@ export interface ModelRequest {
   // Host-generated boundaries within the serialized, time-scoped messages.
   historyLayout?: { past: number; linked: number };
   audioPcm?:Buffer;
+  imagePlugin?:string;
+  audioPlugin?:string;
   imageSha256?: string | string[];
   // Transient generated image, never serialized into a bridge frame.
   drawing?:Buffer;

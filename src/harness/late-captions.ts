@@ -1,3 +1,5 @@
+import { boundedText } from './gate-summary.js';
+
 // A caption arriving after a model saw an empty attachment slot can be sent
 // as a turn-local update. The stored row remains the complete source of truth.
 // Never preserve an older version of edited text, metadata or a removed caption.
@@ -59,9 +61,35 @@ export function captionPrefix<T extends Row>(rows:T[],start:number,headroom:numb
   if (!stable) return;
   return {
     rows:stable,
-    tail(messages:string[],tail:string) {
+    tail(messages:string[],tail:string,past:number,kib:number) {
       // Only visible, unmodified rows may contribute attachment details.
-      const visible=messages.flatMap(json=>updates.get(json)??[]);
+      const history=messages.slice(0,past);
+      const envelope=Buffer.byteLength('{"messages":[],"mediaUpdates":[]}');
+      let left=kib ? kib*1024-envelope-history.reduce((sum,json)=>sum+Buffer.byteLength(json)+1,0) : Infinity;
+      const visible:string[]=[];
+      for (const json of history.toReversed()) {
+        let update=updates.get(json);
+        if (!update || left<=0) continue;
+        if (Buffer.byteLength(update)+1>left) {
+          const short=JSON.parse(update);
+          const captions=short.captions;
+          short.captions=[];
+          short.clipped=true;
+          let space=left-Buffer.byteLength(JSON.stringify(short))-1;
+          for (const {index,description} of captions) {
+            const cost=Buffer.byteLength(JSON.stringify({index,description:''}))+1;
+            if (space<=cost) break;
+            const text=boundedText(description,space-cost);
+            if (!text) break;
+            short.captions.push({index,description:text});
+            space-=cost+Buffer.byteLength(JSON.stringify(text))-2;
+          }
+          if (!short.captions.length) continue;
+          update=JSON.stringify(short);
+        }
+        left-=Buffer.byteLength(update)+1;
+        visible.unshift(update);
+      }
       return visible.length ? tail.slice(0,-1) + ',"mediaUpdates":[' + visible.join(',') + ']}' : tail;
     },
   };

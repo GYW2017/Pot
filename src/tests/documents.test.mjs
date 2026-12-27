@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { pdf,zip } from './document-fixtures.mjs';
 import { readFileSync } from 'node:fs';
 import { SessionDocuments } from '../../bin/harness/documents/store.js';
-import { extractDocument } from '../../bin/harness/documents/extract.js';
+import { extractDocument } from '../../bin/plugin/content/local-document/extract.js';
 import { inputBytes,validDocument } from '../../bin/shared/documents.js';
 import { downloadDocument } from '../../bin/plugin/qq/images.js';
 import { QQGateway, translate } from '../../bin/plugin/qq/gateway.js';
@@ -559,4 +559,90 @@ test('a direct FTN HTTP handle stays out of messages, with opaque IDs available 
   assert.equal(typeof docs[0].load,'function');
   assert.equal(docs[1].format,'pdf');
   assert.doesNotMatch(JSON.stringify([one,docs]),/ftn\.qq|127\.0|file:|token|private|handle|other\.pdf/);
+});
+
+// Isolate proxy settings without modifying the developer's active QQ network.
+async function ftnTransport(t,proxy) {
+  const {mkdtempSync,mkdirSync,copyFileSync,writeFileSync,rmSync}=await import('node:fs');
+  const {fileURLToPath,pathToFileURL}=await import('node:url');
+  const {join,dirname}=await import('node:path');
+  const root=mkdtempSync(fileURLToPath(new URL('../../bin/ftn-test-',import.meta.url)));
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  const entry='plugin/onebot11/files.js';
+  for (const name of [entry,'network/qq.js','shared/documents.js','shared/sensitive-text.js']) {
+    const dest=join(root,'bin',name);
+    mkdirSync(dirname(dest),{recursive:true});
+    copyFileSync(new URL('../../bin/'+name,import.meta.url),dest);
+  }
+  mkdirSync(join(root,'config'));
+  writeFileSync(join(root,'config','qq-network.json'),JSON.stringify({proxy}));
+  return (await import(pathToFileURL(join(root,'bin',entry)))).downloadOneBotFile;
+}
+
+test('FTN HTTP uses the default downloader with pinned host and redirect validation',async t=>{
+  const {default:http}=await import('node:http');
+  const {connect}=await import('node:net');
+  const {once}=await import('node:events');
+  const seen=[];
+  const server=http.createServer((request,response)=>{
+    seen.push([request.headers.host,request.url]);
+    if (request.url==='/bad') response.writeHead(302,{location:'http://127.0.0.1/private'});
+    response.end('file contents');
+  });
+  server.listen(0,'127.0.0.1');
+  await once(server,'listening');
+  t.after(()=>server.close());
+  t.mock.method(http.Agent.prototype,'createConnection',opts=>{
+    assert.equal(opts.host,'gzc-download.ftn.qq.com');
+    return connect({host:'127.0.0.1',port:server.address().port});
+  });
+  const origin='http://gzc-download.ftn.qq.com';
+  const download=await ftnTransport(t,'direct');
+  const result=await download(origin+'/ok',undefined,signal());
+  assert.equal(result.toString(),'file contents');
+  await assert.rejects(download(origin+'/bad',undefined,signal()),/ONEBOT_FILE_URL/);
+  assert.deepEqual(seen,[['gzc-download.ftn.qq.com','/ok'],['gzc-download.ftn.qq.com','/bad']]);
+});
+
+test('a group upload notice and file message grant one lease in either order and recall closes both',async()=>{
+  const {decodeUpload}=await import('../../bin/plugin/onebot11/codec.js');
+  const endpoint={selfId:'88',groups:['22'],friends:[]};
+  const file={name:'demo.txt',file_id:'opaque-handle',size:10};
+  const frame={time:Math.floor(Date.now()/1000),self_id:88,user_id:11,group_id:22};
+  for (const reverse of [false,true]) {
+    const store=new SessionDocuments(async()=>assert.fail('unexpected download'));
+    const n=[],f=[];
+    const notice=decodeUpload(endpoint,{...frame,post_type:'notice',notice_type:'group_upload',file},n);
+    const msg=decode(endpoint,{...frame,post_type:'message',message_type:'group',message_id:2,
+      message:[{type:'file',data:file}]},f);
+    const both=[[notice,n],[msg,f]];
+    for (const pair of reverse?both.toReversed():both) store.observe(...pair);
+    const ask={...msg,id:'3',text:'read',attachments:[]};
+    store.observe(ask,[]);
+    assert.equal(store.options(ask,[ask]).length,1);
+    store.withdraw(msg.groupId,msg.id);
+    store.observe(notice,n);
+    assert.equal(store.options(ask,[ask]).length,0);
+    assert.doesNotMatch(JSON.stringify([notice,msg]),/opaque-handle/);
+    store.clear(()=>true);
+  }
+});
+
+test('FTN HTTP honors a configured proxy while retaining host, absolute URI, size and origin restrictions',async t=>{
+  const {createServer}=await import('node:http');
+  const {once}=await import('node:events');
+  const seen=[];
+  const proxy=createServer((req,res)=>{
+    seen.push([req.headers.host,req.url]);
+    res.end('via proxy');
+  });
+  proxy.listen(0,'127.0.0.1');
+  await once(proxy,'listening');
+  t.after(()=>proxy.close());
+  const download=await ftnTransport(t,'http://127.0.0.1:'+proxy.address().port);
+  const url='http://gzc-download.ftn.qq.com/doc?token=fixture';
+  assert.equal((await download(url,undefined,signal())).toString(),'via proxy');
+  await assert.rejects(download(url,inputBytes+1,signal()),/ONEBOT_FILE_SIZE/);
+  await assert.rejects(download('http://example.invalid/private',undefined,signal()),/ONEBOT_FILE_URL/);
+  assert.deepEqual(seen,[['gzc-download.ftn.qq.com',url]]);
 });

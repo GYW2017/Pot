@@ -93,7 +93,7 @@ export class MessageIngress {
       }
       // Only the local profile command handler needs the outer mention syntax.
       const profileActive=policy.managed || (!policy.official && active && policy.canRead(message.groupId));
-      const profileCommand = profileActive && isProfileCommand(message.text);
+      const profileCommand = profileActive && isProfileCommand(message.text,sender?.targets);
       redactConversation(message,profileCommand);
       // Persist before the gate, profile extraction and overload checks. A
       // replay after reconnect or restart must not trigger a second answer.

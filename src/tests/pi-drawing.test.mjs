@@ -6,7 +6,8 @@ import {PiProvider} from '../../bin/harness/pi-provider.js';
 import assert from 'node:assert/strict';
 import {existsSync,readFileSync,mkdtempSync,rmSync,writeFileSync,readdirSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
-import {drawImage,fitUpload} from '../../bin/bridge/pi-drawing.js';
+import {fitUpload} from '../../bin/plugin/providers/chatgpt-image/draw.js';
+import {drawImage} from '../../bin/bridge/pi-drawing.js';
 import {fingerprint,readImage} from '../../bin/bridge/image-file.js';
 import {requestSchema} from '../../bin/bridge/protocol.js';
 import {Harness} from '../../bin/harness/harness.js';
@@ -18,6 +19,7 @@ const config=loadConfig(new URL('../../config/harness.json',import.meta.url));
 const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=','base64');
 const generated=Buffer.concat([png,Buffer.from('generated')]);
 const target={provider:'openai-codex',model:'gpt-test',ready:true,reasoning:'low',images:true,search:false,imageGeneration:true};
+const catalogModel={...target,id:target.model,input:['text','image'],api:'openai-codex-responses',baseUrl:'https://chatgpt.com/backend-api'};
 const usage={input:100,output:38,cacheRead:20,cacheWrite:0,totalTokens:158};
 const params={model:target.model,prompt:'blue background',timeoutMs:300000};
 
@@ -27,7 +29,7 @@ test('Pi drawing has only the image tool, sends the verified original for edits 
   const signal=AbortSignal.timeout(5000);
   const calls=[];
   let emit=true;
-  const runtime={getModel:()=>target,async completeSimple(model,context,opts){
+  const runtime={getModel:()=>catalogModel,async completeSimple(model,context,opts){
     const payload=opts.onPayload({});
     calls.push({context,payload});
     assert.equal(opts.maxRetries,0);
@@ -182,7 +184,7 @@ test('draw diagnostics distinguish missing tool, incomplete, failed and malforme
     [item('completed','not an image'),'DRAW_FORMAT'],
     [{type:'response.refusal.done'},'DRAW_REFUSED'],
   ]){
-    const runtime={getModel:()=>target,async completeSimple(model,context,opts){
+    const runtime={getModel:()=>catalogModel,async completeSimple(model,context,opts){
       if(event)opts.onProviderStreamEvent(event);
       return {usage,stopReason:'stop',content:[{type:'text',text:'secret'}]};
     }};
@@ -243,7 +245,7 @@ test('real PiProvider draw worker isolates input and output and removes the dire
     import {writeFileSync} from 'node:fs';
     const selection=${JSON.stringify(target)};
     const runtime={
-      getModel:()=>selection,
+      getModel:()=>(${JSON.stringify(catalogModel)}),
       async settleCredentialWrites(){},
       async completeSimple(model,context,options){
         const [prompt,image]=context.messages[0].content;

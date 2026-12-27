@@ -91,9 +91,14 @@ export class ChatSession {
       report: (text) => events.record('log', 'system', text),
       changed: events.changed,
     });
-    this.archive.onHidden=(group,sources)=>{
-      this.options.schedules.withdrawLinked(group,sources);
-      if (access.managed || !access.official) this.profiles.withdrawSources(group,sources);
+    this.archive.onReplayBlocked=(group,blocked)=>options.schedules.holdForRecall(group,blocked);
+    this.archive.onHidden=(group,sources,owner)=>{
+      const live=this.host?.purgeSources(group,sources)??[];
+      for (const id of live) this.stickers.withdraw(group,id);
+      const timers=options.schedules.withdrawLinked(group,sources,live,owner);
+      const profiles=access.managed || !access.official ? this.profiles.withdrawSources(group,sources) : undefined;
+      options.contexts?.invalidateSaved(group);
+      return timers!==false && profiles!==false;
     };
     this.inbox = new MessageIngress({
       access,
@@ -158,7 +163,7 @@ export class ChatSession {
   withdraw(group:string,id:string,user:string) {
     const {access,contexts,events}=this.options;
     if (!this.host || !(access.official ? access.canRead(group) : this.destinations.includes(group))) return;
-    const archived=this.archive.withdraw(group,id);
+    const archived=this.archive.withdraw(group,id,user);
     const removed=this.host.withdraw(group,id,user);
     for (const source of removed) this.stickers.withdraw(group,source);
     if (access.managed || !access.official) {
@@ -280,8 +285,10 @@ export class ChatSession {
     if (access.managed || !access.official) this.profiles.sync();
     if (!this.host || !connection.identity || connection.phase !== 'online') return schedules.bind([],undefined,connection.phase==='retrying');
     const groups = access.official ? access.knownGroups() : this.destinations;
+    const granted=groups.filter(group=>!access.isBlocked(group));
+    for (const group of granted) this.archive.replay(group);
     schedules.bind(
-      groups.filter((g) => !access.isBlocked(g) && access.allowedReply(g)),
+      granted.filter(g=>access.allowedReply(g)),
       this.host.runScheduled.bind(this.host),
       !this.options.models.ready || this.options.models.recovering,
     );

@@ -69,7 +69,6 @@ async function run() {
     group => destinations.has(group), () => emit({type:'error',code:'MESSAGE_ARCHIVE'}),config.groupArchive.retentionDays) : undefined;
   const schedules=values.onebot && !receiveOnly ?
     new ScheduledTasks(resolve(dirname(values.onebot),'scheduled-tasks.local.sqlite')) : undefined;
-  if (archive) archive.onHidden=(group,ids)=>schedules?.withdrawLinked(group,ids);
   archive?.maintain();
   try {
     const models = new ModelRouter(config, profile, {
@@ -90,7 +89,7 @@ async function run() {
         async send(reply,signal,check) {
           const out=await prepareDelivery(content!,reply,signal,()=>check?.());
           out.guard();
-          return archive.sent(reply,await onebot.send(out.reply,signal));
+          return archive.sent(reply,await onebot.send(out.reply,signal,out.guard));
         },
       } : {
         async send(reply) { emit({ type: 'reply', ...reply }); },
@@ -102,6 +101,12 @@ async function run() {
         if (task.state === 'failed') process.exitCode = 1;
       },
     });
+    if (archive) archive.onReplayBlocked=(group,blocked)=>schedules?.holdForRecall(group,blocked);
+    if (archive) archive.onHidden=(group,ids,owner)=>{
+      const live=bot.purgeSources(group,ids);
+      for (const id of live) stickers?.withdraw(group,id);
+      return schedules?.withdrawLinked(group,ids,live,owner);
+    };
     if (onebot) {
       const controller = new AbortController();
       const stop = () => controller.abort();
@@ -129,10 +134,11 @@ async function run() {
           try {
             await onebot.listen(receive, () => {
               onlineSince = Date.now();
+              for (const group of onebot.destinations()) archive?.replay(group);
               schedules?.bind(onebot.destinations(),bot.runScheduled.bind(bot));
               emit({ type: 'onebot', connected: true, send: values['onebot-send'] });
             }, controller.signal,(group,id,user)=>{
-              archive?.withdraw(group,id);
+              archive?.withdraw(group,id,user);
               bot.withdraw(group,id,user);
             },code=>emit({type:'error',code:'ONEBOT_'+code}));
           } catch (error) {

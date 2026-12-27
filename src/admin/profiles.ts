@@ -10,22 +10,23 @@ import { memberKey } from './members.js';
 import { sourceKey } from '../shared/storage.js';
 import { GroupProfiles,type Work } from './profile-store.js';
 
-function profileRequest(text:string) {
+function profileRequest(text:string,targets?:readonly string[]) {
+  if (targets?.length===1) text=text.replace('〔@群成员〕','');
   return text.replace(/<@!?[a-zA-Z0-9_-]+>/g,'').replace(/\s+/gu,'')
     .replace(/[。！!]+$/u,'').replace(/^(?:请|麻烦|帮我|帮忙)+/u,'');
 }
 const refreshCommand=/^\/?(?:(?:刷新|更新|重建|重新生成)(?:一下)?(?:我的?|自己的?)?(?:成员|个人)?画像|画像(?:刷新|更新)|profile(?:refresh)?)$/iu;
-export function isProfileCommand(text:string) {
-  const request=profileRequest(text);
+export function isProfileCommand(text:string,targets?:readonly string[]) {
+  const request=profileRequest(text,targets);
   // Reserve management requests, never unrelated sentences about portraits.
   return refreshCommand.test(request) ||
     /^\/?(?:(?:刷新|更新|重建|重新生成|生成|修改|纠正|删除|清除)(?:一下)?(?:我的?|自己的?)?(?:成员|个人)?(?:画像|个人档案)|画像(?:重建|删除|纠正))$/u.test(request) ||
     /^(?:记住|记一下|忘掉|忘记)(?:我的?)?(?:个人档案|画像)|^忘记我$/u.test(request);
 }
 export function refreshTarget(m:Message,sender?:QQSender) {
-  if(!/^qq:[^:]+:group:/.test(m.groupId) || (sender?.role!=='admin' && sender?.role!=='owner') ||
+  if(!/^(?:qq:[^:]+|ob11:\d+):group:/.test(m.groupId) || (sender?.role!=='admin' && sender?.role!=='owner') ||
     m.embedded?.length || m.clipped || sender.refs?.parent || sender.ambiguousTarget || m.replyToId || m.unresolvedQuote)return;
-  const clean=profileRequest(m.text);
+  const clean=profileRequest(m.text,sender.targets);
   const targets=sender.targets??[];
   if(targets.length>1 || /<@all>|@/i.test(clean))return;
   if(!refreshCommand.test(clean))return;
@@ -120,7 +121,7 @@ export class ProfileManager {
 
   // Caller has already checked conversation read permission and event deduplication.
   accept(m:Message,sender?:QQSender,now=Date.now()) {
-    const command=isProfileCommand(m.text);
+    const command=isProfileCommand(m.text,sender?.targets);
     try {
       const store=this.store(m.groupId);
       if(!store)return command;
@@ -291,7 +292,7 @@ export class ProfileManager {
       const task=this.scheduled;
       if (task?.group===group && changed?.includes(task.key)) task.host.background.cancel(task.id);
       if (changed?.length) this.hooks.changed();
-    } catch {this.warn();}
+    } catch {this.warn();return false;}
   }
 
   private kick(){setImmediate(()=>this.tick()).unref();}

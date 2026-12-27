@@ -8,7 +8,7 @@ const features={
     roles:{vision:'图片摘要',detail:'原图补查',draw:'普通绘图'},tasks:['image','detail'],
     tools:['inspect_image','draw','reply_sticker'],settings:['drawing','comfy','originals'],related:['draw','绘图授权']},
   speech:{name:'语音',icon:'mic',title:'语音收发',description:'收到语音时转写为文字。发送语音时由本机合成服务朗读回复。',
-    roles:{stt:'听语音 · STT',main:'回复决策'},tasks:['audio'],tools:['reply_voice'],settings:['voice']},
+    roles:{stt:'转写插件的模型',main:'回复决策'},tasks:['audio'],tools:['reply_voice'],settings:['voice']},
   web:{name:'联网与卡片',icon:'globe',title:'搜索、网页与分享链接',description:'主模型决定何时搜索。联网模型负责查找和归纳。',
     roles:{web:'联网检索'},tasks:['card'],tools:['web_research','parse_share_card'],settings:['search']},
   files:{name:'文档',icon:'layers',title:'附件读取与文件生成',description:'只有当前会话中本人提供的文件可以读取。生成的文件仅能发回原会话。',
@@ -22,7 +22,7 @@ const features={
 const port=['本机端口',1,65535];
 const editors={
   voice:['发送语音 · TTS','服务须运行在 127.0.0.1。修改默认协议后，工具供应方选择“默认”即可跟随。',{
-    enabled:['启用本机语音合成','check'],provider:['默认协议',['qwen3-tts','openai-compatible']],port,
+    enabled:['启用本机语音合成','check'],provider:['默认协议',[]],port,
     voice:['音色 ID','text'],model:['兼容接口模型','text'],timeoutSeconds:['合成超时（秒）',1,180],
   }],
   search:['SearXNG','启用后可在工具的执行服务中选择 SearXNG。本机服务需要开启 JSON 输出。',{
@@ -76,6 +76,7 @@ function editor(id,act) {
   form.append(head,element('p',hint,'hint'),fields,actions);
   $('featureEditors').append(form);
   let current,signature,dirty=false;
+  const protocol=()=>current.protocols?.find(p=>p.id===controls.provider.value);
   function show(){
     dirty=false;
     signature=current.version;
@@ -83,15 +84,20 @@ function editor(id,act) {
     status.textContent=current.invalid?'本机配置无效':current.pending?'等待重启':current.restart?'重启后生效':'即时生效';
     save.disabled=reset.disabled=true;
     if(current.invalid) return;
+    if (id==='voice') {
+      const protocols=current.protocols??[{id:current.values.provider}];
+      controls.provider.replaceChildren(...protocols.map(p=>element('option',p.id)));
+    }
     for(const [name,input] of Object.entries(controls)) {
       if(input.type==='checkbox') input.checked=current.values[name];
       else input.value=String(current.values[name]??'');
     }
     if (id==='voice') {
-      controls.model.disabled=controls.provider.value==='qwen3-tts';
+      controls.model.disabled=!protocol()?.usesModel;
       controls.provider.onchange=()=>{
+        controls.model.disabled=!protocol()?.usesModel;
         const saved=current.profiles?.[controls.provider.value];
-        controls.port.value=String(saved?.port ?? (controls.provider.value==='qwen3-tts'?8091:8000));
+        controls.port.value=String(saved?.port ?? protocol()?.defaultPort ?? '');
         controls.voice.value=saved?.voice??'';
         controls.model.value=saved?.model??'';
       };
@@ -99,7 +105,7 @@ function editor(id,act) {
   }
   reset.onclick=show;
   form.oninput=form.onchange=()=>{
-    if (id==='voice') controls.model.disabled=controls.provider.value==='qwen3-tts';
+    if (id==='voice') controls.model.disabled=!protocol()?.usesModel;
     dirty=true;
     reset.disabled=false;
     save.disabled=current.version!==signature;
@@ -179,6 +185,7 @@ export function featurePage(client,pi,tools,content) {
     $('cacheBox').hidden=!cached;
     $('pluginGrid').classList.toggle('single',!cached);
     for(const id of ['originalStats','serviceAdd','pluginHint']) $(id).hidden=active!=='images';
+    if (data.contentSettings?.canAddImageService===false) $('serviceAdd').hidden=true;
     $('audioNotice').hidden=active!=='speech';
     $('pluginsActive').textContent=tasks.filter(k=>data.contentSettings?.resolvers[k]).length+' / '+tasks.length+' 已开启';
     const known=new Set(Object.values(features).flatMap(f=>f.tools));

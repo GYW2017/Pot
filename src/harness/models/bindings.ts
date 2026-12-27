@@ -185,7 +185,8 @@ export function bindTool(engine: {readonly bindings:ModelBindings; readonly rout
     const info = current.selected(role);
     return next.provider === target.provider && next.model === target.model &&
       current.provider(next.provider) === provider && next.reasoning === target.reasoning &&
-      (role === 'draw' ? !!info?.imageGeneration : selected?.search === info?.search);
+      (role === 'draw' ? !!info?.imageGeneration && selected?.drawingPlugin===info.drawingPlugin :
+        selected?.search === info?.search && selected?.searchPlugin===info?.searchPlugin);
   };
   const available = () => matches(engine.bindings) && engine.bindings.roleReady(role);
   const acquire = (signal:AbortSignal) => {

@@ -412,7 +412,7 @@ function renderAssignments(){
     source.id=label.htmlFor;
     source.setAttribute('aria-label',agentNames[role]+'提供商');
     const parent=inheritFrom[role];
-    const follow=role==='stt'?'Astra 默认':'跟随'+(parent?agentNames[parent]:' Pi 默认');
+    const follow=role==='stt'?'转写插件默认':'跟随'+(parent?agentNames[parent]:' Pi 默认');
     source.append(option('',follow));
     const groups=providers.filter(g=>choices(role,g).length);
     for(const g of groups)source.append(option(g.id,g.name));

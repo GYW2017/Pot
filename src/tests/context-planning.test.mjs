@@ -393,3 +393,11 @@ test('slow rooms keep recent background beyond two minutes but still discard old
   await turn(message('ask2','现在呢'));
   assert.equal(requests.at(-1).data.recentAmbient,undefined);
 });
+
+test('promoting a negative gate decision preserves the focused requester and delivery target',async t=>{
+  const {turn,requests,sent}=setup(t,({role})=>role==='interest'?
+    {reply:false,reason:'直接请求',interestScore:9,focus:[0]}:{text:'reply'});
+  await turn(message('71','你觉得呢'),message('72','去吃饭了',{userId:'bob'}));
+  assert.deepEqual(requests.filter(r=>r.role==='main').map(r=>r.data.triggerIds),[['71']]);
+  assert.deepEqual(sent.map(r=>r.replyToId),['71']);
+});

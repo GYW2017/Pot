@@ -136,6 +136,22 @@ export class ModelContexts {
     this.timer ??= setTimeout(() => { void this.flush(); }, delay).unref();
   }
 
+  private readonly revisions=new WeakMap<GateHistory,number>();
+
+  // Invalidate the on-disk prefix before acknowledging archive cleanup.
+  // Pending asynchronous writers must not rename a pre-recall snapshot back.
+  invalidateSaved(group:string) {
+    for (const role of ['interest','main']) {
+      const id=hash(JSON.stringify([group,role]));
+      const history=this.active.get(id);
+      if (history) {
+        this.revisions.set(history,(this.revisions.get(history)??0)+1);
+        if (this.key) this.schedule(id,0);
+      }
+      rmSync(this.path(id),{force:true});
+    }
+  }
+
   forget(group: string) {
     for (const role of ['interest','main','mention']) {
       const id = hash(JSON.stringify([group,role]));
@@ -156,6 +172,7 @@ export class ModelContexts {
       for (const id of ids) {
         const history = this.active.get(id);
         if (!history || !this.key) continue;
+        const version=this.revisions.get(history);
         const file = this.path(id);
         const tmp = file+'.'+randomUUID()+'.tmp';
         try {
@@ -167,7 +184,7 @@ export class ModelContexts {
           const encrypted = Buffer.concat([cipher.update(plain),cipher.final()]);
           await writeFile(tmp,Buffer.concat([iv,cipher.getAuthTag(),encrypted]),{flag:'wx',mode:0o600});
           // A permission change during write must never resurrect a deleted conversation.
-          if (this.active.get(id) === history) renameSync(tmp,file);
+          if (this.active.get(id) === history && version===this.revisions.get(history)) renameSync(tmp,file);
         } catch {
           this.warning = writeWarning;
           if (this.active.get(id) === history) {

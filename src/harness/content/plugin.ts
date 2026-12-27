@@ -6,8 +6,9 @@ import type { InputFormat } from '../../shared/documents.js';
 import type { PageFetch } from '../../shared/web-contract.js';
 import type { AudioAnalysisProvider } from '../../shared/audio.js';
 
-export type VisionModels = Pick<ModelRouter,'ready'|'roleReady'|'visionSession'|
-  'describeImage'|'inspectImage'|'inspectAlbum'|'transcribe'>;
+export type VisionModels=Pick<ModelRouter,'visionSession'|'visionFor'|'describeImage'|'inspectImage'|'inspectAlbum'>;
+export type SpeechModels=Pick<ModelRouter,'transcribe'>;
+export type ContentModels=VisionModels & SpeechModels & Pick<ModelRouter,'ready'|'roleReady'|'agentModels'>;
 export type ImageSource = {digest:string; read:()=>Promise<Buffer>};
 export type PublicCard={site:string;url:string;title?:string;author?:string;description?:string;durationSeconds?:number};
 export type Senders=Record<'image'|'audio'|'document',(data:Buffer,signal:AbortSignal)=>Promise<Buffer>>;
@@ -27,7 +28,7 @@ export interface Resolvers {
   card:(url:string,fetch:PageFetch,signal:AbortSignal)=>Promise<PublicCard|undefined>;
   audio:AudioAnalysisProvider;
 }
-export type Services={models?:VisionModels};
+export type Services={models?:ContentModels};
 export type NumericOptions=Record<string,{label:string;min:number;max:number;initial:number}>;
 export type ContentPlugin={
   controls?:NumericOptions;

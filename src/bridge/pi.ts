@@ -3,39 +3,12 @@ import { createModels, getSupportedThinkingLevels } from '@earendil-works/pi-ai/
 import { deepseekProvider } from '@earendil-works/pi-ai/providers/deepseek';
 import { openaiProvider } from '@earendil-works/pi-ai/providers/openai';
 import type { Context, Model, ModelThinkingLevel } from '@earendil-works/pi-ai';
-import { gifInfo, imageLimit, readImage } from './image-file.js';
-import { motionFrames } from './gif.js';
-import { SearchSources } from './search.js';
+import { encodeImages } from './pi-vision.js';
+import { reportsCache,reportedReasoning } from './provider-usage.js';
+import { searchAdapter } from './search.js';
 import type { loadPiSettings } from './pi-settings.js';
 import { agentRole,toolCallSchema,BridgeError,piTargetFor,type Completion,type Provider,type TokenUsage } from './protocol.js';
 import { interruptedTransport, ProviderAttempt } from './provider-error.js';
-
-// Pi normalizes omitted counters to zero. Look only for field presence, never retain stream data.
-export function reportsCache(event: unknown) {
-  if (!event || typeof event !== 'object') return false;
-  const container = 'response' in event ? event.response : event;
-  if (!container || typeof container !== 'object' || !('usage' in container)) return false;
-  const usage = container.usage;
-  if (!usage || typeof usage !== 'object') return false;
-  if ('prompt_cache_hit_tokens' in usage && typeof usage.prompt_cache_hit_tokens === 'number') return true;
-  if ('cached_tokens' in usage && typeof usage.cached_tokens === 'number') return true;
-  const details = 'input_tokens_details' in usage ? usage.input_tokens_details :
-    'prompt_tokens_details' in usage ? usage.prompt_tokens_details : undefined;
-  return !!details && typeof details === 'object' && 'cached_tokens' in details && typeof details.cached_tokens === 'number';
-}
-
-// Pi normalizes absent counters to zero on some Responses providers.
-function reportedReasoning(event:unknown) {
-  if (!event || typeof event!=='object') return;
-  const container='response' in event ? event.response : event;
-  if (!container || typeof container!=='object' || !('usage' in container)) return;
-  const usage=container.usage;
-  if (!usage || typeof usage!=='object') return;
-  const details='output_tokens_details' in usage ? usage.output_tokens_details :
-    'completion_tokens_details' in usage ? usage.completion_tokens_details : undefined;
-  if (details && typeof details==='object' && 'reasoning_tokens' in details &&
-      typeof details.reasoning_tokens==='number') return details.reasoning_tokens;
-}
 
 function levelName(level: ModelThinkingLevel) {
   return level === 'off' ? 'none' : level;
@@ -78,15 +51,6 @@ function contextFor(request: Completion, model: Model<string>): Context {
   };
 }
 
-function originalDetail(payload: unknown) {
-  const body = payload as { messages?: { content: unknown }[] };
-  const blocks = body.messages?.at(-1)?.content;
-  const images = Array.isArray(blocks) ? blocks.filter(block => block.type === 'image_url') : [];
-  if (!images.length) throw new Error('Missing original image.');
-  for (const block of images) block.image_url.detail = 'original';
-  return payload;
-}
-
 function legacyModels(){
   const models=createModels();
   models.setProvider(deepseekProvider());
@@ -111,14 +75,13 @@ export function createPi(enabled: { deepseek: boolean; openai: boolean }, imageC
   async function complete(request: Completion, signal: AbortSignal, progress?:()=>void) {
     const {provider}=request;
     const chosen=native && piTargetFor(native.selection,request.role??'main');
-    const search = request.webSearch ? new SearchSources() : undefined;
-    if (search && (request.role!=='web' || !chosen?.search || provider!=='openai-codex' ||
-        request.imageSha256 || request.jsonObject)) {
-      throw new BridgeError('DISABLED','Hosted search is restricted to the web agent.');
-    }
     const reasoning=chosen?.reasoning??request.reasoning;
     const model = models.getModel(provider, request.model);
     if (!model) throw new BridgeError('UNKNOWN_MODEL', 'Model not found in the Pi catalog.');
+    const adapter=request.webSearch ? searchAdapter(model) : undefined;
+    const search=adapter?.mode==='hosted' ? adapter.create() : undefined;
+    if (request.webSearch && (!search || request.role!=='web' || !chosen?.search || request.imageSha256 || request.jsonObject))
+      throw new BridgeError('DISABLED','Hosted search is restricted to the web agent.');
     if(chosen){
       if(provider!==chosen.provider || model.id!==chosen.model)
         throw new BridgeError('DISABLED','Use the Pi model selected for this role.');
@@ -159,37 +122,13 @@ export function createPi(enabled: { deepseek: boolean; openai: boolean }, imageC
         tailTools=true;
       } else context.tools=tools;
     }
-    let samples: number | undefined;
-    if (request.imageSha256) {
-      const current = request.messages[0];
-      if (!imageCache || (!native && (provider !== 'deepseek' || model.id !== 'deepseek-flash')) ||
-          !model.input.includes('image') || request.messages.length !== 1 || current?.role !== 'user') {
-        throw new BridgeError('IMAGE_DISABLED', 'Image processing requires an isolated recognition request.');
-      }
-      const files = Array.isArray(request.imageSha256) ? request.imageSha256 : [request.imageSha256];
-      const images: { type:'image'; mimeType:string; data:string }[] = [];
-      let total = 0;
-      let text = current.content;
-      for (const digest of files) {
-        signal.throwIfAborted();
-        const { bytes, mimeType } = await readImage(imageCache, digest, request.captionId);
-        total += bytes.length;
-        if (total > imageLimit) throw new BridgeError('IMAGE_LIMIT', 'Image batch too large.');
-        images.push({ type:'image', mimeType, data:bytes.toString('base64') });
-        // In an album, each block must correspond to exactly one source image.
-        if (files.length === 1 && mimeType === 'image/gif' && (gifInfo(bytes)?.frames ?? 0) > 1) {
-          const extra = await motionFrames(bytes,signal);
-          if (extra.length) text += ' 第一张是原始 GIF，后面是同一动图按时间顺序的采样帧。重点说明前后变化、关键动作及可能表达的聊天语气，不要只讲第一帧或逐张罗列。';
-          for (const frame of extra) images.push({type:'image', mimeType:'image/png', data:frame.toString('base64')});
-        }
-      }
+    const encoded=request.imageSha256 ? await encodeImages(request,model,!!native,imageCache,signal) : undefined;
+    const samples=encoded?.samples;
+    if (encoded) {
       signal.throwIfAborted();
-      samples = images.length;
-      const question={type:'text' as const,text};
       if (vision) context = recognition.pop() ?? {messages:[]};
       context.systemPrompt = request.system;
-      context.messages[0] = { role:'user', timestamp: Date.now(),
-        content:provider==='openai-codex' && request.role==='detail' ? [...images,question] : [question,...images] };
+      context.messages[0] = {role:'user',timestamp:Date.now(),content:encoded.content};
     }
     const started = performance.now();
     let cacheReported = false;
@@ -207,11 +146,7 @@ export function createPi(enabled: { deepseek: boolean; openai: boolean }, imageC
         onPayload: speech ?? (request.tools && provider==='openai-codex' ? payload => {
           declaredTools = declarations(payload, request.tools!);
           return payload;
-        } : search ? payload=>Object.assign(payload as object,{
-          tools:[{type:'web_search',external_web_access:true}],
-          include:['reasoning.encrypted_content','web_search_call.action.sources'],
-          tool_choice:'auto',parallel_tool_calls:false,
-        }) : request.imageSha256 && provider==='deepseek' ? originalDetail : request.jsonObject ? payload =>
+        } : search ? payload=>search.payload(payload) : encoded ? encoded.payload : request.jsonObject ? payload =>
           Object.assign(payload as object,{response_format:{type:'json_object'}}) : undefined),
         signal,
         maxTokens: request.maxTokens,

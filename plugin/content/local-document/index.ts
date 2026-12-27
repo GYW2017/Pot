@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { definePlugin } from '../../../harness/content/plugin.js';
-import { extractDocumentText } from '../../../harness/documents/extract.js';
+import { extractDocumentText } from './extract.js';
 
 export default definePlugin('local-document',z.strictObject({
   maxChars:z.int().min(1024).max(131072).default(131072),

@@ -22,6 +22,7 @@ export function showScheduledTasks(state, { scopeTitle }) {
         : '这里只显示当前可回复会话的任务状态。');
   const status = {
     waiting: '等待执行',
+    needs_confirmation: '已暂停，需原创建者重新指定时间和内容',
     running: '执行中',
     retrying: '发送前暂时失败，等待重试',
     sent: '已发送',

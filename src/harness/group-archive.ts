@@ -144,8 +144,8 @@ class RoomLog {
     return Number(this.db.prepare('SELECT high FROM archive_cursor WHERE singleton=1').get()!.high);
   }
 
-  withdraw(id:string) {
-    return recordWithdrawal(this.db,id);
+  withdraw(id:string,owner?:string) {
+    return recordWithdrawal(this.db,id,owner);
   }
 
   cutoff() {
@@ -261,7 +261,62 @@ class RoomLog {
 // The archive never feeds a received event back into the live chat pipeline.
 export class GroupArchive {
   private readonly rooms = new Map<string, RoomLog>();
-  onHidden?: (group:string, sources:readonly string[])=>void;
+  // A consumer acknowledges only after all its durable invalidations succeed.
+  onHidden?: (group:string,sources:readonly string[],owner?:string)=>boolean|void;
+  onReplayBlocked?: (group:string,blocked:boolean)=>void;
+  private readonly blocked=new Set<string>();
+  private replayTimer?:NodeJS.Timeout;
+
+  private replayState(group:string,blocked:boolean) {
+    if (blocked!==this.blocked.has(group)) {
+      if (blocked) this.blocked.add(group);
+      else this.blocked.delete(group);
+      this.onReplayBlocked?.(group,blocked);
+    }
+    if (blocked && !this.replayTimer) {
+      this.replayTimer=setTimeout(()=>{
+        this.replayTimer=undefined;
+        for (const group of this.blocked) if (this.allowed(group)) this.replay(group);
+      },30000).unref();
+    }
+  }
+
+  // Replay is also called before a live group can bind timers after a restart.
+  replay(group:string) {
+    if (!this.onHidden || !isGroup(group) || !this.allowed(group)) return true;
+    try {
+      if (!this.rooms.has(group) && !existsSync(join(this.root,'groups',digest(group),'messages.sqlite'))) {
+        this.replayState(group,false);
+        return true;
+      }
+      const room=this.room(group);
+      const read=room.db.prepare('SELECT id,owner FROM pending_revocations LIMIT 256');
+      const ack=room.db.prepare('DELETE FROM pending_revocations WHERE id IN (SELECT value FROM json_each(?))');
+      for (;;) {
+        const rows=read.all();
+        if (!rows.length) break;
+        const batches=new Map<string,string[]>();
+        for (const {id,owner} of rows) {
+          const key=String(owner??'');
+          const list=batches.get(key)??[];
+          list.push(String(id));
+          batches.set(key,list);
+        }
+        this.invalidate(group);
+        for (const [owner,ids] of batches) {
+          const result=this.onHidden(group,ids,owner||undefined);
+          if (result!==undefined && result!==true) throw Error('Revocation not acknowledged');
+          ack.run(JSON.stringify(ids));
+        }
+      }
+      this.replayState(group,false);
+      return true;
+    } catch {
+      this.replayState(group,true);
+      this.failure();
+      return false;
+    }
+  }
   private warned = false;
   private readonly searches = new Map<string, Set<AbortController>>();
 
@@ -353,19 +408,18 @@ export class GroupArchive {
     } catch { this.failure(); }
   }
 
-  withdraw(group:string,messageId:string) {
+  withdraw(group:string,messageId:string,user?:string) {
     if (!isGroup(group) || !this.allowed(group)) return;
     this.invalidate(group);
     try {
       const room=this.room(group);
       const root=scoped(group,messageId);
-      const removed=room.withdraw(root);
-      // The root is withdrawn through its owner-checked handler. Descendants
-      // may have different authors and only scoped IDs survive a restart.
-      const descendants=removed.filter(id=>id!==root);
-      if (descendants.length) this.onHidden?.(group,descendants);
+      const removed=room.withdraw(root,user ? scoped(group,user) : undefined);
+      // Include the root even if only a receipt exists. Its owner is
+      // checked separately from descendants belonging to other authors.
+      const applied=this.replay(group);
       room.refreshMarkdown(room.cutoff());
-      return new Set(descendants);
+      return applied && this.onHidden ? new Set([root,...removed]) : undefined;
     } catch { this.failure(); }
   }
 
@@ -462,7 +516,7 @@ export class GroupArchive {
       this.warned = false;
       if (Array.isArray(inserted)) {
         this.invalidate(entry.group);
-        try { this.onHidden?.(entry.group,inserted); } catch { this.failure(); }
+        this.replay(entry.group);
         try { room.refreshMarkdown(room.cutoff()); } catch { this.failure(); }
         return 'hidden' as const;
       }
@@ -531,6 +585,7 @@ export class GroupArchive {
     if (parseCommand(m)) return !this.recalled(m.groupId,m.id);
     const media: Media[] = (m.attachments ?? []).map(a => ({id:a.id, kind:a.kind, quoted:a.quoted}));
     if (m.embedded?.some(e => e.kind === 'forward')) media.push({id:'forward', kind:'forward'});
+    if (audience==='model' && this.blocked.has(m.groupId) && !this.replay(m.groupId)) return false;
     const stored=this.write({
       group:m.groupId, id:m.id, sender:scoped(m.groupId,m.userId), at:m.timestamp ?? Date.now(),
       text:displayText(m), mentioned:m.mentionedBot, clipped:m.clipped, reply:m.replyToId,
@@ -575,6 +630,8 @@ export class GroupArchive {
 
   close(group?: string) {
     if (group === undefined) {
+      clearTimeout(this.replayTimer);
+      this.replayTimer=undefined;
       for (const id of this.rooms.keys()) this.close(id);
       return;
     }

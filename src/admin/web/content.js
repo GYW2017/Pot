@@ -1,9 +1,7 @@
 import { $,element,notice } from './dom.js';
 
 const names={image:'图片摘要',detail:'原图补查',audio:'语音转写',document:'文档提取',card:'分享卡片'};
-const labels={'pi-vision':'Pi 视觉模型','pi-stt':'Pi 语音模型','local-document':'本机文档解析','share-card':'公开分享链接','http-vision':'HTTP 图像服务','standard-media':'标准媒体','compatible-image':'兼容图片编码'};
 const defaults={image:168,detail:168,audio:24};
-const roles={image:'vision',detail:'detail',audio:'stt'};
 
 function button(text,handler,style='outline') {
   const node=element('button',text,style);
@@ -104,8 +102,8 @@ export function contentPanel({act}) {
       document:'只允许发送本会话生成的文件。关闭后仍可读取收到的附件。',
     }[kind];
     sender.replaceChildren(...['',...latest.senderChoices[kind]].map(id=>{
-      const plugin=latest.services?.find(s=>s.id===id)?.plugin;
-      const option=element('option',id?(labels[plugin]??id)+' · '+id:'关闭发送');
+      const service=latest.services?.find(s=>s.id===id);
+      const option=element('option',id?(service?.label??service?.plugin??id)+' · '+id:'关闭发送');
       option.value=id;
       return option;
     }));
@@ -146,7 +144,7 @@ export function contentPanel({act}) {
       const active=s.tasks.filter(k=>latest.resolvers[k]===s.id);
       const sending=(s.sends??[]).filter(k=>latest.senders?.[k]===s.id);
       const timeout=s.timeoutSeconds?' · '+s.timeoutSeconds+' 秒超时':'';
-      copy.append(element('b',s.id+' · '+(labels[s.plugin] ?? s.plugin)),
+      copy.append(element('b',s.id+' · '+(s.label ?? s.plugin)),
         element('small',[...s.tasks.map(k=>names[k]),...(s.sends??[]).map(k=>({audio:'发送语音',document:'发送文件',image:'发送图片'})[k])].join('、')+timeout));
       row.append(copy,element('span',active.length && sending.length?'收发使用中':sending.length?'用于发送':active.length?'用于解析':'未使用',active.length||sending.length?'chip':'muted'));
       if (s.controls?.length) {
@@ -176,7 +174,7 @@ export function contentPanel({act}) {
         };
         row.append(form);
       }
-      if (s.plugin==='http-vision') {
+      if (s.editor==='http-image') {
         const actions=element('div','','actions');
         const remove=button('删除',()=>{
           if (confirm('确认移除服务 '+s.id+'？已缓存的解析结果会保留。')) void commit({id:s.id,action:'remove'});
@@ -201,11 +199,11 @@ export function contentPanel({act}) {
     $('pluginsActive').textContent=visible.filter(k=>latest.resolvers[k]).length+' / '+visible.length+' 已开启';
     for (const {kind,select,hint} of fields) {
       const service=latest.services?.find(s=>s.id===select.value);
-      const model=state.agentModels?.[roles[kind]];
-      let message=kind==='card'?'B 站视频与 X 帖子':kind==='document'?'文本、PDF、DOCX':'';
-      if (service?.plugin==='http-vision') message='HTTP · '+service.timeoutSeconds+' 秒超时';
+      const model=state.agentModels?.[service?.roles?.[kind]];
+      let message=service?.hint??'';
+      if (service?.editor==='http-image') message='HTTP · '+service.timeoutSeconds+' 秒超时';
       else if (model) message=model.model+' · '+model.reasoning;
-      if (kind==='audio' && !message) message='gpt-6.3-astra · low';
+      if (kind==='audio' && !message) message=service?.label ?? '请选择转写插件';
       if (!select.value) message=kind==='audio'?'已关闭 · '+message:'已关闭';
       else if (select.value!==latest.resolvers[kind]) message='待保存 · '+message;
       else if (kind==='audio' && !latest.audioReady) message='未就绪 · '+message;
@@ -220,8 +218,8 @@ export function contentPanel({act}) {
     for (const {kind,select} of fields) {
       const ids=latest.choices[kind]??[];
       select.replaceChildren(...['',...ids].map(id=>{
-        const plugin=latest.services?.find(s=>s.id===id)?.plugin;
-        const opt=element('option',id? (labels[plugin] ? labels[plugin]+' · '+id : id) : '关闭');
+        const service=latest.services?.find(s=>s.id===id);
+        const opt=element('option',id? (service?.label ? service.label+' · '+id : id) : '关闭');
         opt.value=id;
         return opt;
       }));
@@ -279,9 +277,9 @@ export function contentPanel({act}) {
     const resolvers=Object.fromEntries(fields.map(({kind,select})=>[kind,select.value || null]));
     const cacheHours=Object.fromEntries(timers.map(({kind,input})=>[kind,Number(input.value)]));
     const external=fields.some(({kind,select})=>select.value!==latest.resolvers[kind] &&
-      latest.services?.some(s=>s.id===select.value && s.plugin==='http-vision'));
+      latest.services?.some(s=>s.id===select.value && s.editor==='http-image'));
     if (external && !confirm('将向选定的 HTTP 服务发送图片或补查问题。确认信任该服务？')) return;
-    if (resolvers.audio && !latest.resolvers.audio && !confirm('允许将已授权回复的 QQ 会话中的语音发给所选转写服务？')) return;
+    if (resolvers.audio && resolvers.audio!==latest.resolvers.audio && !confirm('允许将已授权回复的 QQ 会话中的语音发给所选转写服务？')) return;
     if (timers.some(f=>cacheHours[f.kind]<latest.cacheHours[f.kind]) && !confirm('缩短闲置时间会立即清除超期缓存，确认保存？')) return;
     return update('content-settings',{version,resolvers,cacheHours});
   };

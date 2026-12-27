@@ -96,10 +96,10 @@ export function backgroundFor(gate:GateHistory|undefined,main:GateHistory|undefi
   const known=main?.retainedIds();
   const byId=new Map(context.map(row=>[row.id,row]));
   // Reserve explicit roots first, even if the first root has a long chain.
-  const pinned=new Set([...direct].slice(-8));
+  const pinned=new Set(direct);
   for (const root of roots) {
     let id:string|undefined=root;
-    for(let depth=0;depth<4 && id && pinned.size<8;depth++) {
+    for(let depth=0;depth<4 && id && pinned.size<direct.size+8;depth++) {
       pinned.add(id);
       id=byId.get(id)?.replyToId;
     }

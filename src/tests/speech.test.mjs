@@ -56,10 +56,10 @@ test('QQ SILK through a real Pi child emits one isolated Astra low audio item an
 
 test('the speech frame excludes sessions, tools, images, unrelated roles and oversized audio',()=>{
   const frame={id:'one',method:'complete'};
-  const params={role:'stt',provider:'openai-codex',model:'gpt-6.3-astra',reasoning:'low',audioPcm:'AAE=',
+  const params={role:'stt',audioPlugin:'chatgpt-stt',provider:'openai-codex',model:'gpt-6.3-astra',reasoning:'low',audioPcm:'AAE=',
     messages:[{role:'user',content:'transcribe'}]};
   assert.ok(requestSchema.safeParse({...frame,params}).success);
-  for (const patch of [{role:'main'},{audioPcm:undefined},{sessionId:crypto.randomUUID()},{imageSha256:'a'.repeat(64)},
+  for (const patch of [{role:'main'},{audioPlugin:undefined},{audioPcm:undefined},{sessionId:crypto.randomUUID()},{imageSha256:'a'.repeat(64)},
     {messages:[...params.messages,...params.messages]},{webSearch:true},{audioPcm:'a'.repeat(2560004)}])
     assert.equal(requestSchema.safeParse({...frame,params:{...params,...patch}}).success,false);
 });
@@ -155,4 +155,31 @@ test('duration rules apply before cached transcripts and a refusal does not refr
   assert.equal(calls,1);
   registry.prepare(enabled)();
   assert.equal(await run(),'语音转写：2');
+});
+
+test('legacy STT instances keep options, require an explicit adapter and cannot authorize audio delivery',async()=>{
+  const {upgradeContent}=await import('../../bin/harness/content/config.js');
+  const {withSpeech}=await import('../../bin/bridge/pi-speech.js');
+  const migrated=upgradeContent({...enabled,providers:{custom:{plugin:'pi-stt',options:{maxSeconds:12}}},
+    resolvers:{image:null,detail:null,card:null,document:null,audio:'custom'},
+    senders:{audio:null,image:null,document:null}});
+  assert.deepEqual(migrated.providers.custom,{plugin:'chatgpt-stt',options:{maxSeconds:12}});
+  assert.equal(migrated.resolvers.audio,'custom');
+  assert.deepEqual(upgradeContent(migrated),migrated);
+  const target={provider:'openai-codex',model:'other'};
+  const models={roleReady:()=>true,agentModels:{stt:target},transcribe:()=>assert.fail('wrong model')};
+  const registry=new ContentRegistry(models,migrated);
+  assert.equal(registry.sender('audio'),undefined);
+  assert.equal(registry.get('audio').supports('audio/pcm','transcribe'),false);
+  target.model='gpt-6.3-astra';
+  assert.ok(registry.get('audio').supports('audio/pcm','transcribe'));
+  assert.ok(!registry.get('audio').accepts({data:Buffer.alloc(13*32000)}));
+  const req={role:'stt',audioPcm:'AAE=',messages:[{role:'user',content:'transcribe'}]};
+  const model={provider:target.provider,id:target.model,api:'openai-codex-responses',baseUrl:'https://chatgpt.com/backend-api'};
+  for (const audioPlugin of [undefined,'pi-stt','missing','pi-vision'])
+    assert.throws(()=>withSpeech({...req,audioPlugin},model,true),{code:'DISABLED'});
+  for (const change of [{id:'other'},{provider:'other'},{baseUrl:'https://untrusted.invalid'}])
+    assert.throws(()=>withSpeech({...req,audioPlugin:'chatgpt-stt'},{...model,...change},true),{code:'DISABLED'});
+  assert.equal(new ContentRegistry(models).get('audio'),undefined);
+  assert.equal(typeof new ContentRegistry(models).sender('audio'),'function');
 });

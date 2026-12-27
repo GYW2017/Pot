@@ -1,22 +1,32 @@
 import http from 'node:http';
 import https from 'node:https';
 import { inputBytes } from '../../shared/documents.js';
-import { qqAgent } from '../../network/qq.js';
+import { qqAgent, qqProxy } from '../../network/qq.js';
 
 type Open=(url:URL,signal:AbortSignal)=>Promise<import('node:http').IncomingMessage>;
 
 export function fileUrl(raw:unknown) {
   if (typeof raw!=='string' || raw.length>8192 || !URL.canParse(raw)) throw new Error('ONEBOT_FILE_URL');
   const url=new URL(raw);
-  if (!['http:','https:'].includes(url.protocol) || url.username || url.password || url.port ||
+  if (!['http:','https:'].includes(url.protocol) || url.username || url.password || url.port || url.hash ||
       !/(?:^|\.)ftn\.qq\.com$/i.test(url.hostname)) throw new Error('ONEBOT_FILE_URL');
   return url;
 }
 
 function open(url:URL,signal:AbortSignal) {
   return new Promise<import('node:http').IncomingMessage>((resolve,reject)=>{
-    const get=url.protocol==='https:' ? https.get : http.get;
-    const request=get(url,{agent:qqAgent(url.href),signal,headers:{'Accept-Encoding':'identity'}},resolve);
+    // The general QQ agent enforces TLS. Only previously validated FTN
+    // capabilities may use plaintext HTTP, including over a configured proxy.
+    const headers={'Accept-Encoding':'identity',Host:url.host};
+    const proxy=url.protocol==='http:' && qqProxy!=='direct' ? new URL(qqProxy) : undefined;
+    const client=(proxy??url).protocol==='https:' ? https : http;
+    const options={keepAlive:false,proxyEnv:{}};
+    const request=url.protocol==='https:'
+      ? https.get(url,{agent:qqAgent(url.href),signal,headers},resolve)
+      : client.get(proxy??url,{
+          agent:new client.Agent(options),signal,headers,
+          ...(proxy && {path:url.href}),
+        },resolve);
     request.on('error',reject);
   });
 }
