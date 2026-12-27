@@ -1,11 +1,12 @@
-import { requiresAnswer, interestDecision } from '../topic-interest.js';
+import { requiresAnswer, interestDecision, reasons } from '../topic-interest.js';
 import type { TurnData } from '../turn-data.js';
 import { z } from 'zod';
 import { BridgeError } from '../../shared/errors.js';
 import { GateOutputError } from '../../shared/model-diagnostics.js';
 import { imageHint } from '../image-query.js';
 
-export { reasons } from '../topic-interest.js';
+export { reasons };
+const compactDecision=z.tuple([z.boolean(),z.enum(reasons),z.int().min(0).max(10)]);
 const hints = z.array(z.int().min(0).max(63)).max(3).optional().catch(undefined);
 const ambientMode = z.enum(['none','recent','extended']);
 export const decisionSchema = z.strictObject({
@@ -72,6 +73,16 @@ function readJson(text: string): unknown {
 export function readDecision(text: string, retries = 0) {
   let value = readJson(text);
   if (value === undefined) throw new GateOutputError('json', retries);
+  // Compact decisions use the same semantics as the named fields. Never
+  // permit a second, conflicting copy of a required field.
+  if (value && typeof value==='object' && 'g' in value) {
+    const {g,...rest}=value;
+    const tuple=compactDecision.safeParse(g);
+    if (!tuple.success || ['reply','reason','interestScore'].some(k=>Object.hasOwn(rest,k)))
+      throw new GateOutputError('compact',retries);
+    const [reply,reason,interestScore]=tuple.data;
+    value={...rest,reply,reason,interestScore};
+  }
   // Older gate prompts sometimes produced a flat ambient hint. Repair
   // only this bounded, read-only setting, never a tool or lookup request.
   if (value && typeof value === 'object' && 'ambient' in value && !('context' in value)) {

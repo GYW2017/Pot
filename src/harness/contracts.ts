@@ -116,7 +116,10 @@ export interface ModelResult {
   toolCall?: import('../shared/tool-contract.js').ToolCall;
   declaredTools?: string[];
   // Local comparison only. The provider's reported cache reads remain authoritative.
-  historyPrefix?: { blocks: number; matched?: number; settingsChanged?: boolean };
+  historyPrefix?: {
+    blocks:number; matched?:number; settingsChanged?:boolean;
+    toolsChanged?:boolean; instructionsChanged?:boolean; tailTools?:boolean;
+  };
   sources?: WebLink[];
   samples?: number;
   usage?: TokenUsage;

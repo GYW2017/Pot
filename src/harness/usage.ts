@@ -1,4 +1,5 @@
 import { existsSync, readFileSync } from 'node:fs';
+import { UsageDiagnostics } from './usage-diagnostics.js';
 import { JsonWriter } from './json-writer.js';
 import { z } from 'zod';
 import { agentRole, modelSchema } from '../shared/model-contract.js';
@@ -14,6 +15,9 @@ const counters = z.object({
   output: count, totalTokens: count,
   retryTokens:count.default(0),retryUncached:count.default(0),
   prefixChecks:count.default(0),prefixChanges:count.default(0),
+  prefixToolChanges:count.default(0),prefixResets:count.default(0),
+  reasoningTokens:count.default(0),splitOutput:count.default(0),splitCalls:count.default(0),
+  overlapSamples:count.default(0),failedMissing:count.default(0),
 });
 const dimensions = z.object({
   role: agentRole,
@@ -39,7 +43,8 @@ type Sample = Row & FailureSample & { time: number; durationMs: number; routing?
 
 function empty(): Counts {
   return { calls: 0, failed: 0, missing: 0, retries:0, uncached: 0, cacheRead: 0, cacheWrite: 0,
-    unclassified: 0, output: 0, totalTokens: 0, retryTokens:0, retryUncached:0, prefixChecks:0, prefixChanges:0 };
+    unclassified: 0, output: 0, totalTokens: 0, retryTokens:0, retryUncached:0, prefixChecks:0, prefixChanges:0,
+    prefixToolChanges:0,prefixResets:0,reasoningTokens:0,splitOutput:0,splitCalls:0,overlapSamples:0,failedMissing:0 };
 }
 
 function increment(dest: Counts, delta: Counts) {
@@ -47,7 +52,7 @@ function increment(dest: Counts, delta: Counts) {
 }
 
 function measure(usage: TokenUsage | undefined, failed: boolean): Counts {
-  const result = { ...empty(), calls: 1, failed: Number(failed) };
+  const result = { ...empty(), calls: 1, failed: Number(failed),overlapSamples:1,failedMissing:Number(!!failed && !usage) };
   if (!usage) return { ...result, missing: 1 };
   const { input, output, cacheRead = 0, cacheWrite = 0 } = usage;
   const split = usage.cacheReported ?? (usage.cacheRead !== undefined);
@@ -56,6 +61,12 @@ function measure(usage: TokenUsage | undefined, failed: boolean): Counts {
   result.cacheRead = cacheRead;
   result.cacheWrite = cacheWrite;
   result.output = output;
+  const reasoning=usage.reasoningTokens;
+  if (reasoning!==undefined && Number.isSafeInteger(reasoning) && reasoning>=0 && reasoning<=output) {
+    result.reasoningTokens=reasoning;
+    result.splitOutput=output;
+    result.splitCalls=1;
+  }
   result.totalTokens = usage.totalTokens || input + output + cacheRead + cacheWrite;
   return result;
 }
@@ -90,11 +101,13 @@ export class UsageMeter {
   private revision = 0;
   get version() { return this.revision; }
   private readonly writer?: JsonWriter;
+  private readonly diagnostics:UsageDiagnostics;
   private readonly session: Row[] = [];
   private readonly recent: Sample[] = [];
   private data: z.infer<typeof stored> = { version: 1, day: dayFormat.format(Date.now()), today: [], all: [] };
   private warning = '';
   constructor(file?: string, changed=()=>{}) {
+    this.diagnostics=new UsageDiagnostics(file && file.replace(/(\.json)?$/i,'.diagnostics.json'),changed);
     if (file && existsSync(file)) {
       try {
         this.data = stored.parse(JSON.parse(readFileSync(file, 'utf8')));
@@ -110,12 +123,13 @@ export class UsageMeter {
     });
   }
 
-  flush() { return this.writer?.flush(); }
+  async flush() { await Promise.all([this.writer?.flush(),this.diagnostics.flush()]); }
 
   rollDay() {
     const current = dayFormat.format(Date.now());
     if (this.data.day === current) return false;
     this.revision++;
+    this.diagnostics.prune();
     this.data.day = current;
     this.data.today = [];
     this.writer?.changed();
@@ -126,6 +140,7 @@ export class UsageMeter {
     this.rollDay();
     this.revision++;
     const { role, task, gateGroup, target: { provider, model }, durationMs, usage, failed } = event;
+    this.diagnostics.record(event);
     const delta = measure(usage, failed);
     const attempt=safeAttempt(event.attempt);
     const failureCode=safeFailureCode(event.failureCode);
@@ -139,6 +154,8 @@ export class UsageMeter {
     if (event.historyPrefix?.matched!=null) {
       delta.prefixChecks=1;
       delta.prefixChanges=Number(!!event.historyPrefix.settingsChanged);
+      delta.prefixToolChanges=Number(!!event.historyPrefix.toolsChanged);
+      delta.prefixResets=Number(event.historyPrefix.matched===0);
     }
     for (const rows of [this.session, this.data.today, this.data.all]) {
       let item = rows.find(r => r.role === role && r.task===task && r.provider === provider && r.model === model && r.gateGroup === gateGroup);
@@ -171,7 +188,8 @@ export class UsageMeter {
     this.rollDay();
     return {
       day: this.data.day, today: breakdown(this.data.today), all: breakdown(this.data.all),
-      session: breakdown(this.session), warning: this.warning,
+      session: breakdown(this.session), warning: [this.warning,this.diagnostics.warning].filter(Boolean).join(' '),
+      diagnostics:this.diagnostics.snapshot(),
       recent: this.recent.map(item => summary(item)),
     };
   }

@@ -1069,3 +1069,30 @@ test('Pi assignment frame directly edits an inherited model, reports pending edi
   await applying;
   assert.equal(messages.at(-1),'pi-apply');
 });
+
+test('usage panel separates reasoning, local prefix reuse and service failures across restart',async t=>{
+  page(t);
+  const render=usagePanel(createLabels());
+  const dir=mkdtempSync(join(tmpdir(),'pot-web-usage-'));
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const file=join(dir,'usage.json'),meter=new UsageMeter(file);
+  const target={provider:'openai-codex',model:'fixture'};
+  meter.record({target,role:'main',failed:false,durationMs:350,
+    usage:{input:120,cacheRead:0,output:50,reasoningTokens:35},
+    historyPrefix:{blocks:4,matched:4,settingsChanged:true,toolsChanged:true,tailTools:true}});
+  meter.record({target,role:'memory',failed:true,durationMs:1234,failureCode:'RATE_LIMITED',
+    transport:{kind:'rate_limit',status:429,retryable:true},retryDelayMs:2000});
+  meter.record({target,role:'vision',failed:false,durationMs:310});
+  $('usage').open=true;
+  render({usage:meter.snapshot()});
+  assert.match($('usageEvents').textContent,/开头相同 4 \/ 4 段.*工具清单变化.*工具后置/);
+  assert.match($('roleUsage').textContent,/推理 35 · 其余输出 15/);
+  assert.match($('roleUsage').textContent,/未返回用量 1 次 · 其中失败 1 次/);
+  await meter.flush();
+  render({usage:new UsageMeter(file).snapshot()});
+  assert.equal($('latestUsage').hidden,true);
+  assert.equal($('modelDiagnostics').hidden,false);
+  assert.match($('diagnosticEvents').textContent,/HTTP 429.*2.0 秒后重试/);
+  assert.match($('diagnosticEvents').textContent,/调用成功，未返回用量/);
+  assert.doesNotMatch($('diagnosticEvents').textContent,/fixture/);
+});

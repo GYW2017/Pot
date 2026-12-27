@@ -3,7 +3,7 @@ import { z } from 'zod';
 const tokens = z.int().nonnegative();
 // Pi's input excludes both cache reads and writes. Output includes reasoning.
 export const usageSchema = z.object({
-  input: tokens, output: tokens,
+  input: tokens, output: tokens, reasoningTokens: tokens.optional(),
   cacheRead: tokens.optional(), cacheWrite: tokens.optional(),
   totalTokens: tokens.optional(), cacheReported: z.boolean().optional(),
 });

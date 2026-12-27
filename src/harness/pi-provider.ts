@@ -215,10 +215,11 @@ export class PiProvider implements ModelProvider {
       webSearch:request.webSearch,tools:request.tools,
       sessionId:this.native && target.provider==='openai-codex'?request.cacheSessionId:undefined,
       imageSha256: request.imageSha256, captionId, messages: parts ?? [{ role: 'user', content }], timeoutMs };
-    const historyPrefix = parts && params.sessionId
-      ? (this.prefixes ??= new HistoryPrefixes()).compare(params.sessionId, target, params.system, request.tools, parts)
-      : undefined;
     return this.exchange('complete',params,signal,timeoutMs,(result,usage)=>{
+      const historyPrefix = parts && params.sessionId
+        ? (this.prefixes ??= new HistoryPrefixes()).compare(params.sessionId, target, params.system, request.tools,
+          parts, result.tailTools===true)
+        : undefined;
       const names=result.declaredTools;
       const declaredTools=Array.isArray(names) ? request.tools?.map(t=>t.name).filter(name=>names.includes(name)) : undefined;
       const diagnostics = {usage,declaredTools,...(historyPrefix && {historyPrefix})};

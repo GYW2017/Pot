@@ -94,8 +94,10 @@ test('the gate shows a valid nested decision and repairs only an unambiguous fla
   const provider={async complete(req,target){
     limits.push(target.maxTokens);
     const example=req.system.split('\n').find(line=>line.includes('完整格式示例'));
-    const sample=JSON.parse(example.match(/\{.*\}/u)[0]);
-    assert.equal(decisionSchema.parse(sample).context.ambient,'recent');
+    const sample=JSON.parse(example.match(/\{[^{}]+\}/u)[0]);
+    assert.ok(Array.isArray(sample.g));
+    assert.deepEqual(decisionSchema.parse(readDecision(JSON.stringify(sample))),
+      {reply:false,reason:'普通闲聊',interestScore:3,needRag:false});
     return {text:JSON.stringify(data)};
   }};
   for(const reasoning of ['medium','none']){
@@ -291,4 +293,22 @@ test('bad history ranking retries only the constrained ranking step',async()=>{
   assert.deepEqual(result,[items[1]]);
   assert.match(calls[1].outputRetry,/indexes/);
   assert.deepEqual(calls[0].items,calls[1].items);
+});
+
+test('compact gate decisions preserve scoring and hints, reject ambiguous actions and still validate focus',async()=>{
+  const fields={focus:[0],context:{ambient:'extended',mention:true,memory:true},defer:false,profileHints:[0]};
+  for(const reason of ['直接请求','被点名','延续对话','感兴趣','群聊问句','明确要求安静','普通闲聊']){
+    const old=JSON.stringify({reply:true,reason,interestScore:8,...fields});
+    const next=JSON.stringify({g:[true,reason,8],...fields});
+    assert.deepEqual(readDecision(next),readDecision(old));
+  }
+  for(const bad of [{g:[1,'感兴趣',7]},{g:[false,'错',2]},{g:[false,'普通闲聊',11]},
+    {g:[true,'被点名',4.7]},{g:[true,'直接请求']},{g:[false,'普通闲聊',1],reply:true},
+    {g:[true,'被点名',2],reason:'直接请求'},{g:[false,'普通闲聊',0],draw:true}])
+    assert.throws(()=>readDecision(JSON.stringify(bad)),{code:'INVALID_MODEL_OUTPUT'});
+  const {models,events}=router(async req=>({text:JSON.stringify(JSON.parse(req.content).outputRetry
+    ? {g:[false,'普通闲聊',2]}:{g:[true,'被点名',10],focus:[5]})}));
+  const response=await models.ask('interest',{kind:'direct',triggers:[trigger()]},AbortSignal.timeout(1000));
+  assert.equal(response.decision.reply,false);
+  assert.deepEqual(events.map(e=>e.gateIssue),['focus',undefined]);
 });

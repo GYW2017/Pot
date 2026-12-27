@@ -48,7 +48,6 @@ export function createChatModel(
       profileMention:tools.has('profile_read') && input.profileMention,
       stickerMoods:tools.has('reply_sticker') && input.stickerMoods?.length ? input.stickerMoods : undefined,
       documentOptions:documentOptions?.length ? documentOptions : undefined,
-      voiceConfigured:!!input.voiceEnabled && can('reply_voice') && (input.tools ?? mainTools).names().includes('reply_voice'),
       voiceEnabled:tools.has('reply_voice'),
       drawEnabled:tools.has('draw'),drawOptions:tools.has('draw') ? input.drawOptions : undefined,
       researchEnabled:tools.has('web_research') || (!!input.web && input.researchEnabled),

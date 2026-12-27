@@ -23,6 +23,19 @@ export function reportsCache(event: unknown) {
   return !!details && typeof details === 'object' && 'cached_tokens' in details && typeof details.cached_tokens === 'number';
 }
 
+// Pi normalizes absent counters to zero on some Responses providers.
+function reportedReasoning(event:unknown) {
+  if (!event || typeof event!=='object') return;
+  const container='response' in event ? event.response : event;
+  if (!container || typeof container!=='object' || !('usage' in container)) return;
+  const usage=container.usage;
+  if (!usage || typeof usage!=='object') return;
+  const details='output_tokens_details' in usage ? usage.output_tokens_details :
+    'completion_tokens_details' in usage ? usage.completion_tokens_details : undefined;
+  if (details && typeof details==='object' && 'reasoning_tokens' in details &&
+      typeof details.reasoning_tokens==='number') return details.reasoning_tokens;
+}
+
 function levelName(level: ModelThinkingLevel) {
   return level === 'off' ? 'none' : level;
 }
@@ -128,10 +141,21 @@ export function createPi(enabled: { deepseek: boolean; openai: boolean }, imageC
     // prompt, nor install a multimodal request in a chat socket's history.
     const vision = request.imageSha256 && request.role === 'vision';
     let context = contextFor(request,model);
+    let tailTools = false;
     if (request.tools) {
       if (request.role !== 'main' || request.imageSha256 || request.jsonObject || request.webSearch)
         throw new BridgeError('DISABLED','Tools require an eligible Main chat turn.');
-      context.tools = request.tools.map(tool => ({...tool, constrainedSampling:false}));
+      const tools = request.tools.map(tool => ({...tool, constrainedSampling:false as const}));
+      // Segmented Codex turns replay only user history. Declare the *current*
+      // whitelist after those immutable blocks, just before the live question.
+      // No past declarations, stale permissions or tool results are replayed.
+      const compat=model.compat;
+      if (provider==='openai-codex' && compat && 'supportsAdditionalTools' in compat &&
+          compat.supportsAdditionalTools && compat.supportsMidConvoSystemMessages &&
+          request.messages.length>1 && request.messages.every(m=>m.role==='user')) {
+        context.messages.splice(-1,0,{role:'system',content:'',toolsAdded:tools,timestamp:0});
+        tailTools=true;
+      } else context.tools=tools;
     }
     let samples: number | undefined;
     if (request.imageSha256) {
@@ -167,6 +191,7 @@ export function createPi(enabled: { deepseek: boolean; openai: boolean }, imageC
     }
     const started = performance.now();
     let cacheReported = false;
+    let reportedReasoningTokens:number|undefined;
     let declaredTools: string[] | undefined;
     let response;
     const attempt=new ProviderAttempt();
@@ -194,6 +219,7 @@ export function createPi(enabled: { deepseek: boolean; openai: boolean }, imageC
         onProviderStreamEvent: event => {
           attempt.observeStream(event);
           cacheReported ||= reportsCache(event);
+          reportedReasoningTokens=reportedReasoning(event) ?? reportedReasoningTokens;
           search?.capture(event);
           progress?.();
         },
@@ -215,9 +241,13 @@ export function createPi(enabled: { deepseek: boolean; openai: boolean }, imageC
         if (vision) recognition.push(context);
       }
     }
-    const { input, output, cacheRead, cacheWrite, totalTokens } = response.usage;
+    const { input, output, cacheRead, cacheWrite, totalTokens, reasoning:reasoningUsed } = response.usage;
+    const reasoningTokens=reportedReasoningTokens ?? (reasoningUsed || undefined);
     const usage: TokenUsage | undefined = input + output + cacheRead + cacheWrite + totalTokens > 0
-      ? { input, output, cacheRead, cacheWrite, totalTokens: totalTokens || input + output + cacheRead + cacheWrite,
+      ? { input, output, cacheRead, cacheWrite,
+        ...(reasoningTokens!==undefined && Number.isSafeInteger(reasoningTokens) && reasoningTokens>=0 &&
+          reasoningTokens<=output && {reasoningTokens}),
+        totalTokens: totalTokens || input + output + cacheRead + cacheWrite,
         cacheReported: cacheReported || cacheRead > 0 || cacheWrite > 0 }
       : undefined;
     if (signal.aborted) {
@@ -241,7 +271,7 @@ export function createPi(enabled: { deepseek: boolean; openai: boolean }, imageC
           .map(block=>block.text).join('').trim();
         if (companion && companion.length<=256) parsed.data.accompanyingText=companion;
         return {provider,model:model.id,reasoning:levelName(level),stopReason:'toolUse',
-          toolCall:parsed.data,usage,declaredTools,durationMs:Math.round(performance.now()-started)};
+          toolCall:parsed.data,usage,declaredTools,...(tailTools && {tailTools}),durationMs:Math.round(performance.now()-started)};
       }
     }
     if (response.stopReason !== 'stop' && response.stopReason !== 'length') {
@@ -256,7 +286,7 @@ export function createPi(enabled: { deepseek: boolean; openai: boolean }, imageC
     return {
       provider, model: model.id, reasoning: levelName(level), text,
       stopReason: response.stopReason,
-      usage, samples, declaredTools, ...(search ? {sources:search.results(usage)} : {}),
+      usage, samples, declaredTools, ...(tailTools && {tailTools}), ...(search ? {sources:search.results(usage)} : {}),
       durationMs: Math.round(performance.now() - started),
     };
   }

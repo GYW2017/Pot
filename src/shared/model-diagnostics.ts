@@ -5,6 +5,7 @@ import { BridgeError, transportFailure, type TransportFailure } from './errors.j
 export const gateIssues = Object.freeze({
   json: 'JSON 无法解析',
   schema: '需要单个 JSON 对象',
+  compact: 'g 须依次为布尔值、分类、0–10 的整数，不得重复字段',
   extra: '含未定义的顶层字段',
   reply: 'reply 必填且须为布尔值',
   focus: 'focus 须为本批有效的零基下标数组',

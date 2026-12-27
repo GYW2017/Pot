@@ -146,7 +146,7 @@ test('Main chooses speech without a keyword, same-room chat continues, and only 
   const pending=Promise.withResolvers(),started=Promise.withResolvers();
   const sent=[];
   const models=router((r,d)=>{
-    assert.match(r.system,/reply_voice/);
+    assert.match(r.system,/voiceReply\.available.*voiceReply\.tool/);
     assert.ok(r.tools.some(t=>t.name==='reply_voice'));
     assert.deepEqual(d.voiceReply,{tool:'reply_voice',available:true});
     return d.triggerIds.at(-1)==='one'?{voice:true,text:'晚上好呀'}:{text:'文字回答'};

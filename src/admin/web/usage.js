@@ -52,6 +52,22 @@ export function usagePanel({ scopeTitle }) {
       hitRate: split ? percent.format(row.hitRate) : '—',
     };
   }
+  const diagnosticTime=new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',month:'2-digit',day:'2-digit',
+    hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false});
+  function showDiagnostics(rows) {
+    $('modelDiagnostics').hidden=!rows.length;
+    $('diagnosticCount').textContent='最近 '+rows.length+' 条 · 北京时间';
+    const table=element('table','');
+    const header=table.createTHead().insertRow();
+    for (const label of ['时间','角色','耗时','用量','本次结果']) header.append(element('th',label));
+    const body=table.createTBody();
+    for (const row of rows) {
+      const tr=body.insertRow();
+      for (const value of [diagnosticTime.format(row.time),roles[row.role],row.durationMs+' ms',
+        row.missing?'未返回':'已返回',failureText(row) || '调用成功，未返回用量']) tr.insertCell().textContent=value;
+    }
+    $('diagnosticEvents').replaceChildren(table);
+  }
   function usageTable(container, rows, recent) {
     const table = document.createElement('table');
     const head = table.createTHead().insertRow();
@@ -88,10 +104,11 @@ export function usagePanel({ scopeTitle }) {
       if (recent && row.routing)
         name.append(element('small', row.routing === 'first' ? '本次运行首次使用该标识' : '沿用会话标识'));
       if (recent && row.historyPrefix) {
-        const { blocks, matched, settingsChanged } = row.historyPrefix;
-        const status = matched == null ? '首次分段' : settingsChanged ? '指令或工具配置变化'
-          : '开头相同 ' + matched + ' / ' + blocks + ' 段';
-        name.append(element('small', '本地历史 · ' + status));
+        const {blocks, matched, settingsChanged, instructionsChanged, toolsChanged, tailTools}=row.historyPrefix;
+        const status=matched==null?'首次分段':'开头相同 '+matched+' / '+blocks+' 段';
+        const changes=[instructionsChanged && '指令或模型变化',toolsChanged && '工具清单变化',
+          settingsChanged && !instructionsChanged && !toolsChanged && '指令或工具配置变化',tailTools && '工具后置'];
+        name.append(element('small',['本地历史',status,...changes].filter(Boolean).join(' · ')));
       }
       if (recent && typeof row.voiceDeclared === 'boolean')
         name.append(element('small', row.voiceDeclared ? '已携带语音工具' : '请求缺少语音工具', row.voiceDeclared ? '' : 'error'));
@@ -102,10 +119,16 @@ export function usagePanel({ scopeTitle }) {
         const reasons=Object.entries(row.failures ?? {}).map(([code,n])=>(failureCodes[code] ?? code)+' × '+n);
         if (reasons.length) name.append(element('small','本次运行内 · '+reasons.join('、')));
       }
+      if (row.splitCalls) name.append(element('small','推理 '+number.format(row.reasoningTokens)+
+        ' · 其余输出 '+number.format(row.splitOutput-row.reasoningTokens)+
+        (recent ? '' : ' · 拆分 '+row.splitCalls+' 次')));
+      if (!recent && row.missing) name.append(element('small','未返回用量 '+row.missing+' 次'+
+        (row.overlapSamples===row.calls ? ' · 其中失败 '+row.failedMissing+' 次' : '')));
       if (row.retries) name.append(element('small', recent ? '重试' : '含重试 ' + row.retries + ' 次'));
       if (!recent && row.retryTokens) name.append(element('small','重试用量 '+number.format(row.retryTokens)+
         ' · 非缓存输入 '+number.format(row.retryUncached)));
-      if (!recent && row.prefixChecks) name.append(element('small','指令或工具变化 '+row.prefixChanges+' / '+row.prefixChecks+' 次对比'));
+      if (!recent && row.prefixChecks) name.append(element('small','指令或工具变化 '+row.prefixChanges+' / '+row.prefixChecks+' 次对比'+
+        ' · 工具变化 '+(row.prefixToolChanges??0)+' 次 · 首段不匹配 '+(row.prefixResets??0)+' 次'));
       const values = [
         recent ? row.durationMs + ' ms' : number.format(row.calls),
         data.uncached,
@@ -259,6 +282,7 @@ export function usagePanel({ scopeTitle }) {
     $('usageWarning').textContent = warnings.join(' ');
     if (totals.rows.length) usageTable($('roleUsage'), totals.rows, false);
     else $('roleUsage').replaceChildren(element('p', '所选时段暂无模型调用。', 'note'));
+    showDiagnostics(usage.diagnostics ?? []);
     $('latestUsage').hidden = usage.recent.length === 0;
     if (usage.recent.length) usageTable($('usageEvents'), usage.recent, true);
   }

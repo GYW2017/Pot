@@ -282,7 +282,7 @@ test('Pi OpenAI usage separates cache reads and writes without double-counting r
   const { call } = start(t, ['--enable-openai'], true);
   const response = await call(complete('o', 'text', { provider: 'openai', model:'gpt-6-luna' }));
   assert.deepEqual(response.result?.usage, {
-    input: 30, cacheRead: 60, cacheWrite: 10, output: 15, totalTokens: 115, cacheReported: true,
+    input: 30, cacheRead: 60, cacheWrite: 10, output: 15, reasoningTokens:7, totalTokens: 115, cacheReported: true,
   }, response.error?.code);
 });
 

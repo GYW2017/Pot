@@ -168,7 +168,7 @@ test('legacy usage without retry counters retains exact chat rates independently
   assert.equal(snapshot.session.chat.hitRate,null);
 });
 
-test('recent diagnostics keep only bounded failure metadata and never persist it',async t=>{
+test('recent diagnostics keep only bounded failure metadata and stay out of the aggregate ledger',async t=>{
   const file=storage(t),meter=new UsageMeter(file);
   meter.record({...sample(undefined,'main',true),attempt:1,failureCode:'RATE_LIMITED',retryDelayMs:2500,
     transport:{kind:'rate_limit',status:429,retryAfterMs:2000,retryable:true}});
@@ -233,4 +233,50 @@ test('gate issues are whitelisted, retry costs and prefix counters survive resta
   assert.doesNotMatch(readFileSync(file,'utf8'),/focus|diagnostic|INVALID_MODEL_OUTPUT|failures/);
   const {interest}=new UsageMeter(file).snapshot().today;
   assert.deepEqual([interest.prefixChecks,interest.prefixChanges,interest.retryTokens,interest.retryUncached],[2,1,32,10]);
+});
+
+test('bounded failure diagnostics survive restart without model, scope, prompts or credentials',async t=>{
+  const file=storage(t),diagnostics=file.replace(/\.json$/,'.diagnostics.json');
+  t.mock.timers.enable({apis:['Date'],now:Date.parse('2026-12-27T03:00Z')});
+  const meter=new UsageMeter(file);
+  const failure={...sample(undefined,'interest',true),gateGroup:'a123456789ab',content:'do-not-log',
+    target:{model:'private-model',provider:'private-provider'},secret:'credential',
+    failureCode:'INVALID_MODEL_OUTPUT',gateIssue:'focus',attempt:2,transport:{kind:'timeout',status:504,retryable:false}};
+  for(let i=0;i<101;i++)meter.record({...failure,durationMs:i});
+  meter.record({...failure,failureCode:'arbitrary raw message',gateIssue:'token-is-private',
+    transport:{kind:'network',retryable:false,url:'http://private/'}});
+  meter.record(sample(undefined,'memory'));
+  await meter.flush();
+  const disk=readFileSync(diagnostics,'utf8');
+  assert.doesNotMatch(disk,/private|do-not-log|a123456789ab|credential|arbitrary raw message|model"|provider"/);
+  if(process.platform!=='win32')assert.equal(statSync(diagnostics).mode&0o777,0o600);
+  const reload=new UsageMeter(file);
+  const snapshot=reload.snapshot();
+  assert.equal(snapshot.session.calls,0);
+  assert.equal(snapshot.recent.length,0);
+  assert.equal(snapshot.diagnostics.length,100);
+  assert.equal(snapshot.diagnostics[0].failed,false);
+  assert.equal(snapshot.diagnostics[0].missing,true);
+  assert.equal(snapshot.diagnostics[1].failureCode,'MODEL_ERROR');
+  assert.equal(snapshot.diagnostics[1].transport,undefined);
+  assert.match(snapshot.diagnostics[2].gateIssue,/focus/);
+  assert.equal(snapshot.diagnostics[2].transport.status,504);
+  assert.equal(snapshot.diagnostics[2].durationMs,100);
+  assert.equal(snapshot.today.failedMissing,102);
+  assert.equal(snapshot.today.missing,103);
+  t.mock.timers.tick(7*86400000);
+  assert.deepEqual(reload.snapshot().diagnostics,[]);
+  await reload.flush();
+  assert.deepEqual(JSON.parse(readFileSync(diagnostics)),[]);
+});
+
+test('reasoning is an optional subset of measured output and never charged twice',async t=>{
+  const file=storage(t);
+  const meter=new UsageMeter(file);
+  meter.record(sample({input:8,output:20,reasoningTokens:16}));
+  meter.record(sample({input:3,output:12}));
+  meter.record(sample({input:1,output:6,reasoningTokens:12}));
+  await meter.flush();
+  const row=new UsageMeter(file).snapshot().today.interest;
+  assert.deepEqual([row.output,row.totalTokens,row.splitCalls,row.splitOutput,row.reasoningTokens],[38,50,1,20,16]);
 });

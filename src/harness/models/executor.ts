@@ -51,7 +51,7 @@ function gateCorrection(issue: GateIssue, last: boolean) {
     : issue === 'focus' ? '只选本批从 0 开始的下标，不用筛选时省略 focus。'
     : '布尔值使用 true 或 false，不加引号。';
   return gateIssues[issue] + '。' + detail + (last
-    ? '只输出含 reply、reason、interestScore 的 JSON 对象，省略不确定的可选字段。'
+    ? '只输出含 g 的 JSON 对象，g 依次填布尔值、分类、整数分数。'
     : '只输出一个完整 JSON 对象。');
 }
 
@@ -68,7 +68,7 @@ function corrected(request: ModelRequest, code: string, retryHint?:string): Mode
         : request.role === 'main'
           ? '只能调用本轮提供的一项工具并严格遵守参数格式，或输出合法回复 JSON，text 必须是非空字符串。'
           : request.role === 'interest'
-            ? '只给有效 JSON，检查布尔字段和本批下标。'
+            ? '只给 JSON，g 依次填布尔值、分类、整数分数，检查本批下标。'
             : request.role === 'vision'
               ? '只输出一个完整 JSON 对象，summary 必须是非空简短描述，不加解释或代码块。'
               : request.role === 'detail'

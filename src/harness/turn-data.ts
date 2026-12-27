@@ -55,7 +55,6 @@ export interface TurnData {
   documentEnabled?:boolean;
   documentOptions?:import('../shared/documents.js').DocumentOption[];
   stickerMoods?: string[];
-  voiceConfigured?: boolean;
   drawEnabled?: boolean;
   unsupportedEdits?: number[];
   drawOptions?: { source: number; reference: DrawAccess['referenceKind'] | 'none' }[];

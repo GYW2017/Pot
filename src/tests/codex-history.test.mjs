@@ -224,8 +224,11 @@ test('native Main tools preserve the prefix across mood changes and narrow the g
   assert.deepEqual(names(calls[4]),[]);
   assert.equal(calls[3].parts.at(-1).voiceReply,undefined);
   assert.equal(calls[4].parts.at(-1).toolFeedback.name,'history_exact');
-  // Losing permissions is a genuine change to the prefix, never count it as a cache hit.
+  // Tool visibility changed. Confirm the history still preceded these tools
+  // without inferring a server cache hit from local equality.
   assert.ok(meter.snapshot().recent[0].historyPrefix.settingsChanged);
+  assert.ok(meter.snapshot().recent[0].historyPrefix.toolsChanged);
+  assert.equal(meter.snapshot().session.main.cacheRead,0);
 });
 
 test('a Codex text block paired with a native sticker call survives JSONL as a single validated caption',
@@ -269,4 +272,44 @@ test('gate history prefixes survive switching authors, memory eligibility and ne
     assert.ok(prefix.blocks>0);
     assert.equal(prefix.matched,prefix.blocks);
   }
+});
+
+test('Astra declares only current tools after the same stable history on the real Codex wire', {timeout:20000}, async t=>{
+  const {provider,selection,requests}=await offlineCodex(t,'gpt-6.3-astra');
+  const h=new GateHistory('main'),meter=new UsageMeter();
+  const router=new ModelRouter(cfg,'deepseek',{'openai-codex':provider},e=>meter.record(e),selection);
+  for(let n=0;n<140;n++)h.append(row(n,'最近在阳台上种了两盆新的小植物。'));
+  const m=row('question','可以帮我整理一下吗？',{mentionedBot:true});
+  h.append(m);
+  const base={kind:'direct',triggers:[m],mainHistory:h,historyEnabled:true,profileEnabled:true,
+    voiceEnabled:true,stickerEnabled:true,drawEnabled:true,drawOptions:[{source:0,reference:'none'}]};
+  const query=extra=>router.ask('main',{...base,...extra},AbortSignal.timeout(5000));
+  const first=await query({profile:'旧偏好',documentEnabled:true,scheduleEnabled:true});
+  const second=await query({profile:'新偏好',scheduleEnabled:false,documentEnabled:false,voiceEnabled:false,
+    evidence:[{text:'仅限本轮',sourceIds:['a']}],recentAmbient:[{id:'aux',userId:'bob',text:'旁白'}]});
+  const third=await query({toolFeedback:{name:'history_exact',data:{items:[]}},followUp:true});
+  assert.equal(first.answer.tool.name,'reply_voice');
+  assert.equal(second.answer.text,'ok');
+  assert.equal(third.answer.text,'ok');
+  const [a,b,c]=requests();
+  assert.ok(a.messages.length>=3);
+  assert.ok(a.tailTools && b.tailTools);
+  assert.equal(a.historyHead,b.historyHead);
+  assert.equal(b.historyHead,c.historyHead);
+  assert.ok(a.tools.includes('document_create') && a.tools.includes('schedule_create') && a.tools.includes('reply_voice'));
+  assert.ok(!b.tools.includes('document_create') && !b.tools.includes('schedule_create') && !b.tools.includes('reply_voice'));
+  assert.deepEqual(c.tools,[]);
+  assert.equal(a.id,b.id);
+  assert.equal(b.id,c.id);
+  assert.doesNotMatch(b.messages.slice(0,-1).join(''),/旧偏好|新偏好|仅限本轮|旁白/);
+  assert.match(b.messages.at(-1),/新偏好/);
+  const {session,recent}=meter.snapshot();
+  for(const sample of recent.slice(0,2)){
+    assert.equal(sample.historyPrefix.toolsChanged,true);
+    assert.equal(sample.historyPrefix.matched,sample.historyPrefix.blocks);
+    assert.ok(sample.historyPrefix.blocks>0);
+  }
+  assert.equal(session.main.prefixResets,0);
+  assert.equal(session.main.prefixToolChanges,2);
+  assert.equal(session.main.cacheRead,0,'matching local blocks is not a remote cache hit');
 });

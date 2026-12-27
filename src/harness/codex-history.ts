@@ -43,20 +43,26 @@ const digest = (s: string) => createHash('sha256').update(s).digest('hex');
 // Keep only short-lived digests in this process, never the prompts or
 // identifiers in usage data. Compare complete leading blocks, not set overlap.
 export class HistoryPrefixes {
-  private readonly previous = new Map<string, { settings: string; blocks: string[] }>();
+  private readonly previous = new Map<string, { instructions:string; tools:string; headTools:string; blocks:string[] }>();
 
   compare(session: string, target: ModelTarget, system: string, tools: ModelRequest['tools'],
-      parts: {content: string}[]): ModelResult['historyPrefix'] {
-    const settings = digest(JSON.stringify([target.provider, target.model, target.reasoning, system, tools]));
+      parts: {content: string}[], tailTools=false): ModelResult['historyPrefix'] {
+    const instructions = digest(JSON.stringify([target.provider, target.model, target.reasoning, system]));
+    const declarations = tools?.length ? digest(JSON.stringify(tools)) : '';
+    const headTools = tailTools ? '' : declarations;
     const blocks = parts.slice(0, -1).map(p => digest(p.content));
     const before = this.previous.get(session);
     this.previous.delete(session);
-    this.previous.set(session, {settings, blocks});
+    this.previous.set(session, {instructions, tools:declarations, headTools, blocks});
     if (this.previous.size > 256) this.previous.delete(this.previous.keys().next().value!);
-    if (!before) return {blocks:blocks.length};
-    const settingsChanged = settings !== before.settings;
+    const placement=tailTools ? {tailTools:true} : {};
+    if (!before) return {blocks:blocks.length,...placement};
+    const instructionsChanged = instructions!==before.instructions;
+    const toolsChanged = declarations!==before.tools || headTools!==before.headTools;
     let matched = 0;
-    while (!settingsChanged && matched < blocks.length && before.blocks[matched] === blocks[matched]) matched++;
-    return {blocks:blocks.length, matched, settingsChanged};
+    if (!instructionsChanged && headTools===before.headTools)
+      while (matched < blocks.length && before.blocks[matched]===blocks[matched]) matched++;
+    return {blocks:blocks.length, matched, settingsChanged:instructionsChanged || toolsChanged,
+      ...(toolsChanged && {toolsChanged}), ...(instructionsChanged && {instructionsChanged}), ...placement};
   }
 }

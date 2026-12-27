@@ -285,9 +285,14 @@
         <h3>会话上下文 <small id="gateLimit"></small></h3>
         <div class="tableWrap" id="gateTable"></div>
       </div>
+      <details id="modelDiagnostics" hidden>
+        <summary>失败与用量缺失 <small id="diagnosticCount"></small></summary>
+        <p class="hint">跨重启保留最近 7 天的 100 条异常记录。每行对应一次尝试，失败和未返回用量可能同时发生。仅记录角色、时间、耗时和错误分类。</p>
+        <div class="tableWrap" id="diagnosticEvents"></div>
+      </details>
       <div id="latestUsage" hidden>
         <h3>最近调用 <small>本次运行 · 最多 20 条</small></h3>
-        <p class="hint">本地历史显示同一会话相邻请求开头一致的完整历史段数。实际命中率按模型服务返回的缓存读取量计算。</p>
+        <p class="hint">本地历史显示相邻请求开头一致的历史段数。工具后置时，清单变更仍可保留历史前缀。实际命中率按服务端缓存读计算。推理量是输出的一部分，仅在服务端提供拆分时显示。</p>
         <div class="tableWrap" id="usageEvents"></div>
       </div>
       <p class="hint">对话命中率只统计门控与主回复，单独的绘图接单、队满说明和成图配文计入总量。未细分的旧记录保留原口径。沿用会话标识仍可能未命中，实际复用量见缓存读。读图的本机复用见实时消息。今日按北京时间计算。</p>
