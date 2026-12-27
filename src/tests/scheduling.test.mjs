@@ -184,3 +184,35 @@ test('an unrelated recall rebuilds one clean gate or Main turn, never a delivery
     await host.stop();
   }
 });
+
+test('a OneBot recall cancels a turn quoting a withdrawn descendant before it can be requeued',async()=>{
+  const room='ob11:1:group:10';
+  for (const stage of ['interest','main']) for (const field of ['replyToId','quoteSourceId']) {
+    const started=Promise.withResolvers(),release=Promise.withResolvers();
+    const calls=[];
+    const models=new ModelRouter(defaults,'deepseek',{deepseek:{async complete(req){
+      if (!JSON.parse(req.content).triggerIds.includes('m1')) return gate(false,'普通闲聊');
+      calls.push(req.role);
+      if (req.role===stage) { started.resolve(); await release.promise; }
+      return req.role==='interest' ? gate(true,'直接请求') : answer('should not send');
+    }}});
+    const {host,tasks,sent}=fixture({},{models});
+    try {
+      host.receive(message(room,'old'));
+      host.receive(message(room,'child',{replyToId:'old'}));
+      await host.flush();
+      host.receive({...direct(room,'m1'),[field]:'child'});
+      await started.promise;
+      host.withdraw(room,'old');
+      release.resolve();
+      await host.flush();
+      const states=tasks.filter(task=>task.sourceIds.includes('m1')).map(task=>task.state);
+      assert.deepEqual(states,['queued','running','cancelled'],stage+' '+field);
+      assert.deepEqual(calls,stage==='interest'?['interest']:['interest','main']);
+      assert.equal(sent.length,0);
+    } finally {
+      release.resolve();
+      await host.stop();
+    }
+  }
+});

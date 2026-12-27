@@ -34,7 +34,7 @@ export class MessageBatches {
   private readonly windows = new Map<string, Window>();
   private readonly supplements: Supplements;
   private readonly waiting = new Map<string, WaitingBatch>();
-  private readonly reconsider=new Map<string,(id:string,mayContain:(source:string)=>boolean)=>void>();
+  private readonly reconsider=new Map<string,(ids:ReadonlySet<string>,mayContain:(source:string)=>boolean)=>void>();
   private readonly queuedAt = new WeakMap<Message, number>();
   private readonly repeated = new WeakSet<Message>();
 
@@ -81,12 +81,12 @@ export class MessageBatches {
     this.scheduler.cancelAll(matches);
   }
 
-  withdraw(group:string,id:string,mayContain:(trigger:string)=>boolean) {
+  withdraw(group:string,ids:ReadonlySet<string>,mayContain:(trigger:string)=>boolean) {
     this.repeater.interrupt(group);
-    this.supplements.withdraw(group, id);
+    this.supplements.withdraw(group,ids);
     const remove=(items:Pending[])=>items.filter(item=>{
-      if (item.previous?.id===id) item.previous=undefined;
-      return item.message.id!==id;
+      if (item.previous && ids.has(item.previous.id)) item.previous=undefined;
+      return !ids.has(item.message.id);
     });
     const window=this.windows.get(group);
     if (window) {
@@ -98,8 +98,8 @@ export class MessageBatches {
       waiting.items=remove(waiting.items);
       if (waiting.items.length) this.scheduler.updateBatch(waiting.id,waiting.items.map(item=>item.message.id));
     }
-    this.scheduler.cancelSource(group,id,mayContain);
-    this.reconsider.get(group)?.(id,mayContain);
+    for (const id of ids) this.scheduler.cancelSource(group,id,mayContain);
+    this.reconsider.get(group)?.(ids,mayContain);
   }
 
   full(group:string) {
@@ -282,9 +282,10 @@ export class MessageBatches {
     // Only a cancelled, read-only inference may be reconsidered. Never
     // replay a lookup, tool, outbound review, acknowledgement or delivery.
     let reading=false;
-    if (!recovered && groupId.startsWith('ob11:')) this.reconsider.set(groupId,(id,mayContain)=>{
+    if (!recovered && groupId.startsWith('ob11:')) this.reconsider.set(groupId,(ids,mayContain)=>{
       if (!reading || !signal.aborted || !triggers.some(m=>mayContain(m.id)) ||
-          triggers.some(m=>m.id===id || m.replyToId===id || m.quoteSourceId===id ||
+          triggers.some(m=>ids.has(m.id) || (m.replyToId && ids.has(m.replyToId)) ||
+            (m.quoteSourceId && ids.has(m.quoteSourceId)) ||
             this.history.messages.get(groupId,m.id)!==m)) return;
       this.reconsider.delete(groupId);
       if (this.full(groupId)) return void this.overloaded(groupId,triggers.length);

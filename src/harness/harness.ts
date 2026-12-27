@@ -159,12 +159,13 @@ export class Harness {
       this.ports.documents?.withdraw(groupId,id);
       this.withdrawn.add(JSON.stringify([groupId,id]));
       if (this.withdrawn.size>4096) this.withdrawn.delete(this.withdrawn.values().next().value!);
-      this.batches.withdraw(groupId,id,mayContain);
       this.mentions?.scheduler.cancelSource(groupId,id,mayContain,true);
       this.images.scheduler.cancelSource(groupId,id);
       this.background.cancelSource(groupId,id,mayContain,true);
       this.drawings.withdraw(groupId,id);
     }
+    // Check the entire withdrawal before considering one clean replacement.
+    this.batches.withdraw(groupId,ids,mayContain);
     if (userId) this.ports.schedules?.withdraw(groupId,messageId,userId);
   }
 

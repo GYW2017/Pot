@@ -16,16 +16,14 @@ try {
   writeFileSync(stage + '/bin/package.json', '{"private":true,"type":"module"}\n');
   // Zod uses the ESM export and ws loads a CommonJS implementation from its ESM wrapper.
   const wasm = ['@emnapi/runtime','tslib'].filter(name=>existsSync('bin/node_modules/'+name));
-  // Include each installed document parser's runtime closure. PDF.js also
-  // uses an optional platform-specific canvas implementation on Node.
+  // The document worker extracts text only. Follow required dependencies
+  // without pulling in PDF.js's optional Canvas renderer and native binaries.
   const parsers = new Set();
   function include(name) {
     if (parsers.has(name)) return;
     parsers.add(name);
     const pkg = JSON.parse(readFileSync('bin/node_modules/' + name + '/package.json','utf8'));
     for (const child of Object.keys(pkg.dependencies ?? {})) include(child);
-    for (const child of Object.keys(pkg.optionalDependencies ?? {}))
-      if (existsSync('bin/node_modules/' + child + '/package.json')) include(child);
   }
   for (const root of ['saxes','yauzl','pdfjs-dist']) include(root);
   for (const dep of [...parsers, 'ws', 'zod', 'sharp', '@img', 'semver', 'detect-libc', ...wasm, '@mixmark-io/domino', 'silk-wasm', 'https-proxy-agent', 'agent-base', 'proxy-agent-negotiate', 'debug', 'ms',

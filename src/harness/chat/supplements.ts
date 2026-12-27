@@ -54,10 +54,10 @@ export class Supplements {
       if (matches(window.items[0]!.message.groupId)) this.take(id);
   }
 
-  withdraw(group: string, messageId: string) {
+  withdraw(group: string, ids: ReadonlySet<string>) {
     for (const [id, window] of this.windows) {
       if (window.items[0]!.message.groupId !== group) continue;
-      window.items = window.items.filter(p => p.message.id !== messageId);
+      window.items = window.items.filter(p => !ids.has(p.message.id));
       if (!window.items.length) this.take(id);
       else if (!window.items.some(p => p.message.mentionedBot || p.message.explicit))
         window.kind = 'batch';
