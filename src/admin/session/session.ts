@@ -1,4 +1,5 @@
 import { join } from 'node:path';
+import { ConnectionBudget } from '../../harness/tasks/connections.js';
 import { TaskLedger } from '../../harness/tasks/ledger.js';
 import { sourceKey } from '../../shared/storage.js';
 import { ModelNotices } from './model-notices.js';
@@ -66,10 +67,12 @@ export class ChatSession {
   readonly archive: GroupArchive;
   readonly stickers: StickerLibrary;
   readonly ledger:TaskLedger;
+  readonly connectionBudget:ConnectionBudget;
 
   constructor(private readonly options: SessionOptions) {
     const { access, events, models, drawTokens, images, config, memoryRoot, members, drawings, personality } =
       options;
+    this.connectionBudget=new ConnectionBudget(config.background,events.changed);
     this.ledger=new TaskLedger(join(memoryRoot,'background-tasks.sqlite'),options.contexts,
       ()=>events.record('log','error','后台任务状态未写入，请检查本机存储。'));
     this.archive = new GroupArchive(memoryRoot, group => this.readableGroup(group), () =>
@@ -138,6 +141,17 @@ export class ChatSession {
       key: hash(group), scope: gateLabel(group),
       label: this.options.access.managed ? undefined : '群 ' + group.split(':').at(-1),
     }));
+  }
+
+  queueStatus() {
+    const host=this.host??this.paused;
+    if (host) return host.queueStatus();
+    const pool=this.connectionBudget;
+    if (!pool.size) return;
+    const {parallel,external,media}=this.options.config.background;
+    const empty=(limit:number)=>({running:0,waiting:0,limit});
+    return {accepted:0,connections:pool.size,unconfirmedCloses:pool.unconfirmedCloses,
+      ordinary:empty(parallel),external:empty(external),media:empty(media)};
   }
 
   updateLimits() {
@@ -237,7 +251,7 @@ export class ChatSession {
       mainHistories: history?.mainHistories,
       models,
       drawings,
-      ledger:this.ledger,tools:this.options.tools,taskTypes:this.options.taskTypes,
+      connectionBudget:this.connectionBudget,ledger:this.ledger,tools:this.options.tools,taskTypes:this.options.taskTypes,
       voice: this.options.voice,
       canSendMedia:kind=>!this.options.content || !!this.options.content.sender(kind),
       stickers:this.stickers,
@@ -341,7 +355,7 @@ export class ChatSession {
     this.paused = reconnecting ? host : undefined;
     this.destinations = [];
     if (this.paused) this.options.drawings.pause();
-    const stopped = host?.stop(reconnecting);
+    const stopped = host ? host.stop(reconnecting) : this.connectionBudget.closed();
     if (!reconnecting) this.options.drawings.resume();
     await stopped;
   }

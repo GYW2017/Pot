@@ -386,3 +386,53 @@ for (const role of ['main','interest']) test(role+' keeps cached blocks stable a
   assert.doesNotMatch(JSON.stringify(await turn('clean')),/补上的蓝色帽子|mediaUpdates/);
   assert.doesNotMatch(JSON.stringify(h.snapshot()),/补上的蓝色帽子/);
 });
+
+test('Codex SSE separates status text from gate and main JSON and keeps the real validator strict',
+  {timeout:25000},async t=>{
+  for (const [model,role,marker] of [['gpt-6-luna','interest','gate'],['gpt-6.3-astra','main','main']]) {
+    const {provider,selection,requests}=await offlineCodex(t,model);
+    const router=new ModelRouter({...cfg,outputRetries:1,gateOutputRetries:1},'deepseek',{'openai-codex':provider},undefined,selection);
+    const ask=mode=>{
+      const h=new GateHistory(role),m=row(mode,'pot-stage-'+marker+'-'+mode);
+      h.append(m);
+      return router.ask(role,{kind:'batch',triggers:[m],[role==='main'?'mainHistory':'gateHistory']:h},AbortSignal.timeout(5000));
+    };
+    for (const mode of ['single','mixed']) {
+      const result=await ask(mode);
+      if(role==='interest')assert.equal(result.decision.reply,true);
+      else assert.equal(result.answer.text,'verified');
+    }
+    assert.equal(requests().length,2);
+    await assert.rejects(ask('broken'),{code:role==='main'?'INVALID_MAIN_JSON':'INVALID_MODEL_OUTPUT'});
+    assert.equal(requests().length,4);
+    await assert.rejects(ask('progress'),{code:'EMPTY_RESPONSE'});
+    assert.equal(requests().length,6);
+  }
+});
+
+test('nonempty gate truncation records its comparison, empty truncation does not advance it', {timeout:20000},async t=>{
+  const {provider,selection}=await offlineCodex(t);
+  for (const mode of ['partial','empty']) {
+    const h=history('interest'),meter=new UsageMeter(),events=[];
+    const router=new ModelRouter({...cfg,gateOutputRetries:1},'deepseek',{'openai-codex':provider},
+      e=>{events.push(e);meter.record(e);},selection);
+    const m=row('current','pot-stage-gate-'+mode);
+    h.append(m);
+    const result=await router.ask('interest',{kind:'batch',triggers:[m],gateHistory:h},AbortSignal.timeout(5000));
+    assert.equal(result.decision.reply,true);
+    assert.deepEqual(events.map(e=>e.failureCode),['INCOMPLETE',undefined]);
+    const totals=meter.snapshot().session.interest;
+    assert.equal(totals.prefixFirst,1);
+    assert.ok(events[1].historyPrefix.blocks>0);
+    assert.equal(totals.totalTokens,210);
+    if (mode==='partial') {
+      assert.equal(events[0].historyPrefix.matched,undefined);
+      assert.equal(events[1].historyPrefix.matched,events[0].historyPrefix.blocks);
+      assert.equal(totals.prefixChecks,1);
+    } else {
+      assert.equal(events[0].historyPrefix,undefined);
+      assert.equal(events[1].historyPrefix.matched,undefined);
+      assert.equal(totals.prefixChecks,0);
+    }
+  }
+});

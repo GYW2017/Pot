@@ -756,3 +756,88 @@ test('archive recall cancels another speaker’s retimed frozen prompt after res
   assert.deepEqual(sent,[[other,'另一个群']]);
   assert.equal(reopened.snapshot().rows.find(r=>r.id===created.id).status,'cancelled');
 });
+
+test('title and prompt keep independent recall origins through prompt-only edits, retiming and full replacement',async t=>{
+  const {sourceKey}=await import('../../bin/shared/storage.js');
+  const {path,tasks}=fixture(t);
+  tasks.bind([room],async()=>assert.fail('not due yet'));
+  const update=(id,from,patch)=>assert.ok(tasks.invoke(sender(from),{...op('update',id),...patch}).committed);
+  for(const name of ['title','instruction','whole']){
+    const {id}=tasks.invoke(sender(name),create({afterSeconds:60},'agent','original '+name));
+    assert.ok(id);
+    update(id,name+'-prompt',{prompt:'first instruction'});
+    update(id,name+'-new',name==='whole'?{text:'new title',prompt:'final instruction'}:{prompt:'new instruction'});
+    update(id,name+'-clock',{when:{afterSeconds:120}});
+  }
+  await tasks.close();
+  const next=new ScheduledTasks(path),runs=[];
+  next.bind([room],async job=>runs.push([job.text,job.prompt]));
+  t.after(()=>next.close());
+  const list=()=>next.invoke(sender('list'),op('list')).message;
+  next.withdraw(room,'title','unrelated');
+  next.withdraw(room,'title-prompt','alice');
+  assert.match(list(),/original title/);
+  next.withdraw(room,'title','alice');
+  next.withdrawLinked(room,[sourceKey(room,'instruction-new')]);
+  next.withdrawLinked(room,[sourceKey(room,'whole')]);
+  assert.doesNotMatch(list(),/original/);
+  assert.match(list(),/new title/);
+  t.mock.timers.tick(120000);
+  await next.idle();
+  assert.deepEqual(runs,[['new title','final instruction']]);
+});
+
+test('upgrading timers pauses an ambiguous historic title and keeps a verified retime',async t=>{
+  const {openDatabase}=await import('../../bin/harness/sqlite.js');
+  const {path,tasks}=fixture(t);
+  tasks.bind([room],async()=>assert.fail());
+  const a=tasks.invoke(sender('a'),create({afterSeconds:10},'agent','title before edit'));
+  const b=tasks.invoke(sender('b'),create({afterSeconds:10},'agent','verified title'));
+  tasks.invoke(sender('a2'),{...op('update',a.id),prompt:'changed prompt'});
+  tasks.invoke(sender('b2'),{...op('update',b.id),when:{afterSeconds:20}});
+  await tasks.close();
+  const db=openDatabase(path);
+  try {db.exec('ALTER TABLE jobs DROP COLUMN body_source; ALTER TABLE jobs DROP COLUMN body_archive_source');}
+  finally {db.close();}
+  const next=new ScheduledTasks(path),calls=[];
+  t.after(()=>next.close());
+  next.bind([room],async job=>calls.push(job.text));
+  assert.equal(next.snapshot().rows.find(row=>row.id===a.id).status,'needs_confirmation');
+  assert.doesNotMatch(next.invoke(sender('list'),op('list')).message,/title before edit/);
+  t.mock.timers.tick(21000);
+  await next.idle();
+  assert.deepEqual(calls,['verified title']);
+});
+
+test('timer rechecks its passive deadline after QQ token refresh without a second POST',async t=>{
+  const {tasks}=fixture(t);
+  const requests=[];
+  let delay=0;
+  const output=new QQGateway({appId:'123',appSecret:'fixture'},{allowReply:g=>g===room},{
+    async api(path,token,body){
+      if (!token) {
+        await turn();
+        t.mock.timers.tick(delay);
+        return {access_token:'fixture',expires_in:1};
+      }
+      requests.push({path,body});
+      return {id:'sent-'+requests.length};
+    },
+  });
+  const host=new Harness(cfg,{models:new ModelRouter(cfg,'deepseek',{}),output});
+  t.after(async()=>{await host.stop();output.close();});
+  tasks.bind([room],host.runScheduled.bind(host));
+  for(const [n,seconds,wait] of [[1,294,0],[2,294,7000],[3,301,0]]) {
+    delay=wait;
+    assert.ok(tasks.invoke(sender(n),create({afterSeconds:seconds})).committed);
+    t.mock.timers.tick(seconds*1000);
+    await tasks.idle();
+    assert.equal(requests.length,n);
+  }
+  assert.equal(requests[0].body.msg_id,'1');
+  assert.equal(requests[0].body.msg_seq,2);
+  for(const {path,body} of requests.slice(1)){
+    assert.equal(path,'/v2/groups/G/messages');
+    assert.deepEqual(body,{msg_type:0,content:'喝水'});
+  }
+});

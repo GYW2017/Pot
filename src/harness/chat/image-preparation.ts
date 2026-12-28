@@ -11,7 +11,10 @@ import { Scheduler, type Task } from '../scheduler.js';
 // One owner of pending image loaders and the shared in-flight operation.
 export class ImagePreparation {
   readonly scheduler: Scheduler;
-  private readonly preparing = new WeakMap<Message, Promise<Task>>();
+  private readonly preparing = new WeakMap<Message, {
+    done:Promise<Pick<Task,'error'>>;
+    complete:()=>void;
+  }>();
   private readonly preparations = new WeakMap<Message, Prepare>();
 
   constructor(
@@ -60,10 +63,14 @@ export class ImagePreparation {
   }
 
   private track(message:Message,done:Promise<Task>) {
-    const pending=done.finally(()=>{
-      if (this.preparing.get(message)===pending) this.preparing.delete(message);
+    // A batch owns the worker slot, each image owns its readiness. The
+    // terminal task still wakes readers if a later image never starts.
+    let complete!:()=>void;
+    const ready=new Promise<Pick<Task,'error'>>(resolve=>{complete=()=>resolve({});});
+    const pending=Promise.race([ready,done]).finally(()=>{
+      if (this.preparing.get(message)?.done===pending) this.preparing.delete(message);
     });
-    this.preparing.set(message,pending);
+    this.preparing.set(message,{done:pending,complete});
   }
 
   scheduleTurn(group:string,ids:string[],needed:Set<Message>,resume:()=>void) {
@@ -99,13 +106,11 @@ export class ImagePreparation {
     // attempt failed, multiple readers still share a single retry.
     for (let attempt=0; attempt<2; attempt++) {
       signal.throwIfAborted();
+      if (!this.preparations.has(message)) return;
       this.describeLater(message);
       const pending=this.preparing.get(message);
-      if (!pending) {
-        if (!this.preparations.has(message)) return;
-        throw new BridgeError('BUSY','Media preparation queue is full.');
-      }
-      const task=await untilAborted(signal,()=>pending);
+      if (!pending) throw new BridgeError('BUSY','Media preparation queue is full.');
+      const task=await untilAborted(signal,()=>pending.done);
       signal.throwIfAborted();
       if (!this.preparations.has(message)) return;
       if (attempt===1) throw new BridgeError(task.error ?? 'IMAGE_PREPARE', 'Image preparation failed.');
@@ -130,5 +135,6 @@ export class ImagePreparation {
     signal.throwIfAborted();
     this.preparations.delete(message);
     this.history.refresh(message);
+    this.preparing.get(message)?.complete();
   }
 }

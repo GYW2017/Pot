@@ -194,7 +194,7 @@ export class Controller {
         ...this.archives.actions,
         'background-retry-close':(body:unknown)=>{
           z.strictObject({}).parse(body);
-          if (!this.chat.live?.agents.retryClosing()) throw new InputError('没有待重试的连接。');
+          if (!this.chat.connectionBudget.retryClosing()) throw new InputError('没有待重试的连接。');
           events.record('log','system','正在重新关闭未确认的外部连接。');
         },
         'background-cancel':(body:unknown)=>{

@@ -49,7 +49,16 @@ globalThis.fetch = async (url, init) => {
     ? {type:'function_call',id:'fc_1',call_id:'call_1',name:'reply_voice',arguments:'{"text":"晚上好"}',status:'completed'}
     : {type:'message',id:'msg_1',role:'assistant',status:'completed',
       content:[{type:'output_text',text:speech?'转写测试结果':'{"text":"ok"}',annotations:[]}]};
-  const output=names.includes('reply_sticker') && !voice && last.includes('mixed-sticker-fixture')
+  const stageFixture=last.match(/pot-stage-(gate|main)-(single|mixed|broken|partial|empty|progress)/);
+  const mode=stageFixture?.[2];
+  const partial=(mode==='partial'||mode==='empty')&&!rejected.has(mode);
+  if (partial) rejected.add(mode);
+  const finalText=partial ? mode==='empty'?'':'{"reply":' : mode==='broken' ? 'not json' :
+    stageFixture?.[1]==='gate'?'{"reply":true,"reason":"直接请求","interestScore":9}':'{"text":"verified"}';
+  const finalItem={...item,phase:'final_answer',content:[{type:'output_text',text:finalText,annotations:[]}]};
+  const progress={...item,id:'msg_0',phase:'commentary',content:[{type:'output_text',text:'正在检查进度',annotations:[]}]};
+  const output=stageFixture ? mode==='progress'?[progress]:mode==='mixed'||mode==='broken'?[progress,finalItem]:[finalItem]
+    : names.includes('reply_sticker') && !voice && last.includes('mixed-sticker-fixture')
     ? [{...item,id:'msg_0',phase:'commentary',content:[{type:'output_text',text:'正在选择工具',annotations:[]}]},
       {...item,phase:'final_answer',content:[{type:'output_text',text:'真的服了🤦‍♂️',annotations:[]}]},
       {type:'function_call',id:'fc_2',call_id:'call_2',name:'reply_sticker',arguments:'{"mood":"无语"}',status:'completed'}]
@@ -59,7 +68,8 @@ globalThis.fetch = async (url, init) => {
       {type:'response.output_item.added',output_index,item:part.type==='function_call'?{...part,arguments:''}:{...part,content:[]}},
       {type:'response.output_item.done',output_index,item:part},
     ]),
-    {type:'response.completed',response:{id:'resp_1',status:'completed',output,
+    {type:partial?'response.incomplete':'response.completed',response:{id:'resp_1',status:partial?'incomplete':'completed',output,
+      ...(partial && {incomplete_details:{reason:'max_output_tokens'}}),
       usage:{input_tokens:100,output_tokens:5,total_tokens:105,input_tokens_details:{cached_tokens:0},
         ...(last.includes('explicit-zero-reasoning') && {output_tokens_details:{reasoning_tokens:0}})}}},
   ];

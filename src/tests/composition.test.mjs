@@ -299,3 +299,27 @@ test('a saturated media queue shares a running batch and never runs a targeted l
   assert.equal(calls.length,34);
   assert.equal(new Set(calls).size,calls.length);
 });
+
+test('targeted readers finish on their own image while the rest of the automatic batch is still blocked',async t=>{
+  const data=new Conversations('bot',{}),media=new ImagePreparation(data);
+  media.scheduler.configure(1);
+  const a=msg('a'),b=msg('b');
+  const entered=Promise.withResolvers(),second=Promise.withResolvers(),one=Promise.withResolvers(),two=Promise.withResolvers();
+  const calls=[];
+  t.after(async()=>{one.resolve();two.resolve();await media.scheduler.idle();});
+  for(const [m,start,permit] of [[a,entered,one],[b,second,two]]) {
+    data.append(m);
+    media.register(m,async()=>{calls.push(m.id);start.resolve();await permit.promise;});
+  }
+  media.scheduleTurn(room,['a','b'],new Set([a,b]),()=>{});
+  await entered.promise;
+  const first=media.prepareOnce(a,AbortSignal.timeout(1500));
+  one.resolve();
+  await second.promise;
+  await first;
+  await media.prepareOnce(a,AbortSignal.timeout(1500));
+  assert.equal(media.scheduler.occupancy().running,1);
+  two.resolve();
+  await media.scheduler.idle();
+  assert.deepEqual(calls,['a','b']);
+});

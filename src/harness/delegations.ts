@@ -1,3 +1,4 @@
+import { fitTaskResult } from './tasks/result.js';
 import { sourceKey } from '../shared/storage.js';
 import type { JobStore,Ticket } from './tasks/ledger.js';
 import { isModelUnavailable } from './models/failures.js';
@@ -259,7 +260,10 @@ export class Delegations {
         if(!task.allowed())return 'skipped';
         // Never attempt a second delivery if the first send was ambiguous.
         progress('sending');
-        const reply:PreparedReply=Array.isArray(result) ? {segments:result} : result;
+        const reply:PreparedReply=Array.isArray(result) ? {segments:result} : {...result};
+        const only=reply.segments[0];
+        if (task.agentKey?.startsWith('task.') && reply.segments.length===1 && only?.type==='text')
+          reply.segments=[{...only,text:fitTaskResult(only.text)}];
         let prepared=false;
         const commit=(segments:Segment[])=>{
           if (!ticket || prepared) return;

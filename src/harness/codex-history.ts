@@ -1,6 +1,15 @@
 import { IdleCache, hour } from '../shared/idle-cache.js';
+import { BridgeError, type TokenUsage } from '../shared/errors.js';
 import { createHash } from 'node:crypto';
 import type { ModelRequest, ModelResult, ModelTarget } from './contracts.js';
+
+// A non-empty, truncated result still reached the provider with a known
+// layout. Keep its local prefix comparison on the failure path too.
+export class TruncatedCompletion extends BridgeError {
+  constructor(usage:TokenUsage|undefined,readonly historyPrefix:ModelResult['historyPrefix']) {
+    super('INCOMPLETE','Model response was truncated.',usage);
+  }
+}
 
 // Keep complete, append-only JSON blocks at the front of a Codex request.
 // Only the last user message selects triggers or contains per-turn data.

@@ -440,6 +440,7 @@ test('scheduled WebFetch scopes honor web and schedule reuse independently, and 
   revoke=true;
   await assert.rejects(run('a'),{code:'QQ_DENIED'});
   assert.equal(summary.length,6);
+  assert.ok([...main,...summary].every(id=>typeof id==='string' && id.length>0));
   assert.deepEqual(posts,Array(5).fill('verified'));
 });
 

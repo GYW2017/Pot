@@ -41,12 +41,12 @@ export function registerTask(tools:MainToolRegistry) {
     },
   });
   tools.register({
-    name:'task_control',fields:['taskRecords'],title:'管理后台任务',
+    name:'task_control',fields:['taskRecords','taskRecordCount'],title:'管理后台任务',
     description:'用户主动要求取消本人在本会话的后台任务，或补领发送未确认的结果时调用。'+
-      '从 taskRecords 选 index。仅查询进度时直接根据记录作答，未确认不代表一定未收到。不要说出内部编号。',
-    schema:z.strictObject({action:z.enum(['cancel','result']),index:z.int().min(0).max(7)}),
+      '从 taskRecords 选 index，未确认的可补领结果优先。若有 taskRecordCount，list 可从指定零基 index 查看后续记录。只在用户明确指定时操作更早的任务。不要说出内部编号。',
+    schema:z.strictObject({action:z.enum(['cancel','result','list']),index:z.int().nonnegative()}),
     isAvailable:t=>!!t.taskRecords?.length && t.triggers.every(m=>actionSource(m) && m.userId===t.triggers[0]?.userId),
-    validate:({index},t)=>!!t.taskRecords?.[index],
+    validate:({index},t)=>index<(t.taskRecordCount??t.taskRecords?.length??0),
     execute:({action,index},ctx)=>chat(ctx.host).controlTask(index,action),
   });
 }

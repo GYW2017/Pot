@@ -409,3 +409,132 @@ test('a live MCP connection can refresh its catalog independently of the model s
   assert.equal(events().filter(e=>e.boot).length,2);
   assert.equal(events().filter(e=>e.method==='tools/list').length,4);
 });
+
+test('a busy MCP generation stays retired when reuse is disabled and re-enabled before completion',async t=>{
+  const {ToolSettings}=await import('../../bin/admin/tool-settings.js');
+  const {TaskAgents}=await import('../../bin/harness/tasks/agent.js');
+  const {writeFileSync}=await import('node:fs');
+  const {types,events}=local(t);
+  const base=mkdtempSync(join(tmpdir(),'pot-task-live-policy-'));
+  const file=join(base,'harness.json'),config=cfg(),sessions=[];
+  writeFileSync(file,JSON.stringify({tools:config.tools}));
+  const agents=new TaskAgents(config.tools,{roleReady:()=>true,mainModelKey:'main',taskModelKey:'task'},types,{});
+  const settings=new ToolSettings(config.tools,file,()=>[],()=>({}),undefined,()=> 'test/main',
+    types,()=> 'test/worker',()=>agents.refresh());
+  const started=Promise.withResolvers(),release=Promise.withResolvers();
+  const run=id=>agents.run('task.weather',message(id),AbortSignal.timeout(6000),async(signal,exec)=>{
+    sessions.push(exec.session);
+    started.resolve();
+    await release.promise;
+    signal.throwIfAborted();
+  });
+  t.after(async()=>{release.resolve();agents.clear(()=>true);await agents.closed();rmSync(base,{recursive:true,force:true});});
+  const first=run('first');
+  await started.promise;
+  for(const enabled of [false,true])
+    settings.save({version:settings.snapshot().version,disabled:[],reuse:{'task.weather':enabled}});
+  release.resolve();
+  await first;
+  await agents.closed();
+  assert.equal(agents.connections,0);
+  await run('second');
+  assert.equal(events().filter(e=>e.boot).length,2);
+  assert.ok(sessions.every(Boolean));
+  assert.notEqual(sessions[0],sessions[1]);
+});
+
+test('long task results retain the exact outbound Unicode text across reopen and once-only recovery',async t=>{
+  const {TaskLedger}=await import('../../bin/harness/tasks/ledger.js');
+  const {ModelContexts}=await import('../../bin/admin/model-contexts.js');
+  const {randomBytes}=await import('node:crypto');
+  const {maxResultBytes}=await import('../../bin/harness/tasks/result.js');
+  const dir=mkdtempSync(join(tmpdir(),'pot-extended-results-')),config=cfg();
+  const contexts=new ModelContexts(dir,7);
+  contexts.key=randomBytes(32);
+  const path=join(dir,'tasks.sqlite'),types=local(t,true).types;
+  let issued,host,ledger;
+  const sent=[];
+  const models=new ModelRouter(config,'deepseek',{deepseek:{async complete(req){
+    if(req.role==='interest')return gate(true,'直接请求',false,10);
+    if(req.role==='task')return req.taskSteps.length?{text:'summary'}:tool('op_0',{q:'test'});
+    const data=JSON.parse(req.content);
+    if(data.toolFeedback)return answer(issued);
+    if(data.taskRecords?.length)return tool('task_control',{action:'result',index:0});
+    return taskCall();
+  }}});
+  const open=()=>{
+    ledger=new TaskLedger(path,contexts);
+    host=new Harness(config,{models,ledger,taskTypes:types,output:{async send(r){
+      sent.push(r);
+      if(r.sequence===2)throw Error('delivery unknown');
+    }}});
+  };
+  const close=async()=>{await host.stop();ledger.close();};
+  t.after(async()=>{await close();rmSync(dir,{recursive:true,force:true});});
+  open();
+  for(const [i,value] of ['回'.repeat(4096),'答'.repeat(4097),'🐾'.repeat(maxResultBytes/4),'🐾'.repeat(maxResultBytes/4+1)].entries()){
+    issued=value;
+    ask(host,'send'+i);await host.flush();
+    const delivery=sent.at(-1);
+    assert.equal(delivery.sequence,2);
+    const body=delivery.segments[0].text;
+    if(Buffer.byteLength(value)<=maxResultBytes)assert.equal(body,value);
+    else {
+      assert.ok(Buffer.byteLength(body)<=maxResultBytes);
+      assert.ok(body.isWellFormed());
+      assert.match(body,/已截短/);
+    }
+    await close();open();
+    const [ticket]=ledger.list(message('recover'));
+    assert.equal(ticket.available,true);
+    assert.equal(ledger.read(message('recover'),ticket.id),body);
+    ask(host,'claim'+i);await host.flush();
+    assert.equal(sent.at(-1).segments[0].text,body);
+    assert.equal(ledger.list(message('recover')).length,0);
+  }
+});
+
+test('more than eight newer tickets cannot hide a recoverable result or an older page from its owner',async t=>{
+  const {TaskLedger}=await import('../../bin/harness/tasks/ledger.js');
+  const {ModelContexts}=await import('../../bin/admin/model-contexts.js');
+  const {randomBytes}=await import('node:crypto');
+  const dir=mkdtempSync(join(tmpdir(),'pot-results-page-'));
+  const contexts=new ModelContexts(dir,7);
+  contexts.key=randomBytes(32);
+  const ledger=new TaskLedger(join(dir,'tasks.sqlite'),contexts),config=cfg(),sent=[],inputs=[],types=local(t).types;
+  const candidate=message('origin');
+  const save=(i,name='task.weather')=>{
+    const id=ledger.begin(candidate,name,['request'+i]);
+    assert.ok(ledger.beforeSend(id,'safe result '+i));
+    ledger.mark(id,'unconfirmed');
+    return id;
+  };
+  save(0);
+  for(let i=1;i<=8;i++)ledger.begin(candidate,'web_research',['other'+i]);
+  for(let i=0;i<9;i++)save('denied'+i,'task.hidden');
+  const models=new ModelRouter(config,'deepseek',{deepseek:{async complete(req){
+    if(req.role==='interest')return gate(true,'直接请求',false,10);
+    const data=JSON.parse(req.content);
+    inputs.push(data);
+    const which=data.triggerIds.at(-1);
+    if(data.toolFeedback)return answer('listed');
+    if(which==='page')return tool('task_control',{action:'list',index:8});
+    return tool('task_control',{action:'result',index:which==='old'?8:0});
+  }}});
+  const host=new Harness(config,{models,ledger,taskTypes:types,output:{send:async r=>{sent.push(r.segments[0].text);}}});
+  t.after(async()=>{await host.stop();ledger.close();rmSync(dir,{recursive:true,force:true});});
+  ask(host,'first');await host.flush();
+  assert.equal(sent.at(-1),'safe result 0');
+  assert.equal(inputs[0].taskRecords.length,8);
+  assert.equal(inputs[0].taskRecords[0].available,true);
+  for(let i=1;i<=9;i++)save(i);
+  ask(host,'page');await host.flush();
+  assert.equal(sent.at(-1),'listed');
+  const page=inputs.at(-1).toolFeedback.data.taskRecords;
+  assert.equal(page[0].index,8);
+  assert.ok(page[0].available);
+  assert.doesNotMatch(JSON.stringify(inputs),/task\.hidden|safe result 1|request9/);
+  ask(host,'old');await host.flush();
+  assert.equal(sent.at(-1),'safe result 1');
+  assert.equal(ledger.list(candidate).filter(r=>r.tool==='task.weather'&&r.available).length,8);
+});

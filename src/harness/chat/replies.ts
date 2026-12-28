@@ -1,3 +1,4 @@
+import { taskPageSize } from '../tasks/ledger.js';
 import { captureContext } from '../tasks/dependencies.js';
 import { resultTarget } from '../qq-reply.js';
 import { prepareReply } from './capabilities.js';
@@ -74,7 +75,9 @@ export class ChatReplies {
     }
     const records=this.delegations.ledger?.list(last).filter(t=>
       !t.tool.startsWith('task.') || this.delegations.agents!.allowed(groupId,t.tool.slice(5)))??[];
-    if (records.length) context.taskRecords=records.map(({id,...record},index)=>({index,...record}));
+    const taskPage=(start:number)=>records.slice(start,start+taskPageSize).map(({id,...record},i)=>({index:start+i,...record}));
+    if (records.length) context.taskRecords=taskPage(0);
+    if (records.length>taskPageSize) context.taskRecordCount=records.length;
     if (this.ports.documents && (context.triggers.some(m=>m.explicit || m.mentionedBot) || context.interest?.mode==='direct') &&
         context.triggers.every(m=>m.userId===last.userId && this.ports.documents!.accepts(m)) &&
         context.triggers.some(hasUserText)) {
@@ -182,7 +185,10 @@ export class ChatReplies {
     const registered=()=>allowed() && (invocation.registered?.()??invocation.active());
     const host: ChatHost = {
       phase:'initial',prepareTask:type=>this.delegations.agents!.prepare(last,type),
-      controlTask:(index,action)=>this.delegations.control(last,records[index],action,active),...lookupHost(()=>history.fork(context.triggers)),
+      controlTask:(index,action)=>action==='list'
+        ? {kind:'feedback',data:{taskRecords:taskPage(index),taskRecordCount:records.length}}
+        : this.delegations.control(last,records[index],action,active),
+      ...lookupHost(()=>history.fork(context.triggers)),
       sourceIds,history,live,send,active,eligible,
       delegate:(name,ack,web)=>delegate(invocation.name,name,ack,web,undefined,registered),
       lookup:request=>lookup(invocation.name,request,active),

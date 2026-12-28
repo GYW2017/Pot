@@ -107,6 +107,7 @@ export function buildContext(config: Config, role: Role, input: ContextInput, ou
           pendingTasks: input.pendingTasks,
           taskTypes:input.taskTypes,
           taskRecords:input.taskRecords,
+          taskRecordCount:input.taskRecordCount,
           linkedContext:input.linkedContext,
           recentAmbient:input.recentAmbient,
           lookupSupplements:input.lookupSupplements,

@@ -1,3 +1,4 @@
+import { maxResultBytes } from './result.js';
 import { abbreviated,aggregate } from './dependencies.js';
 import { randomBytes } from 'node:crypto';
 import { existsSync,mkdirSync } from 'node:fs';
@@ -13,7 +14,8 @@ interface Protector {
   openTask(id:string,bytes:Uint8Array):string|undefined;
 }
 export type TaskOwner=Pick<Message,'groupId'|'userId'>;
-export type Ticket={id:string;tool:string;state:string;delivery:string;available:boolean};
+export type Ticket={id:string;tool:string;state:string;delivery:string;available:boolean;updated:number};
+export const taskPageSize=8;
 export type JobStore=Pick<TaskLedger,'begin'|'mark'|'list'|'read'|'link'|'inherit'|'present'|'claimed'|'revoke'|'beforeSend'>;
 type Phase='queued'|'running'|'failed'|'cancelled'|'sent'|'unconfirmed';
 const day=86400000;
@@ -100,16 +102,19 @@ export class TaskLedger {
     } catch {this.warn();}
   }
   beforeSend(id:string,text?:string) {
-    const bytes=text && !containsCredentials(text) && text.length<=4096 ? this.protector?.sealTask(id,text) : undefined;
+    if (text && Buffer.byteLength(text)>maxResultBytes) throw new RangeError('Task receipt exceeds the delivery budget.');
+    const bytes=text && !containsCredentials(text) ? this.protector?.sealTask(id,text) : undefined;
     return !!this.open().prepare("UPDATE tasks SET state='completed',delivery='sending',result=?,updated=? WHERE id=? AND delivery='none'")
       .run(bytes??null,Date.now(),id).changes;
   }
   list(m:TaskOwner):Ticket[] {
     if (!this.db && !existsSync(this.file)) return [];
     try {
-      return this.open().prepare("SELECT id,tool,state,delivery,result IS NOT NULL AS available FROM tasks "+
+      // Fetch only metadata for this owner. The host filters revoked
+      // types before projecting a bounded page into the model request.
+      return this.open().prepare("SELECT id,tool,state,delivery,updated,(delivery='unconfirmed' AND result IS NOT NULL) AS available FROM tasks "+
         "WHERE owner=? AND room=? AND updated>? AND delivery<>'sent' AND state NOT IN ('cancelled','failed') "+
-        "ORDER BY updated DESC,rowid DESC LIMIT 8")
+        "ORDER BY available DESC,updated DESC,rowid DESC")
         .all(owner(m),hash(m.groupId),Date.now()-day).map(row=>({...row,available:!!row.available})) as Ticket[];
     } catch {this.warn();return [];}
   }

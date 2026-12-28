@@ -2,7 +2,6 @@ import { abbreviated,aggregate } from './dependencies.js';
 import { ConnectionBudget } from './connections.js';
 import { taskLimits,type TaskLimits } from './limits.js';
 import type { TaskExecution } from './api.js';
-import { setTimeout as wait } from 'node:timers/promises';
 import { randomUUID } from 'node:crypto';
 import { BridgeError } from '../../shared/errors.js';
 import { sourceKey } from '../../shared/storage.js';
@@ -27,6 +26,9 @@ export class TaskAgent {
   private readonly sources=new Set<string>();
   private idle?:NodeJS.Timeout;
   private busy=false;
+  private retiring=false;
+  retireAfterRun() {this.retiring=true;}
+  get retired() {return this.retiring;}
   get running() {return this.busy;}
   constructor(readonly group:string,readonly key:string,readonly reuse:boolean,
       private readonly budget:ConnectionBudget,readonly type?:TaskType,private readonly options?:TaskReuseOptions) {}
@@ -108,7 +110,7 @@ export class TaskAgent {
       return result;
     } finally {
       this.busy=false;
-      if (!this.controller.signal.aborted && this.reuse) {
+      if (!this.controller.signal.aborted && this.reuse && !this.retiring) {
         this.idle=setTimeout(release,(this.type?.idleMinutes??15)*60000).unref();
         this.lease?.idle();
       }
@@ -138,15 +140,11 @@ export class TaskAgent {
 // model route and policy. Each execution gets an independent abort signal.
 export class TaskAgents {
   private readonly agents=new Map<string,TaskAgent>();
-  private readonly closing=new Set<Promise<void>>();
-  private readonly failedCloses=new Set<TaskAgent>();
-  get unconfirmedCloses() {return this.failedCloses.size;}
+  get unconfirmedCloses() {return this.budget.unconfirmedCloses;}
   constructor(private readonly policy:ToolPolicy,private readonly model:TaskModel,
       readonly types:readonly TaskType[],private readonly defaults:Record<string,boolean>,
-      private readonly limits:TaskLimits=taskLimits.parse({}),private readonly changed:()=>void=()=>{}) {
-    this.budget=new ConnectionBudget(limits,changed);
-  }
-  private readonly budget:ConnectionBudget;
+      private readonly limits:TaskLimits=taskLimits.parse({}),changed:()=>void=()=>{},
+      private readonly budget=new ConnectionBudget(limits,changed)) {}
   get connections(){return this.budget.size;}
   resize(){this.budget.resize();}
 
@@ -164,35 +162,10 @@ export class TaskAgents {
   private release(id:string,agent:TaskAgent) {
     if (this.agents.get(id)!==agent) return;
     this.agents.delete(id);
-    this.dispose(agent);
+    this.budget.dispose(agent);
   }
 
-  private dispose(agent:TaskAgent) {
-    const done=this.closeWithRetry(agent);
-    this.closing.add(done);
-    void done.then(()=>this.closing.delete(done));
-  }
-
-  private async closeWithRetry(agent:TaskAgent) {
-    for (const delay of [0,100,400]) {
-      if (delay) await wait(delay);
-      try {
-        await agent.close();
-        return;
-      } catch { /* Keep the lease and retry only cleanup, never the operation. */ }
-    }
-    this.failedCloses.add(agent);
-    console.warn('外部连接关闭未确认，保留连接名额，可在后台任务页重试。');
-    this.changed();
-  }
-
-  retryClosing() {
-    const failures=[...this.failedCloses];
-    this.failedCloses.clear();
-    for (const agent of failures) this.dispose(agent);
-    if (failures.length) this.changed();
-    return failures.length;
-  }
+  retryClosing() {return this.budget.retryClosing();}
 
   run<T>(key:string,message:Pick<Message,'groupId'|'userId'>,signal:AbortSignal,work:(signal:AbortSignal,execution?:TaskExecution)=>Promise<T>,
       tracking?:{ticket?:string;inherit:(parent:string)=>void;dependencies?:ReadonlySet<string>;allowed:()=>boolean}) {
@@ -205,7 +178,7 @@ export class TaskAgents {
     const options=type && this.policy.taskReuse?.[key];
     const id=JSON.stringify([groupId,userId,key,this.model.mainModelKey,this.model.taskModelKey,this.policy.providers[key]]);
     let prior=this.agents.get(id);
-    if (prior && !prior.running && (!reuse || !prior.compatible(options) || prior.stale(this.limits.reuseTurns))) {
+    if (prior && !prior.running && (!reuse || prior.retired || !prior.compatible(options) || prior.stale(this.limits.reuseTurns))) {
       this.release(id,prior);
       prior=undefined;
     }
@@ -231,7 +204,7 @@ export class TaskAgents {
       });
       return work(abort,{session,perform,freshScope:reuse?undefined:session});
     },release,valid).then(value=>{
-      if (!cached || this.policy.reuse?.[key]===false || !agent.compatible(this.policy.taskReuse?.[key])) release();
+      if (!cached || agent.retired || this.policy.reuse?.[key]===false || !agent.compatible(this.policy.taskReuse?.[key])) release();
       return value;
     },error=>{release();throw error;});
   }
@@ -255,20 +228,17 @@ export class TaskAgents {
       const allowed=agent.type ? this.allowed(agent.group,agent.type.id)
         : permitted(this.policy,agent.group,agent.key,this.model.mainModelKey);
       const reuse=this.policy.reuse?.[agent.key]??agent.type?.reuse??this.defaults[agent.key]??false;
-      if (!allowed || (!agent.running && agent.reuse && (!reuse || !agent.compatible(this.policy.taskReuse?.[agent.key])))) this.release(id,agent);
+      if (!allowed) this.release(id,agent);
+      else if (agent.reuse && (!reuse || !agent.compatible(this.policy.taskReuse?.[agent.key]))) {
+        // A second settings save must never revive this generation.
+        if (agent.running) agent.retireAfterRun();
+        else this.release(id,agent);
+      }
     }
   }
 
   clear(matches:(group:string)=>boolean,preserve?:string) {
     for (const [id,agent] of this.agents) if (agent.key!==preserve && matches(agent.group)) this.release(id,agent);
   }
-  async closed() {
-    if (!this.closing.size) return;
-    let timer:NodeJS.Timeout|undefined;
-    try {
-      await Promise.race([Promise.allSettled(this.closing),new Promise<void>(resolve=>{
-        timer=setTimeout(()=>{console.warn('后台服务关闭超时，仍有连接在清理。');resolve();},5000);
-      })]);
-    } finally {clearTimeout(timer);}
-  }
+  closed() {return this.budget.closed();}
 }

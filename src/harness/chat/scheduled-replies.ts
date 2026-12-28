@@ -216,7 +216,7 @@ export class ScheduledReplies {
     if (!content.trim()) throw new BridgeError('TOOL_RESULT','Empty scheduled delivery.');
     const target =
       job.replyTo && job.expires && Date.now() < job.expires
-        ? { replyToId: job.replyTo, sequence: 2 as const }
+        ? { replyToId: job.replyTo, sequence: 2 as const, passiveDeadline:job.expires }
         : { proactive: true as const };
     const history = this.history.mainFor(groupId);
     const receipt = await this.ports.output.send({ groupId, ...target, sourceIds: [], segments }, signal, () => {

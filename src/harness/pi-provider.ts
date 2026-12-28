@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
 import { boundedJsonLines, BoundedJsonlWriter, leadingJsonId } from '../shared/bounded-jsonl.js';
 import { agentRole,toolCallSchema,BridgeError,maxBridgeRequests,maxFrameBytes,piSelection,piTargetFor,usageSchema,webResults,webLinks,webFetchResult,webFetchTask,type WebFetchTask,type PiSelection } from '../bridge/protocol.js';
-import { codexHistory, HistoryPrefixes } from './codex-history.js';
+import { codexHistory, HistoryPrefixes, TruncatedCompletion } from './codex-history.js';
 import type { ModelProvider, ModelRequest, ModelResult, ModelTarget } from './contracts.js';
 
 type Frame = {id:string|null; progress?:true; result?:Record<string,unknown>; error?:{code:string;message:string;usage?:unknown;transport?:unknown}};
@@ -220,25 +220,29 @@ export class PiProvider implements ModelProvider {
       audioPcm:request.audioPcm?.toString('base64'),
       imageSha256: request.imageSha256, captionId, messages: parts ?? [{ role: 'user', content }], timeoutMs };
     return this.exchange('complete',params,signal,timeoutMs,(result,usage)=>{
-      const historyPrefix = parts && params.sessionId
+      const compare = () => parts && params.sessionId
         ? (this.prefixes ??= new HistoryPrefixes()).compare(params.sessionId, target, params.system, request.tools,
           parts, result.tailTools===true)
         : undefined;
       const names=result.declaredTools;
       const declaredTools=Array.isArray(names) ? request.tools?.map(t=>t.name).filter(name=>names.includes(name)) : undefined;
-      const diagnostics = {usage,declaredTools,...(historyPrefix && {historyPrefix})};
+      const diagnostics = () => {
+        const historyPrefix=compare();
+        return {usage,declaredTools,...(historyPrefix && {historyPrefix})};
+      };
       if (result.stopReason === 'toolUse') {
         const call = toolCallSchema.safeParse(result.toolCall);
         if (!call.success || result.text !== undefined || !request.tools?.some(t => t.name === call.data.name))
           throw new BridgeError('INVALID_MAIN_SCHEMA','Unexpected tool frame.',usage);
-        return {text:'',toolCall:call.data,...(request.role==='task' && typeof result.callId==='string' && {callId:result.callId}),...diagnostics};
+        return {text:'',toolCall:call.data,...(request.role==='task' && typeof result.callId==='string' && {callId:result.callId}),...diagnostics()};
       }
       if (result.toolCall !== undefined) throw new BridgeError('PROTOCOL_ERROR','Unexpected tool frame.');
-      if (result.stopReason !== 'stop') throw new BridgeError('INCOMPLETE', 'Model response was truncated.', usage);
+      if (result.stopReason !== 'stop')
+        throw new TruncatedCompletion(usage,typeof result.text==='string' && result.text.trim() ? compare() : undefined);
       if (typeof result.text !== 'string') throw new BridgeError('PROTOCOL_ERROR','Missing text.');
       const sources = request.webSearch ? webLinks.safeParse(result.sources) : undefined;
       if (sources && !sources.success) throw new BridgeError('WEB_SEARCH_RESPONSE','Invalid search links.',usage);
-      return {text:result.text,...diagnostics,samples:typeof result.samples==='number'?result.samples:undefined,
+      return {text:result.text,...diagnostics(),samples:typeof result.samples==='number'?result.samples:undefined,
         ...(sources ? {sources:sources.data} : {})};
     },request.onProgress);
   }

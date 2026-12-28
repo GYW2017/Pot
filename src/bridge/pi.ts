@@ -10,6 +10,25 @@ import type { loadPiSettings } from './pi-settings.js';
 import { agentRole,toolCallSchema,BridgeError,piTargetFor,type Completion,type Provider,type TokenUsage } from './protocol.js';
 import { interruptedTransport, ProviderAttempt } from './provider-error.js';
 
+// A Responses completion can include status messages and a final answer.
+// Only SDK metadata identifies phases. Never guess from the text or try to
+// salvage malformed JSON by extracting a substring.
+function answerText(blocks:readonly {text:string;textSignature?:string}[]) {
+  const legacy:string[]=[],final:string[]=[];
+  for (const block of blocks) {
+    let phase:unknown;
+    if (block.textSignature?.startsWith('{')) {
+      try {
+        const signature=JSON.parse(block.textSignature);
+        if (signature?.v===1) phase=signature.phase;
+      } catch { /* Older signatures may contain an arbitrary item ID. */ }
+    }
+    if (phase==='final_answer') final.push(block.text);
+    else if (phase!=='commentary') legacy.push(block.text);
+  }
+  return (final.length ? final : legacy).join('');
+}
+
 function levelName(level: ModelThinkingLevel) {
   return level === 'off' ? 'none' : level;
 }
@@ -208,7 +227,7 @@ export function createPi(enabled: { deepseek: boolean; openai: boolean }, imageC
       throw new BridgeError(code,reason instanceof BridgeError ? reason.message : 'Request aborted.',usage,
         interruptedTransport(code==='TIMEOUT' ? 'timeout' : 'interrupted'));
     }
-    const textBlocks = response.content.filter(block => block.type === 'text');
+    const text=answerText(response.content.filter(block=>block.type==='text'));
     if (response.stopReason === 'toolUse' || response.stopReason === 'stop') {
       const calls = response.content.filter(block => block.type === 'toolCall');
       if (calls.length || response.stopReason === 'toolUse') {
@@ -219,8 +238,7 @@ export function createPi(enabled: { deepseek: boolean; openai: boolean }, imageC
           throw new BridgeError('INVALID_MAIN_SCHEMA','Unexpected tool call.',usage);
         // Codex can emit progress messages before a call. Only visible
         // answer text is eligible for a tool's optional caption.
-        const companion=textBlocks.filter(block=>!/"phase"\s*:\s*"commentary"/.test(block.textSignature ?? ''))
-          .map(block=>block.text).join('').trim();
+        const companion=text.trim();
         if (companion && companion.length<=256) parsed.data.accompanyingText=companion;
         return {provider,model:model.id,reasoning:levelName(level),stopReason:'toolUse',
           toolCall:parsed.data,...(request.role==='task' && {callId:call!.id}),usage,declaredTools,...(tailTools && {tailTools}),durationMs:Math.round(performance.now()-started)};
@@ -231,7 +249,6 @@ export function createPi(enabled: { deepseek: boolean; openai: boolean }, imageC
       throw attempt.failure({provider,stopReason:response.stopReason,errorMessage:response.errorMessage,usage,
         output:response.content.length>0});
     }
-    const text=textBlocks.map(block=>block.text).join('');
     if (request.role==='interest' && !text.trim() && (response.stopReason==='length' || output>=request.maxTokens))
       throw new BridgeError('INCOMPLETE', 'Gate output budget exhausted before the decision.', usage);
     if (!text) throw new BridgeError('EMPTY_RESPONSE', 'No text returned.', usage);

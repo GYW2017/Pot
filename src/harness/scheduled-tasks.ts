@@ -66,7 +66,8 @@ export class ScheduledTasks {
         );
         CREATE INDEX IF NOT EXISTS jobs_due ON jobs(due);
         CREATE INDEX IF NOT EXISTS jobs_owner ON jobs(scope,owner);
-        CREATE TABLE IF NOT EXISTS receipts(event TEXT PRIMARY KEY,created INTEGER NOT NULL,job TEXT NOT NULL);`);
+        CREATE TABLE IF NOT EXISTS receipts(event TEXT PRIMARY KEY,created INTEGER NOT NULL,job TEXT NOT NULL);
+        CREATE INDEX IF NOT EXISTS receipt_history ON receipts(job,created);`);
       const columns=db.prepare('PRAGMA table_info(jobs)').all().map(row=>row.name);
       if (!columns.includes('archive_source')) db.exec('ALTER TABLE jobs ADD COLUMN archive_source TEXT');
       if (!columns.includes('prompt_archive_source')) db.exec('ALTER TABLE jobs ADD COLUMN prompt_archive_source TEXT');
@@ -76,6 +77,22 @@ export class ScheduledTasks {
       if (!columns.includes('retry_count')) db.exec('ALTER TABLE jobs ADD COLUMN retry_count INTEGER NOT NULL DEFAULT 0');
       if (!columns.includes('scheduled_due')) db.exec('ALTER TABLE jobs ADD COLUMN scheduled_due INTEGER');
       db.exec('CREATE INDEX IF NOT EXISTS jobs_legacy ON jobs(scope) WHERE due IS NOT NULL AND (archive_source IS NULL OR prompt_archive_source IS NULL)');
+      if (!columns.includes('body_archive_source')) {
+        db.exec(`BEGIN IMMEDIATE;
+          ALTER TABLE jobs ADD COLUMN body_source TEXT;
+          ALTER TABLE jobs ADD COLUMN body_archive_source TEXT;
+          UPDATE jobs SET body_source=COALESCE(prompt_source,source),
+            body_archive_source=COALESCE(prompt_archive_source,archive_source);
+          -- The old schema did not distinguish a new prompt from a full
+          -- rewrite. If an earlier receipt predates the saved prompt, the
+          -- original title cannot be attributed reliably.
+          UPDATE jobs SET status='needs_confirmation',due=NULL,scheduled_due=NULL,
+            reply=NULL,expires=NULL,result=NULL,body_source=NULL,body_archive_source=NULL
+            WHERE due IS NOT NULL AND kind='agent' AND EXISTS(
+              SELECT 1 FROM receipts p JOIN receipts prior ON prior.job=p.job AND prior.rowid<p.rowid
+              WHERE p.job=jobs.id AND p.event=jobs.prompt_source);
+          COMMIT;`);
+      }
       this.prune(db,Date.now());
       this.db=db;
       return db;
@@ -129,7 +146,7 @@ export class ScheduledTasks {
       if (typeof id==='string' && hash(String(row.scope),String(row.owner),id)===row.source &&
           row.prompt_source===row.source) {
         const key=sourceKey(room,id);
-        db.prepare('UPDATE jobs SET archive_source=?,prompt_archive_source=? WHERE id=?').run(key,key,row.id!);
+        db.prepare('UPDATE jobs SET archive_source=?,prompt_archive_source=?,body_archive_source=? WHERE id=?').run(key,key,key,row.id!);
       } else {
         db.prepare("UPDATE jobs SET status='needs_confirmation',due=NULL,scheduled_due=NULL,reply=NULL,expires=NULL,result=NULL WHERE id=?").run(row.id!);
       }
@@ -158,9 +175,10 @@ export class ScheduledTasks {
       const previous=JSON.stringify([...legacy]);
       const rows=db.prepare(`UPDATE jobs SET due=NULL,status='cancelled',last=?,body='',prompt=NULL,result=NULL,reply=NULL
         WHERE scope=? AND (? IS NULL OR owner=?) AND status<>'cancelled' AND (archive_source IN (SELECT value FROM json_each(?))
-        OR prompt_archive_source IN (SELECT value FROM json_each(?))
-        OR source IN (SELECT value FROM json_each(?)) OR prompt_source IN (SELECT value FROM json_each(?)))
-        RETURNING id`).all(Date.now(),scope,owner??null,owner??null,keys,keys,previous,previous);
+        OR prompt_archive_source IN (SELECT value FROM json_each(?)) OR body_archive_source IN (SELECT value FROM json_each(?))
+        OR source IN (SELECT value FROM json_each(?)) OR prompt_source IN (SELECT value FROM json_each(?))
+        OR body_source IN (SELECT value FROM json_each(?)))
+        RETURNING id`).all(Date.now(),scope,owner??null,owner??null,keys,keys,keys,previous,previous,previous);
       if (!rows.length) return;
       for (const row of rows) this.running.get(String(row.id))?.controller.abort();
       this.notify();
@@ -300,11 +318,17 @@ export class ScheduledTasks {
         }
         if (tool.action!=='cancel') {
           const key=sourceKey(sender.groupId,sender.id);
-          db.prepare('UPDATE jobs SET prompt_source=CASE WHEN prompt IS NULL THEN NULL '+
-            'WHEN ? THEN ? ELSE coalesce(prompt_source,source) END,source=?,'+
-            'prompt_archive_source=CASE WHEN ? THEN ? ELSE coalesce(prompt_archive_source,archive_source) END,'+
-            'archive_source=? WHERE id=?')
-            .run(Number(!!tool.prompt),event,event,Number(!!(tool.prompt || tool.text)),key,key,id);
+          // A prompt-only edit must not take ownership of the old title.
+          // A reminder has no separate prompt, so its instructions follow the body.
+          const titleChanged=Number(tool.text!==undefined);
+          const promptChanged=Number(tool.prompt!==undefined);
+          db.prepare(`UPDATE jobs SET
+            body_source=CASE WHEN ? THEN ? ELSE body_source END,
+            body_archive_source=CASE WHEN ? THEN ? ELSE body_archive_source END,
+            prompt_source=CASE WHEN prompt IS NULL THEN NULL WHEN ? THEN ? ELSE prompt_source END,
+            prompt_archive_source=CASE WHEN ? THEN ? WHEN prompt IS NULL THEN body_archive_source ELSE prompt_archive_source END,
+            source=?,archive_source=? WHERE id=?`)
+            .run(titleChanged,event,titleChanged,key,promptChanged,event,promptChanged||titleChanged,key,event,key,id);
         }
         db.prepare('INSERT INTO receipts VALUES(?,?,?)').run(event,now,id);
         db.exec('COMMIT');

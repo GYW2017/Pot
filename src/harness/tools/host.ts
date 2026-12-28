@@ -42,7 +42,7 @@ export type LookupRequest={
 export type ChatHost = LookupHost & {
   phase:'initial';
   prepareTask:(type:string)=>{valid:()=>boolean};
-  controlTask:(index:number,action:'cancel'|'result')=>ToolOutcome;
+  controlTask:(index:number,action:'cancel'|'result'|'list')=>ToolOutcome;
   sourceIds:string[];
   history:GateHistory;
   live:GateHistory;

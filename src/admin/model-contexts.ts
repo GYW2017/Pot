@@ -4,6 +4,7 @@ import { rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { z } from 'zod';
 import { GateHistory, type Timeline } from '../harness/gate-history.js';
+import { maxResultBytes,maxSealedResultBytes } from '../harness/tasks/result.js';
 import { hash } from '../shared/storage.js';
 import { openForMachine, sealForMachine } from './qq-login.js';
 
@@ -80,6 +81,7 @@ export class ModelContexts {
   // Task receipts have their own authenticated domain. Never write a
   // plaintext substitute when machine protection is unavailable.
   sealTask(id:string,text:string) {
+    if (Buffer.byteLength(text)>maxResultBytes) return;
     const key=this.unlock();
     if (!key) return;
     const iv=randomBytes(12);
@@ -91,7 +93,7 @@ export class ModelContexts {
 
   openTask(id:string,bytes:Uint8Array) {
     const key=this.unlock();
-    if (!key || bytes.length<29 || bytes.length>32768) return;
+    if (!key || bytes.length<29 || bytes.length>maxSealedResultBytes) return;
     try {
       const decipher=createDecipheriv('aes-256-gcm',key,bytes.subarray(0,12));
       decipher.setAAD(Buffer.from('Pot/task/v1/'+id));

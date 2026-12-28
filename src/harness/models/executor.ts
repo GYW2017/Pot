@@ -1,3 +1,4 @@
+import { TruncatedCompletion } from '../codex-history.js';
 import { IdleCache, hour } from '../../shared/idle-cache.js';
 import { randomUUID } from 'node:crypto';
 import { connectionDelay } from './failures.js';
@@ -197,6 +198,7 @@ export class ModelExecutor {
         failure = err;
         if (err instanceof BridgeError) {
           usage ??= err.usage;
+          if (err instanceof TruncatedCompletion) historyPrefix=err.historyPrefix;
           // An optional reviewer may use a different model on the same
           // provider. Its outage must not suspend the chat delivery path.
           if (bindings===this.current && !signal.aborted) {

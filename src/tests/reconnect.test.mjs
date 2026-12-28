@@ -392,3 +392,47 @@ test('real OneBot recall aborts inference, marks the archive and removes evidenc
   assert.doesNotMatch(JSON.stringify(calls),/private-fixture/);
   await panel.action('disconnect',{});
 });
+
+test('manual reconnect keeps failed cleanup visible and reserves capacity until the old transport actually closes',async t=>{
+  const cfg=structuredClone(config);
+  cfg.background.connections=1;
+  cfg.background.perService=1;
+  const panel=setup(t,{config:cfg,models:directRouter(cfg)});
+  let fail=true,opened=0,live=0,peak=0;
+  const type={id:'demo',description:'offline',provider:'test',reuse:true,idleMinutes:1,maxSteps:1,
+    timeoutMs:8000,source:{async open(){
+      const n=++opened;
+      peak=Math.max(peak,++live);
+      return {discover:async()=>[],close:async()=>{
+        if(n===1&&fail)throw Error('still live');
+        live--;
+      }};
+    }}};
+  const chat=panel.chat;
+  chat.options.taskTypes=[type];
+  const open=()=>{
+    chat.start({send:async()=>{}},undefined,['ob11:88:group:22']);
+    return chat.live.agents;
+  };
+  const run=agents=>agents.run('task.demo',{groupId:'ob11:88:group:22',userId:'11'},
+    AbortSignal.timeout(5000),async()=>true);
+  const first=open();
+  await run(first);
+  await panel.action('disconnect',{});
+  assert.equal(panel.snapshot().queues.unconfirmedCloses,1);
+  const second=open();
+  assert.notEqual(first,second);
+  assert.equal(second.connections,1);
+  assert.equal(second.unconfirmedCloses,1);
+  const pending=run(second);
+  await tick();
+  assert.equal(opened,1);
+  fail=false;
+  await panel.action('background-retry-close',{});
+  await pending;
+  assert.equal(peak,1);
+  assert.equal(opened,2);
+  assert.equal(panel.snapshot().queues.unconfirmedCloses,0);
+  await panel.disconnect();
+  assert.equal(live,0);
+});

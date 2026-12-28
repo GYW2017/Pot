@@ -8,7 +8,7 @@ import type { InterestHint } from './topic-interest.js';
 
 // Only approved, model-safe option lists may be requested by a tool.
 // Missing grants remove the corresponding tail field on every turn.
-export const optionFields=['taskTypes','taskRecords','imageOptions','recentTopics','mentionOptions',
+export const optionFields=['taskTypes','taskRecords','taskRecordCount','imageOptions','recentTopics','mentionOptions',
   'profileMention','stickerMoods','drawOptions'] as const;
 export type OptionField=typeof optionFields[number];
 
@@ -52,7 +52,8 @@ export interface TurnData {
   scheduleFeedback?: ScheduleFeedback;
   scheduled?: boolean;
   pendingTasks?: string[];
-  taskRecords?:{index:number;tool:string;state:string;delivery:string;available:boolean}[];
+  taskRecordCount?:number;
+  taskRecords?:{index:number;tool:string;state:string;delivery:string;available:boolean;updated:number}[];
   taskTypes?:{id:string;description:string}[];
   followUp?: boolean;
   textOnly?: boolean;
