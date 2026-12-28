@@ -2,13 +2,14 @@ import { abbreviated,aggregate } from './dependencies.js';
 import { ConnectionBudget } from './connections.js';
 import { taskLimits,type TaskLimits } from './limits.js';
 import type { TaskExecution } from './api.js';
+import { setTimeout as wait } from 'node:timers/promises';
 import { randomUUID } from 'node:crypto';
 import { BridgeError } from '../../shared/errors.js';
 import { sourceKey } from '../../shared/storage.js';
 import { untilAborted } from '../../shared/abort.js';
 import type { Message } from '../contracts.js';
 import type { Progress } from '../delegations.js';
-import { permitted,type ToolPolicy } from '../tool-policy.js';
+import { permitted,type ToolPolicy,type TaskReuseOptions } from '../tool-policy.js';
 import { taskKey,type TaskConnection,type TaskType } from './api.js';
 import { toolLoop,type Mission,type TaskModel } from './tool-loop.js';
 
@@ -17,8 +18,9 @@ const revoked=()=>new BridgeError('TOOL_POLICY_CHANGED','Task authorization chan
 export class TaskAgent {
   private lease?:Awaited<ReturnType<ConnectionBudget['acquire']>>;
   private opening?:Promise<void>;
+  private cleanup?:()=>Promise<void>;
   private rounds=0;
-  private readonly session=randomUUID();
+  private session=randomUUID();
   private connection?:TaskConnection;
   private readonly controller=new AbortController();
   private previous?:string;
@@ -27,10 +29,28 @@ export class TaskAgent {
   private busy=false;
   get running() {return this.busy;}
   constructor(readonly group:string,readonly key:string,readonly reuse:boolean,
-      private readonly budget:ConnectionBudget,readonly type?:TaskType) {}
+      private readonly budget:ConnectionBudget,readonly type?:TaskType,private readonly options?:TaskReuseOptions) {}
+
+  compatible(options?:TaskReuseOptions) {
+    return this.options?.session===options?.session && this.options?.summary===options?.summary &&
+      this.options?.catalog===options?.catalog;
+  }
 
   stale(limit:number) {
-    return !!this.type && (this.connection?.closed || this.rounds>=limit);
+    // Legacy boolean-only policies rotate the whole agent at the bound.
+    return !!this.type && (this.connection?.closed || (!this.options && this.rounds>=limit));
+  }
+
+  begin(limit:number) {
+    if (!this.type) return;
+    const rotate=this.rounds>=limit;
+    if (rotate || this.options?.session===false) this.session=randomUUID();
+    if (rotate || this.options?.summary===false) {
+      this.previous=undefined;
+      this.ticket=undefined;
+      this.sources.clear();
+    }
+    if (rotate) this.rounds=0;
   }
 
   private ticket?:string;
@@ -51,15 +71,15 @@ export class TaskAgent {
     if (this.busy) this.controller.abort(revoked());
     this.previous=undefined;
     this.sources.clear();
-    try {
-      // A cancelled call may return immediately. Drain late opens here,
-      // keeping their capacity reserved until the real transport closes.
-      await this.opening?.catch(()=>{});
-      const connection=this.connection;
-      this.connection=undefined;
-      await connection?.close();
-    } catch {console.warn('后台服务连接关闭失败。');}
-    finally {this.lease?.release();}
+    // Keep failed closes out of the idle eviction pool. A late or failed
+    // handshake may already own a transport even without a connection.
+    this.lease?.activate();
+    await this.opening?.catch(()=>{});
+    if (this.connection) await this.connection.close();
+    else await this.cleanup?.();
+    this.connection=undefined;
+    this.cleanup=undefined;
+    this.lease?.release();
   }
 
   async execute<T>(parent:AbortSignal,run:(signal:AbortSignal,session:string)=>Promise<T>,release:()=>void,valid?:()=>boolean) {
@@ -78,7 +98,7 @@ export class TaskAgent {
           this.lease=await this.budget.acquire(type.source.serviceKey??type.provider,signal,release);
           signal.throwIfAborted();
           if (!valid?.()) throw revoked();
-          this.connection=await type.source.open(signal);
+          this.connection=await type.source.open(signal,close=>{this.cleanup=close;});
         })();
         await untilAborted(signal,()=>this.opening!);
       }
@@ -103,13 +123,13 @@ export class TaskAgent {
     check();
     progress('discovering');
     if (!this.connection || this.connection.closed) throw revoked();
-    const tools=await this.connection.discover(signal);
+    const tools=await this.connection.discover(signal,{reuseCatalog:this.options?.catalog!==false});
     check();
     const summary=await toolLoop(model,this.session,mission,this.previous,tools,
       type.maxSteps,signal,check,progress);
     check();
     this.rounds++;
-    if (this.reuse) this.previous=summary;
+    if (this.reuse && this.options?.summary!==false) this.previous=summary;
     return summary;
   }
 }
@@ -119,10 +139,12 @@ export class TaskAgent {
 export class TaskAgents {
   private readonly agents=new Map<string,TaskAgent>();
   private readonly closing=new Set<Promise<void>>();
+  private readonly failedCloses=new Set<TaskAgent>();
+  get unconfirmedCloses() {return this.failedCloses.size;}
   constructor(private readonly policy:ToolPolicy,private readonly model:TaskModel,
       readonly types:readonly TaskType[],private readonly defaults:Record<string,boolean>,
-      private readonly limits:TaskLimits=taskLimits.parse({})) {
-    this.budget=new ConnectionBudget(limits);
+      private readonly limits:TaskLimits=taskLimits.parse({}),private readonly changed:()=>void=()=>{}) {
+    this.budget=new ConnectionBudget(limits,changed);
   }
   private readonly budget:ConnectionBudget;
   get connections(){return this.budget.size;}
@@ -142,9 +164,34 @@ export class TaskAgents {
   private release(id:string,agent:TaskAgent) {
     if (this.agents.get(id)!==agent) return;
     this.agents.delete(id);
-    const done=agent.close();
+    this.dispose(agent);
+  }
+
+  private dispose(agent:TaskAgent) {
+    const done=this.closeWithRetry(agent);
     this.closing.add(done);
-    void done.finally(()=>this.closing.delete(done));
+    void done.then(()=>this.closing.delete(done));
+  }
+
+  private async closeWithRetry(agent:TaskAgent) {
+    for (const delay of [0,100,400]) {
+      if (delay) await wait(delay);
+      try {
+        await agent.close();
+        return;
+      } catch { /* Keep the lease and retry only cleanup, never the operation. */ }
+    }
+    this.failedCloses.add(agent);
+    console.warn('外部连接关闭未确认，保留连接名额，可在后台任务页重试。');
+    this.changed();
+  }
+
+  retryClosing() {
+    const failures=[...this.failedCloses];
+    this.failedCloses.clear();
+    for (const agent of failures) this.dispose(agent);
+    if (failures.length) this.changed();
+    return failures.length;
   }
 
   run<T>(key:string,message:Pick<Message,'groupId'|'userId'>,signal:AbortSignal,work:(signal:AbortSignal,execution?:TaskExecution)=>Promise<T>,
@@ -155,16 +202,18 @@ export class TaskAgents {
     const valid=()=>tracking?.allowed()!==false && (!route || route.valid());
     const {groupId,userId}=message;
     const reuse=this.policy.reuse?.[key]??type?.reuse??this.defaults[key]??false;
+    const options=type && this.policy.taskReuse?.[key];
     const id=JSON.stringify([groupId,userId,key,this.model.mainModelKey,this.model.taskModelKey,this.policy.providers[key]]);
     let prior=this.agents.get(id);
-    if (prior && !prior.running && (!reuse || prior.stale(this.limits.reuseTurns))) {
+    if (prior && !prior.running && (!reuse || !prior.compatible(options) || prior.stale(this.limits.reuseTurns))) {
       this.release(id,prior);
       prior=undefined;
     }
     // A nested tool must never tear down an occupied agent or enqueue
     // behind its own worker. Use an independent execution in that case.
     const cached=reuse && !prior?.running;
-    const agent=(cached && prior) || new TaskAgent(groupId,key,cached,this.budget,type);
+    const agent=(cached && prior) || new TaskAgent(groupId,key,cached,this.budget,type,options);
+    agent.begin(this.limits.reuseTurns);
     const handle=cached?id:randomUUID();
     this.agents.set(handle,agent);
     const release=()=>this.release(handle,agent);
@@ -182,7 +231,7 @@ export class TaskAgents {
       });
       return work(abort,{session,perform,freshScope:reuse?undefined:session});
     },release,valid).then(value=>{
-      if (!cached) release();
+      if (!cached || this.policy.reuse?.[key]===false || !agent.compatible(this.policy.taskReuse?.[key])) release();
       return value;
     },error=>{release();throw error;});
   }
@@ -206,7 +255,7 @@ export class TaskAgents {
       const allowed=agent.type ? this.allowed(agent.group,agent.type.id)
         : permitted(this.policy,agent.group,agent.key,this.model.mainModelKey);
       const reuse=this.policy.reuse?.[agent.key]??agent.type?.reuse??this.defaults[agent.key]??false;
-      if (!allowed || (!agent.running && agent.reuse && !reuse)) this.release(id,agent);
+      if (!allowed || (!agent.running && agent.reuse && (!reuse || !agent.compatible(this.policy.taskReuse?.[agent.key])))) this.release(id,agent);
     }
   }
 

@@ -40,18 +40,18 @@ export class DrawingHandler {
   async retrieve(request: Message, access: DrawAccess | undefined, signal: AbortSignal): Promise<Outcome> {
     const { groupId, id } = request;
     if (!this.allowed(groupId)) return 'skipped';
-    const send = (segments:Segment[],named=false)=>this.ports.output.send(
+    const send = (segments:Segment[],named=false,current=()=>true)=>this.ports.output.send(
       {groupId,replyToId:id,sourceIds:[id],segments},signal,()=>{
         signal.throwIfAborted();
-        if (!this.allowed(groupId) || (named && !access?.registered()))
+        if (!current() || !this.allowed(groupId) || (named && !access?.registered()))
           throw new BridgeError('QQ_DENIED','Drawing access revoked.');
       });
     let delivered: { history: GateHistory; image: Buffer; receipt: Delivery | void; description?: string } | undefined;
-    const found = await this.queues.results.retrieve(request, access?.registered() ?? false, async (image,named) => {
+    const found = await this.queues.results.retrieve(request, access?.registered() ?? false, async (image,named,current) => {
       signal.throwIfAborted();
       const history = this.history.mainFor(groupId);
       const description = this.ports.drawingImages?.cachedDrawing(groupId, image);
-      const receipt = await send([{ type: 'image', data: image }],named);
+      const receipt = await send([{ type: 'image', data: image }],named,current);
       delivered = { history, image, receipt, description };
     });
     // Consume the result upon delivery, even if later history enrichment fails.

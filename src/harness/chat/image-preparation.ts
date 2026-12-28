@@ -59,6 +59,27 @@ export class ImagePreparation {
     }
   }
 
+  private track(message:Message,done:Promise<Task>) {
+    const pending=done.finally(()=>{
+      if (this.preparing.get(message)===pending) this.preparing.delete(message);
+    });
+    this.preparing.set(message,pending);
+  }
+
+  scheduleTurn(group:string,ids:string[],needed:Set<Message>,resume:()=>void) {
+    if (this.scheduler.pendingCount>=maxWaiting) return false;
+    const {done}=this.scheduler.schedule('memory',group,ids,async signal=>{
+      for (const m of needed) await this.prepare(m,signal,true);
+      signal.throwIfAborted();
+      resume();
+      return 'observed';
+    });
+    // Explicit lookups can join an automatic batch even when the last
+    // waiting slot has since been taken by another conversation.
+    for (const m of needed) if (!this.preparing.has(m)) this.track(m,done);
+    return true;
+  }
+
   describeLater(message: Message) {
     if (
       !this.preparations.has(message) ||
@@ -70,10 +91,7 @@ export class ImagePreparation {
       await this.prepare(message, signal);
       return 'observed';
     });
-    const pending=done.finally(()=>{
-      if(this.preparing.get(message)===pending)this.preparing.delete(message);
-    });
-    this.preparing.set(message,pending);
+    this.track(message,done);
   }
 
   async prepareOnce(message: Message, signal: AbortSignal) {
@@ -83,7 +101,10 @@ export class ImagePreparation {
       signal.throwIfAborted();
       this.describeLater(message);
       const pending=this.preparing.get(message);
-      if (!pending) return this.prepare(message, signal);
+      if (!pending) {
+        if (!this.preparations.has(message)) return;
+        throw new BridgeError('BUSY','Media preparation queue is full.');
+      }
       const task=await untilAborted(signal,()=>pending);
       signal.throwIfAborted();
       if (!this.preparations.has(message)) return;

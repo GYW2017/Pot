@@ -205,6 +205,18 @@ export function featurePage(client,pi,tools,content) {
           element('small',counts.waiting+' 项等待'));
         return box;
       }):[]));
+      if (queues?.unconfirmedCloses) {
+        const warning=element('div','','taskType');
+        const retry=element('button','重试关闭','outline');
+        retry.type='button';
+        retry.onclick=async()=>{
+          retry.disabled=true;
+          if (!await client.act('background-retry-close',{},'正在重试关闭连接')) retry.disabled=false;
+        };
+        warning.append(element('b',queues.unconfirmedCloses+' 个连接关闭未确认'),
+          element('small','仍占用连接名额，重试只会关闭连接。'),retry);
+        $('workerLimits').append(warning);
+      }
       $('workerRows').replaceChildren(...rows.map(job=>{
         const row=element('div','','featureRole'),copy=element('div','');
         copy.append(element('b',job.name+' · '+job.group),element('small',job.stage+' · 已用 '+

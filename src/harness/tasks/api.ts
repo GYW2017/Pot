@@ -12,7 +12,7 @@ export type TaskTool={
 };
 export interface TaskConnection {
   readonly closed?:boolean;
-  discover(signal:AbortSignal):Promise<readonly TaskTool[]>;
+  discover(signal:AbortSignal,options?:{reuseCatalog:boolean}):Promise<readonly TaskTool[]>;
   close():Promise<void>;
 }
 export interface TaskExecution {
@@ -23,7 +23,9 @@ export interface TaskExecution {
 }
 export interface TaskSource {
   readonly serviceKey?:string;
-  open(signal:AbortSignal):Promise<TaskConnection>;
+  // Register cleanup before the handshake if opening allocates a resource.
+  // A rejected cleanup may be called again and must not claim a false success.
+  open(signal:AbortSignal,own?:(close:()=>Promise<void>)=>void):Promise<TaskConnection>;
 }
 export type TaskFactory=(options:unknown)=>TaskSource;
 

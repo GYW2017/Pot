@@ -1,3 +1,4 @@
+import { taskReuseSettings } from '../harness/tool-policy.js';
 import { taskKey,type TaskType } from '../harness/tasks/api.js';
 import { updateConfig } from '../shared/config-store.js';
 import { z } from 'zod';
@@ -14,6 +15,7 @@ const change=z.strictObject({
   outboundReview:z.boolean().optional(),
   disabled:z.array(toolName).max(maxRegisteredTools+24),
   providers:z.record(toolName,z.string().max(160)).optional(),
+  taskReuse:taskReuseSettings.optional(),
   reuse:z.record(toolName,z.boolean()).optional(),
 });
 type Room={key:string;groupId:string};
@@ -38,7 +40,7 @@ export class ToolSettings {
       names.push(name);
       titles[name]=type.id;
       defaults[name]=type.reuse;
-      return {name,description:type.description,provider:type.provider,steps:type.maxSteps,
+      return {name,reuse:this.policy.taskReuse?.[name]??{catalog:true,session:true,summary:true},description:type.description,provider:type.provider,steps:type.maxSteps,
         timeoutSeconds:type.timeoutMs/1000,idleMinutes:type.idleMinutes};
     });
     const reuse=Object.fromEntries(Object.entries(defaults).map(([k,v])=>[k,this.policy.reuse?.[k]??v]));
@@ -57,6 +59,13 @@ export class ToolSettings {
     if (data.disabled.some(name=>!state.names.includes(name))) throw new InputError('工具不存在。');
     const next=structuredClone(this.policy);
     const preserve=(old:string[]=[])=>[...new Set([...data.disabled,...old.filter(name=>!state.names.includes(name))])];
+    if (data.taskReuse) {
+      if (data.model || data.group) throw new InputError('请在全局范围设置外部任务复用。');
+      for (const [key,value] of Object.entries(data.taskReuse)) {
+        if (!state.taskTypes.some(t=>t.name===key)) throw new InputError('未配置该外部任务。');
+        (next.taskReuse??={})[key]=value;
+      }
+    }
     if (data.reuse) {
       if (data.model || data.group) throw new InputError('请在全局范围设置任务复用。');
       for (const [key,value] of Object.entries(data.reuse)) {

@@ -18,7 +18,7 @@ export function toolPanel({act},{scopeTitle}) {
   const form=$('toolForm'),scope=$('toolScope'),save=$('toolSave');
   let latest,version,signature,dirty=false,saving=false;
   const keyFor=data=>JSON.stringify([data.toolSettings.version,data.toolSettings.choices,data.toolSettings.reuse,data.toolSettings.taskTypes,data.toolSettings.models,data.dialogues.map(d=>[d.key,d.name])]);
-  let switches=[],providers=[],reuse=[],visible,chat=true;
+  let switches=[],providers=[],reuse=[],taskOptions=[],visible,chat=true;
   const hints={
     delegate_task:'按类型委派，回执确认后才连接服务',inspect_image:'按需检查本轮图片中的细节',reply_voice:'将回复合成为 QQ 语音',reply_mention:'在当前群中提及发言人',
     reply_sticker:'收集并发送适合当前语境的表情',draw:'生成图片或编辑引用图',web_research:'搜索网页并整理来源',
@@ -39,6 +39,7 @@ export function toolPanel({act},{scopeTitle}) {
     for (const c of providers) c.label.hidden=!!names&&!names.includes(c.name);
     $('toolProviders').hidden=providers.every(c=>c.label.hidden);
     for (const c of reuse) c.label.hidden=!!names&&!names.includes(c.name);
+    for (const option of taskOptions) option.input.disabled=!option.connection.checked;
     $('agentReuse').hidden=!!scope.value || reuse.every(c=>c.label.hidden);
     $('taskCatalog').hidden=!names?.includes('delegate_task');
     $('toolCount').textContent=selected.filter(c=>c.input.checked).length+' / '+selected.length+' 已允许';
@@ -59,6 +60,7 @@ export function toolPanel({act},{scopeTitle}) {
     dirty=false;
     save.disabled=true;
     const types=s.taskTypes??[];
+    taskOptions=[];
     $('taskCatalog').replaceChildren(element('h3','已配置的外部任务类型'),
       ...types.map(t=>{
         const row=element('div','','taskType');
@@ -72,8 +74,23 @@ export function toolPanel({act},{scopeTitle}) {
       input.type='checkbox';
       input.checked=enabled;
       input.value=name;
-      label.append(input,element('span',s.titles?.[name]??titles[name]??name));
-      return {name,label,input};
+      const type=types.find(t=>t.name===name);
+      label.append(input,element('span',(s.titles?.[name]??titles[name]??name)+(type?' · 保持连接':'')));
+      if (!type) return {name,label,input};
+      const box=element('div','','taskReuseOptions');
+      box.append(label);
+      for (const [key,title] of [['catalog','缓存工具目录'],['session','复用模型会话'],['summary','带入上次摘要']]) {
+        const toggle=element('input','');
+        toggle.type='checkbox';
+        toggle.value=key;
+        const initial=type.reuse?.[key]??true;
+        toggle.checked=initial;
+        const row=element('label','');
+        row.append(toggle,element('span',title));
+        box.append(row);
+        taskOptions.push({name,key,input:toggle,connection:input,initial});
+      }
+      return {name,label:box,input};
     });
     $('agentReuseFields').replaceChildren(...reuse.map(r=>r.label));
     switches=s.names.map(name=>{
@@ -129,6 +146,9 @@ export function toolPanel({act},{scopeTitle}) {
       {providers:Object.fromEntries(providers.map(p=>[p.name,p.select.value]))};
     const changed=reuse.filter(r=>r.input.checked!==latest.toolSettings.reuse?.[r.name]);
     if (changed.length) body.reuse=Object.fromEntries(changed.map(r=>[r.name,r.input.checked]));
+    const edits=new Set(taskOptions.filter(c=>c.input.checked!==c.initial).map(c=>c.name));
+    if (edits.size) body.taskReuse=Object.fromEntries([...edits].map(name=>[name,
+      Object.fromEntries(taskOptions.filter(c=>c.name===name).map(c=>[c.key,c.input.checked]))]));
     if (!rule && $('outboundReview').checked!==!!latest.toolSettings.outboundReview)
       body.outboundReview=$('outboundReview').checked;
     saving=true;

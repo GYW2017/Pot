@@ -355,18 +355,15 @@ export class MessageBatches {
           const needed = await this.images.prerequisites(messages, signal);
           signal.throwIfAborted();
           if (needed.size) {
-            if (this.images.scheduler.pendingCount >= maxWaiting) {
+            const ids = messages.map((m) => m.id);
+            const accepted=this.images.scheduleTurn(groupId,ids,needed,()=>{
+              if (this.full(groupId)) this.overloaded(groupId, ids.length);
+              else this.scheduler.enqueue(kind, groupId, ids, route);
+            });
+            if (!accepted) {
               this.overloaded(groupId, messages.length);
               return 'skipped';
             }
-            const ids = messages.map((m) => m.id);
-            this.images.scheduler.enqueue('memory', groupId, ids, async (abort) => {
-              for (const m of needed) await this.images.prepare(m, abort, true);
-              abort.throwIfAborted();
-              if (this.full(groupId)) this.overloaded(groupId, ids.length);
-              else this.scheduler.enqueue(kind, groupId, ids, route);
-              return 'observed';
-            });
             return 'observed';
           }
         }

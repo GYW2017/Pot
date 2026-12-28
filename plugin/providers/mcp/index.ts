@@ -1,3 +1,4 @@
+import { catalogTransport } from './transport.js';
 import { hash } from '../../../shared/storage.js';
 import { isAbsolute } from 'node:path';
 import { z } from 'zod';
@@ -31,13 +32,13 @@ function prepare(raw:unknown):TaskSource {
   if (tools.length!==approved.size) throw invalid();
   return {
     serviceKey:hash(connection.transport==='http' ? new URL(connection.url).origin : JSON.stringify([connection.command,connection.args])),
-    async open(signal) {
+    async open(signal,own) {
       signal.throwIfAborted();
       const [{McpClient,StdioTransport,StreamableHttpTransport,normalizeMcpInputSchema,isMcpInputSchemaDeclarable},
         {compile}]=await Promise.all([import('@earendil-works/pi-mcp'),import('@earendil-works/pi-schema')]);
       const client=new McpClient({name:'pot',version:'1.0',requestTimeoutMs:timeoutMs,connectTimeoutMs:Math.min(timeoutMs,12000)});
       const maxMessageBytes=1024*1024;
-      const transport=connection.transport==='stdio'
+      const rawTransport=connection.transport==='stdio'
         ? new StdioTransport({command:connection.command,args:connection.args,
           inheritEnv:false,env:connection.env,maxMessageBytes,maxStderrBytes:4096})
         : new StreamableHttpTransport({
@@ -48,7 +49,15 @@ function prepare(raw:unknown):TaskSource {
             return fetch(input,{...init,redirect:'error'});
           },
         });
-      const close=async()=>{await client.close().catch(()=>{});};
+      const {transport,invalidNames,stopped}=catalogTransport(rawTransport);
+      const close=async()=>{
+        // Pi detaches its transport before awaiting close, even when
+        // shutdown fails. Keep the actual handle available for retries.
+        try { await client.close(); }
+        catch (error) { if (!stopped()) throw error; }
+        if (!stopped()) await transport.close();
+      };
+      own?.(close);
       try {
         await untilAborted(signal,()=>client.connect(transport));
         let cached:TaskTool[]|undefined;
@@ -58,13 +67,15 @@ function prepare(raw:unknown):TaskSource {
         client.onNotification('notifications/tools/list_changed',invalidate);
         return {
           close,get closed(){return closed;},
-          async discover(abort) {
+          async discover(abort,options) {
             abort.throwIfAborted();
+            if (options?.reuseCatalog===false) invalidate();
             if (cached) return cached;
             const version=generation;
             const current=()=>{
               if (closed || generation!==version) throw new BridgeError('TOOL_POLICY_CHANGED','Tool catalog changed.');
             };
+            invalidNames.clear();
             const offered=await client.listTools({signal:abort,timeoutMs});
             current();
             const items:TaskTool[]=[];
@@ -73,7 +84,7 @@ function prepare(raw:unknown):TaskSource {
             for (const tool of offered) {
               if (!approved.has(tool.name)) continue;
               try {
-                if (counts.get(tool.name)!==1) throw invalid();
+                if (invalidNames.has(tool.name) || counts.get(tool.name)!==1) throw invalid();
                 const rawSchema=JSON.stringify([tool.inputSchema,tool.outputSchema]);
                 if (Buffer.byteLength(rawSchema)>32768 || containsCredentials(rawSchema) ||
                     !isMcpInputSchemaDeclarable(tool.inputSchema)) throw invalid();
@@ -90,12 +101,9 @@ function prepare(raw:unknown):TaskSource {
                   if (!input.check(args)) throw invalid();
                   const result=await client.callTool(tool.name,args,{signal,timeoutMs,onProgress:()=>progress()});
                   current();
-                  if (result.isError) {
-                    const message=result.content.flatMap(c=>c.type==='text'?[c.text]:[]).join(' ');
-                    // Never relay raw server exceptions, private endpoints, or credentials.
-                    const safe=redactCredentials(message).replace(/https?:\/\/\S+|[\r\n\t]+/gu,' ').trim();
-                    return {isError:true,data:safe.slice(0,240)||'工具未完成请求'};
-                  }
+                  // A provider error is not evidence. Keep arbitrary paths,
+                  // record details and diagnostics out of model messages.
+                  if (result.isError) return {isError:true,data:'工具未完成请求，请核对参数或选择其他工具。'};
                   if (output && !output.check(result.structuredContent)) throw invalid();
                   const data=result.structuredContent!==undefined ? result.structuredContent :
                     result.content.flatMap(item=>item.type==='text'?[item.text]:[]).join('\n');
@@ -106,11 +114,13 @@ function prepare(raw:unknown):TaskSource {
             }
             current();
             if (!items.length) throw invalid();
-            return cached=items.sort((a,b)=>a.spec.name.localeCompare(b.spec.name));
+            items.sort((a,b)=>a.spec.name.localeCompare(b.spec.name));
+            if (options?.reuseCatalog!==false) cached=items;
+            return items;
           },
         };
       } catch (error) {
-        await close();
+        if (!own) await close();
         throw error;
       }
     },

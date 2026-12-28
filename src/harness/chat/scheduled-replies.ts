@@ -1,6 +1,7 @@
 import type { TaskAgents } from '../tasks/agent.js';
 import { userText } from '../../shared/content.js';
-import { backgroundTool, deliveredText } from './tool-results.js';
+import { pinResearch } from './research-binding.js';
+import { backgroundTool, deliveredText, ReplyChecks } from './tool-results.js';
 import type { MainAnswer } from '../models/output.js';
 import type { PreparedReply } from '../tools.js';
 import { BridgeError } from '../../shared/errors.js';
@@ -17,7 +18,7 @@ import { spokenTime, type ScheduleFeedback, type ScheduleTool } from '../timing.
 
 type SchedulePorts = Pick<
   HarnessPorts,
-  'models' | 'schedules' | 'research' | 'researchAvailable' | 'output' | 'gateOnly' | 'canReply' | 'tools'
+  'models' | 'schedules' | 'research' | 'bindResearch' | 'researchAvailable' | 'output' | 'gateOnly' | 'canReply' | 'tools'
 >;
 
 export class ScheduledReplies {
@@ -26,6 +27,7 @@ export class ScheduledReplies {
     private readonly background: Scheduler,
     private readonly history: Pick<Conversations, 'mainFor' | 'delivered'>,
     private readonly agents:TaskAgents,
+    private readonly policy:import('../tool-policy.js').ToolPolicy,
   ) {}
   // A management request gets exactly one scoped lookup and at most one
   // mutation. No tool arguments or internal keys are appended to chat history.
@@ -151,31 +153,33 @@ export class ScheduledReplies {
       return result.answer ?? structured(result.text, answerSchema, true);
     };
     let answer = await ask();
-    let beforeDelivery:(()=>void)|undefined;
+    const checks=new ReplyChecks();
     if (answer.tool) {
       const invocation=answer.tool;
-      beforeDelivery=()=>{
-        if (!invocation.active()) throw new BridgeError('QQ_DENIED','Scheduled capability revoked.');
-      };
+      checks.require(invocation.active);
       beginEffect();
       const allowed=()=>this.ports.gateOnly?.(job.groupId)===undefined && (this.ports.canReply?.(job.groupId) ?? true);
       const reply=await backgroundTool(answer.tool,context,signal,allowed,{
         phase:'scheduled',
         research:async task=>{
-          context.web=this.ports.research && webQuery.safeParse(task.prompt).success &&
-            (!task.url || includesPage(message.text,task.url))
-            ? await this.ports.research(job.groupId,task,signal,()=>{}) : {status:'blocked',sources:[]};
+          if (this.ports.research && webQuery.safeParse(task.prompt).success &&
+              (!task.url || includesPage(message.text,task.url))) {
+            const pin=pinResearch(this.ports,this.policy,job.groupId,!!task.url,()=>allowed() && invocation.active());
+            checks.require(pin.valid);
+            checks.verify();
+            context.web=await this.ports.research(job.groupId,task,signal,()=>{},pin.binding);
+          } else context.web={status:'blocked',sources:[]};
           return 'observed';
         },
       });
       if (reply) return reply;
       if (!allowed()) throw new BridgeError('QQ_DENIED','Scheduled delivery no longer permitted.');
-      beforeDelivery();
+      checks.verify();
       answer = await ask();
     }
     if (!answer.text || answer.tool)
       throw new BridgeError('INVALID_MAIN_SCHEMA', 'Invalid scheduled response.');
-    return {segments:[{type:'text',text:answer.text}],beforeDelivery};
+    return checks.text(answer.text);
   }
 
   async run(job: TimedJob, signal: AbortSignal, save: (text: string) => void, beginEffect:()=>void=()=>{}) {

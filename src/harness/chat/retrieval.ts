@@ -2,7 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { sharedText, userText } from '../../shared/content.js';
 import { isGroup } from '../../shared/channel.js';
 import type { LookupHost,LookupRequest } from '../tools/host.js';
-import { backgroundTool, setFeedback } from './tool-results.js';
+import { pinResearch } from './research-binding.js';
+import { backgroundTool, ReplyChecks, setFeedback } from './tool-results.js';
 import { permitted, type ToolPolicy } from '../tools.js';
 import { BridgeError } from '../../shared/errors.js';
 import { webQuery } from '../../shared/web-contract.js';
@@ -130,10 +131,9 @@ export class Retrieval {
       const provider=this.policy.providers.web_research ?? 'pi';
       // Capture the real endpoint/model before acknowledging. A stable
       // configuration alias does not guarantee a stable implementation.
-      const scope=()=>this.policy.reuse.web_research===false ? randomUUID() : groupId;
-      const binding=web && this.ports.bindResearch?.(scope(),!!web.url);
-      const switched=()=>!!web && ((!web.url && provider!==(this.policy.providers.web_research??'pi')) ||
-        binding?.valid()===false);
+      const primary=web && pinResearch(this.ports,this.policy,groupId,!!web.url,active);
+      const switched=()=>primary?.switched()??false;
+      const checks=new ReplyChecks();
       let writing=false;
       const view = history.fork(context.triggers);
       return this.delegations.submit(
@@ -149,16 +149,15 @@ export class Retrieval {
               await gather(request,abort,progress);
               for (const m of context.triggers) view.refresh(m);
             }
-            const research = async (task: ResearchTask,signal=abort) => {
+            const research = async (task: ResearchTask,signal=abort,pinned=primary) => {
               signal.throwIfAborted();
-              if (!allowed() || !active() || switched() || !eligible(task) || (!task.url && provider!==(this.policy.providers.web_research ?? 'pi')))
+              if (!allowed() || !active() || !pinned?.valid() || !eligible(task) || (!task.url && provider!==(this.policy.providers.web_research ?? 'pi')))
                 return { status: 'blocked' as const, sources: [] };
               progress(task.url ? 'fetch' : 'search');
               if (!this.ports.research) return this.ports.web!(groupId,task.prompt,signal);
-              const pinned=binding??this.ports.bindResearch?.(scope(),!!task.url);
               return this.ports.research(groupId,task,signal,value=>{
                 if (!signal.aborted) progress(value.stage,value);
-              },pinned && {...pinned,valid:()=>active() && permittedNow('web_research') && pinned.valid()});
+              },pinned.binding);
             };
             // Never forward a previously acknowledged query to a newly selected service.
             if (switched())
@@ -181,6 +180,8 @@ export class Retrieval {
               return prompt ? research({...web,prompt}) : {status:'blocked' as const,sources:[]};
             });
             if (switched()) return [{type:'text',text:'搜索服务已切换，这次查询已取消。需要的话请重新发起。'}];
+            if (primary) checks.require(primary.valid);
+            checks.verify();
             writing=true;
             progress('writing');
             let final = await askMain(view, abort, true);
@@ -198,17 +199,22 @@ export class Retrieval {
                   return [{type:'text',text:answer.text}];
                 },
                 research:async task=>{
-                  context.web=await research(task);
+                  const pin=pinResearch(this.ports,this.policy,groupId,!!task.url,()=>allowed() && tool.active());
+                  checks.require(pin.valid);
+                  checks.verify();
+                  context.web=await research(task,abort,pin);
                   return 'observed';
                 },
               },progress,this.delegations.agents);
               if (reply) return reply;
+              checks.require(tool.active);
+              checks.verify();
               progress('writing');
               final = await askMain(view, abort, true);
             }
             if (final.tool || !final.text)
               throw new BridgeError('INVALID_MAIN_SCHEMA', 'Expected a final reply.');
-            return [{ type: 'text', text: final.text }];
+            return checks.text(final.text);
           },
         },
         signal,

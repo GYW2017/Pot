@@ -157,7 +157,7 @@ export interface ProfileStore {
   prepareRead?(messages:readonly Message[],target:string):import('./profile-read.js').ProfileReadPlan;
   hasMention?(messages:readonly Message[]):boolean;
   available?(groupId:string,userId:string):boolean;
-  topics?(groupId:string,userId:string):TopicOption[] | undefined;
+  topics?(groupId:string,userId:string,sources?:Map<string,readonly string[]>):TopicOption[] | undefined;
   get(groupId: string, userId: string, level: 0 | 1 | 2, query?: string, recentRefs?:string[], identify?:boolean): Promise<string | undefined>;
   lookup?(groupId:string,userId:string,topic:string):string[] | undefined;
 }

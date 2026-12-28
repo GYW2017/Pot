@@ -10,7 +10,7 @@ interface Lease {
 export class ConnectionBudget {
   private readonly leases=new Set<Lease>();
   private readonly waiting=new Set<()=>void>();
-  constructor(private readonly limits:TaskLimits) {}
+  constructor(private readonly limits:TaskLimits,private readonly changed:()=>void=()=>{}) {}
   get size(){return this.leases.size;}
   private wake() {
     for (const notify of this.waiting) notify();
@@ -52,6 +52,7 @@ export class ConnectionBudget {
     }
     const lease:Lease={service,evict,idle:false};
     this.leases.add(lease);
+    this.changed();
     return {
       activate:()=>{lease.idle=false;},
       idle:()=>{
@@ -60,7 +61,7 @@ export class ConnectionBudget {
         this.leases.add(lease);
         this.resize();
       },
-      release:()=>{if (this.leases.delete(lease)) this.resize();},
+      release:()=>{if (this.leases.delete(lease)) {this.resize();this.changed();}},
     };
   }
 }

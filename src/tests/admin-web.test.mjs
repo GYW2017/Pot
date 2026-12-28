@@ -1272,13 +1272,23 @@ test('each feature shows its own reuse options, task types stay separate and act
   assert.match($('taskCatalog').textContent,/<b>天气查询<\/b>/);
   assert.deepEqual(visible().map(c=>[c.value,c.checked]),[['task.weather',false]]);
   const input=visible()[0];
+  const details=Array.from($('agentReuseFields').querySelectorAll('.taskReuseOptions input')).slice(1);
+  assert.deepEqual(details.map(i=>i.value),['catalog','session','summary']);
+  assert.ok(details.every(i=>i.disabled));
   input.checked=true;
   $('toolForm').onchange({target:input});
+  assert.ok(details.every(i=>!i.disabled));
+  details[1].checked=false;
+  $('toolForm').onchange({target:details[1]});
   await $('toolForm').onsubmit({preventDefault(){}});
   assert.deepEqual(calls[0].body.reuse,{'task.weather':true});
+  assert.deepEqual(calls[0].body.taskReuse,{'task.weather':{catalog:true,session:false,summary:true}});
   await $('workerRows').querySelector('button').onclick();
   assert.deepEqual(calls[1],{action:'background-cancel',body:{id:'aabbccddeeff'}});
   assert.match($('workerLimits').textContent,/外部任务2 \/ 3 执行中1 项等待/);
+  data.queues.unconfirmedCloses=1;
+  render(data);
+  assert.match($('workerLimits').textContent,/1 个连接关闭未确认/);
   assert.equal($('setting-background-maxJobs').value,'10');
   const form=Array.from($('featureEditors').children).find(item=>!item.hidden);
   $('setting-background-external').value='5';
@@ -1286,4 +1296,6 @@ test('each feature shows its own reuse options, task types stay separate and act
   await form.onsubmit({preventDefault(){}});
   assert.deepEqual(calls[2],{action:'feature-settings',body:{key:'background',version:'limits',
     values:{...data.featureSettings.background.values,external:5}}});
+  await $('workerLimits').querySelector('button').onclick();
+  assert.deepEqual(calls[3],{action:'background-retry-close',body:{}});
 });

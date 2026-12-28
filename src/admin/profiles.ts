@@ -163,8 +163,8 @@ export class ProfileManager {
   available(group:string,user:string) {
     try {return this.store(group)?.available(user) ?? false;}catch {this.warn();return false;}
   }
-  topics(group:string,user:string) {
-    try {return this.store(group)?.topics(user);}catch {this.warn();return;}
+  topics(group:string,user:string,sources?:Map<string,readonly string[]>) {
+    try {return this.store(group)?.topics(user,sources);}catch {this.warn();return;}
   }
   async get(group:string,user:string,level:0|1|2,query='',recentRefs:string[]=[],identify=true) {
     try {return this.store(group)?.read(user,level,query,recentRefs,identify);}catch {this.warn();return;}

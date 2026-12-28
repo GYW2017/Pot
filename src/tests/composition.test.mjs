@@ -263,3 +263,39 @@ test('an aborted image waiter releases immediately while the joined loader still
   assert.equal(count,1);
   assert.equal(photo.attachments[0].description,'shared');
 });
+
+test('a saturated media queue shares a running batch and never runs a targeted loader outside capacity',async t=>{
+  const data=new Conversations('bot',{}),media=new ImagePreparation(data);
+  media.scheduler.configure(1);
+  const start=Promise.withResolvers(),release=Promise.withResolvers();
+  t.after(async()=>{release.resolve();await media.scheduler.idle();});
+  let live=0,peak=0;
+  const calls=[];
+  const add=id=>{
+    const m=msg(id,{attachments:[{id:'img',kind:'image'}]});
+    data.append(m);
+    media.register(m,async()=>{
+      calls.push(id);
+      peak=Math.max(peak,++live);
+      if(id==='first'){start.resolve();await release.promise;}
+      live--;
+    });
+    return m;
+  };
+  const first=add('first'),extra=add('extra');
+  assert.ok(media.scheduleTurn(room,[first.id],new Set([first]),()=>{}));
+  await start.promise;
+  for(let i=0;i<32;i++)media.describeLater(add('waiting'+i));
+  assert.equal(media.scheduler.pendingCount,32);
+  const signal=AbortSignal.timeout(5000);
+  const join=media.prepareOnce(first,signal);
+  await assert.rejects(media.prepareOnce(extra,signal),{code:'BUSY'});
+  assert.deepEqual(calls,['first']);
+  release.resolve();
+  await join;
+  await media.scheduler.idle();
+  await media.prepareOnce(extra,signal);
+  assert.equal(peak,1);
+  assert.equal(calls.length,34);
+  assert.equal(new Set(calls).size,calls.length);
+});

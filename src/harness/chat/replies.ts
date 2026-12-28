@@ -70,7 +70,7 @@ export class ChatReplies {
     const dependencies=new Set<string>();
     if (types.length) {
       context.taskTypes=types;
-      context.capture=(content,view)=>captureContext(groupId,content,view,dependencies);
+      context.capture=(content,view)=>captureContext(groupId,content,view,dependencies,context.topicSources);
     }
     const records=this.delegations.ledger?.list(last).filter(t=>
       !t.tool.startsWith('task.') || this.delegations.agents!.allowed(groupId,t.tool.slice(5)))??[];

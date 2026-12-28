@@ -285,3 +285,179 @@ test('expired summary parents do not make their retained children immune to reca
   assert.ok(ledger.revoke(m.groupId,[sourceKey(m.groupId,'first')]));
   assert.equal(ledger.present(second),false);
 });
+
+test('a topic alone binds a protected result to the original activity without showing source IDs to Main',async t=>{
+  const {GroupProfiles}=await import('../../bin/admin/profile-store.js');
+  const {memberKey}=await import('../../bin/admin/members.js');
+  const root=dir(t),m=message('new'),config=cfg(),now=Date.now(),contexts=new ModelContexts(root,1);
+  contexts.key=randomBytes(32);
+  const path=join(root,'tasks.sqlite'),store=new GroupProfiles(root,m.groupId,6,7);
+  const ledger=new TaskLedger(path,contexts),seen=[];
+  t.after(()=>{ledger.close();store.close();});
+  const old={...m,id:'outside-history',timestamp:now,attachments:[],text:'请问示例软件最近发布了什么版本'};
+  const source=sourceKey(m.groupId,old.id);
+  store.append(old,undefined,now);
+  const work=store.prepare(memberKey(m.groupId,m.userId),now);
+  store.commit(work,JSON.stringify({schemaVersion:1,facts:[],summary:[],retired:[],recent:[
+    {topic:'版本进展',text:'刚问过软件的发布情况',evidence:[{source:'s1',excerpt:old.text}]}]}),now);
+  assert.equal(store.read(m.userId,1,''),undefined);
+  const models=new ModelRouter(config,'deepseek',{deepseek:{async complete(req){
+    if(req.role==='interest')return gate(true,'直接请求',false,10);
+    if(req.role==='task')return model.taskStep(req);
+    seen.push(req.content);
+    return JSON.parse(req.content).toolFeedback?answer('result'):tool('delegate_task',{type:'demo',goal:'check'});
+  }}});
+  const host=new Harness(config,{models,taskTypes:[type()],ledger,profileEnabled:()=>true,profiles:{
+    available:(_,user)=>store.available(user),
+    topics:(_,user,refs)=>store.topics(user,refs),
+    get:async(_,user,level,q)=>store.read(user,level,q),
+  },output:{async send(r){if(r.sequence===2)throw Error('missing receipt');}}});
+  t.after(()=>host.stop());
+  host.receive(m);await host.flush();
+  assert.deepEqual(JSON.parse(seen[0]).recentTopics,[{ref:'C01',topic:'版本进展'}]);
+  assert.ok(seen.every(s=>!s.includes(source) && !s.includes(old.id) && !s.includes(old.text)));
+  const id=ledger.list(m)[0].id;
+  ledger.close();
+  assert.ok(ledger.revoke(m.groupId,[sourceKey(m.groupId,'unrelated')]));
+  assert.equal(ledger.read(m,id),'result');
+  assert.ok(ledger.revoke(m.groupId,[source]));
+  assert.equal(ledger.read(m,id),undefined);
+});
+
+test('failed closes retain capacity and cleanup retries never re-run a task',async()=>{
+  for(const handshake of [false,true]){
+    const limit=taskLimits.parse({connections:1});
+    let failures=0,live=0,peak=0,opened=0,ran=0,canClose=false;
+    const mock=type(async(signal,own)=>{
+      opened++;peak=Math.max(peak,++live);
+      const close=async()=>{
+        if(!canClose){failures++;throw Error('close refused');}
+        live--;
+      };
+      own(close);
+      if(handshake && opened===1)throw Error('handshake failed');
+      return {...conn(),close};
+    });
+    const agents=new TaskAgents(toolPolicy.parse({}),model,[{...mock,reuse:false}],{},limit);
+    const run=id=>agents.run('task.demo',message(id),AbortSignal.timeout(5000),async()=>{ran++;});
+    if(handshake)await assert.rejects(run('one'),/handshake failed/);
+    else await run('one');
+    await agents.closed();
+    assert.deepEqual([agents.connections,agents.unconfirmedCloses,live,failures],[1,1,1,3]);
+    const pending=run('two');
+    await tick();
+    assert.equal(opened,1);
+    canClose=true;
+    assert.equal(agents.retryClosing(),1);
+    assert.equal(agents.retryClosing(),0);
+    await pending;
+    await agents.closed();
+    assert.deepEqual([agents.connections,agents.unconfirmedCloses,live,peak,ran],[0,0,0,1,handshake?1:2]);
+  }
+});
+
+
+test('nested web evidence carries its concrete route and live grant to the last check, plain memory stays independent',async t=>{
+  const {Research}=await import('../../bin/admin/session/research.js');
+  const {WebAgent}=await import('../../bin/harness/web.js');
+  for(const mode of ['policy','route','ok','plain']){
+    const config=cfg(),posts=[],attempts=[];
+    let service=1,webRuns=0;
+    const models=new ModelRouter(config,'deepseek',{deepseek:{async complete(req){
+      if(req.role==='interest')return gate(true,'直接请求',false,10);
+      const data=JSON.parse(req.content);
+      if (!data.followUp)return tool('recall_memory',{});
+      if (mode==='plain')return answer('memory only');
+      if (!data.web)return tool('web_research',{prompt:'node docs'});
+      return answer('from web');
+    }}});
+    const agent=new WebAgent(()=>{
+      const bound=service;
+      return {valid:()=>bound===service,search:async()=>[{url:'https://example.org/guide',title:'guide'}],
+        fetch:async url=>({url,title:'guide',content:'facts',truncated:false}),
+        summarize:async()=>{webRuns++;return 'facts';}};
+    });
+    const web=new Research({record(){}},models,agent);
+    const host=new Harness(config,{models,...web.forSession(true,()=>true),
+      profileEnabled:()=>true,profiles:{get:async()=>undefined},
+      output:{async send(r,signal,check){
+        if(r.sequence===2){
+          check();
+          attempts.push(r.segments[0].text);
+          await tick();
+          if(mode==='policy'||mode==='plain')config.tools.disabled=['web_research'];
+          if(mode==='route')service++;
+          host.agents.refresh();
+          check();
+        }
+        posts.push(r.sequence);
+      }}});
+    t.after(()=>host.stop());
+    host.receive(message('q'));await host.flush();
+    assert.equal(webRuns,mode==='plain'?0:1,mode);
+    assert.deepEqual(attempts,[mode==='plain'?'memory only':'from web'],mode);
+    assert.deepEqual(posts,['ok','plain'].includes(mode)?[1,2]:[1],mode);
+  }
+});
+
+test('scheduled WebFetch scopes honor web and schedule reuse independently, and recheck the service before delivery',async t=>{
+  const {Research}=await import('../../bin/admin/session/research.js');
+  const {WebAgent}=await import('../../bin/harness/web.js');
+  const config=cfg(),main=[],summary=[],posts=[];
+  const models=new ModelRouter(config,'deepseek',{deepseek:{
+    async search(){return [{url:'https://example.org/guide',title:'guide'}];},
+    async webFetch({url}){return {url,title:'guide',content:'facts',truncated:false};},
+    async complete(req){
+      if(req.role==='web'){summary.push(req.cacheSessionId);return {text:'found'};}
+      if(JSON.parse(req.content).web)return answer('verified');
+      main.push(req.cacheSessionId);
+      return tool('web_research',{prompt:'node docs'});
+    }
+  }});
+  let route=1,revoke=false;
+  const agent=new WebAgent(scope=>{
+    const selected=route,tools=models.researchTools(scope);
+    return {...tools,valid:()=>selected===route && tools.valid()};
+  });
+  const web=new Research({record(){}},models,agent);
+  const host=new Harness(config,{models,...web.forSession(true,()=>true),output:{async send(r,signal,check){
+    check();
+    if(revoke)route++;
+    check();
+    posts.push(r.segments[0].text);
+  }}});
+  t.after(()=>host.stop());
+  const run=id=>host.runScheduled({kind:'agent',groupId:message('x').groupId,id,text:'read docs'},AbortSignal.timeout(3000),noop);
+  config.tools.reuse={schedule_create:true,web_research:false};
+  await run('a');await run('a');await run('b');
+  assert.equal(main[0],main[1]);
+  assert.notEqual(main[0],main[2]);
+  assert.equal(new Set(summary).size,3);
+  config.tools.reuse={schedule_create:false,web_research:true};
+  await run('a');await run('a');
+  assert.notEqual(main[3],main[4]);
+  assert.equal(summary[3],summary[4]);
+  revoke=true;
+  await assert.rejects(run('a'),{code:'QQ_DENIED'});
+  assert.equal(summary.length,6);
+  assert.deepEqual(posts,Array(5).fill('verified'));
+});
+
+test('legacy unconfirmed results lack topic provenance and expire on recall in that room only',async t=>{
+  const {DatabaseSync}=await import('node:sqlite');
+  const root=dir(t),path=join(root,'legacy.sqlite'),contexts=new ModelContexts(root,1);
+  contexts.key=randomBytes(32);
+  const owner=message('source'),ledger=new TaskLedger(path,contexts);
+  t.after(()=>ledger.close());
+  const old=ledger.begin(owner,'task.demo',['source']);
+  assert.ok(ledger.beforeSend(old,'legacy'));
+  ledger.mark(old,'unconfirmed');
+  ledger.close();
+  const db=new DatabaseSync(path);
+  try {db.exec('PRAGMA user_version=1');}finally{db.close();}
+  assert.equal(ledger.read(owner,old),'legacy');
+  assert.ok(ledger.revoke('elsewhere',[sourceKey('elsewhere','unknown')]));
+  assert.equal(ledger.read(owner,old),'legacy');
+  assert.ok(ledger.revoke(owner.groupId,[sourceKey(owner.groupId,'unknown')]));
+  assert.equal(ledger.read(owner,old),undefined);
+});

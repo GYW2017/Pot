@@ -163,8 +163,12 @@ export class InterestGate {
     }) : [];
     if (sources.length) context.imageOptions=sources.map(s=>s.option);
     if (context.profileEnabled && context.ragEnabled) {
-      const topics=this.ports.profiles?.topics?.(groupId,userId);
-      if (topics?.length) context.recentTopics=topics;
+      const sourcesByRef=new Map<string,readonly string[]>();
+      const topics=this.ports.profiles?.topics?.(groupId,userId,sourcesByRef);
+      if (topics?.length) {
+        context.recentTopics=topics;
+        context.topicSources=sourcesByRef;
+      }
     }
     const snapshot=snapshotTurn(context,decision,sources);
     return this.reply({...snapshot,access,repeated,last,allowed,suggest,

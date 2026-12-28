@@ -38,8 +38,10 @@ export class TaskLedger {
         "CREATE INDEX IF NOT EXISTS job_sources ON task_sources(job);"+
         "UPDATE tasks SET state='interrupted' WHERE state IN ('acknowledging','queued','running');"+
         "UPDATE tasks SET delivery='unconfirmed' WHERE delivery='sending';");
-      if (!db.prepare('PRAGMA user_version').get()?.user_version)
-        db.exec("BEGIN IMMEDIATE; INSERT OR IGNORE INTO task_sources SELECT '@aggregate',id FROM tasks WHERE result IS NOT NULL; PRAGMA user_version=1; COMMIT;");
+      // V1 could not record activity-only topic sources. We cannot
+      // reconstruct the old prompts, so fail closed on a room recall.
+      if (Number(db.prepare('PRAGMA user_version').get()?.user_version)<2)
+        db.exec("BEGIN IMMEDIATE; INSERT OR IGNORE INTO task_sources SELECT '@aggregate',id FROM tasks WHERE result IS NOT NULL; PRAGMA user_version=2; COMMIT;");
       const prune=()=>{
         const cutoff=Date.now()-day;
         db.exec('BEGIN IMMEDIATE');

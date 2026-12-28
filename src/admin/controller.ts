@@ -192,6 +192,11 @@ export class Controller {
         ...personalityActions(this.personality, this.members, connection, this.access, events),
         ...profile.actions,
         ...this.archives.actions,
+        'background-retry-close':(body:unknown)=>{
+          z.strictObject({}).parse(body);
+          if (!this.chat.live?.agents.retryClosing()) throw new InputError('没有待重试的连接。');
+          events.record('log','system','正在重新关闭未确认的外部连接。');
+        },
         'background-cancel':(body:unknown)=>{
           const {id}=z.strictObject({id:z.string().regex(/^[a-f0-9]{12}$/)}).parse(body);
           if (!this.chat.live?.delegations.cancelFromConsole(id)) throw new InputError('任务已完成或已进入发送阶段。');

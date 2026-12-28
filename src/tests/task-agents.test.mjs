@@ -317,6 +317,12 @@ test('local configuration stays out of the control snapshot and tool reuse survi
   assert.equal(JSON.parse(readFileSync(file,'utf8')).tools.reuse['task.weather'],false);
   assert.throws(()=>settings.save({version:first.version,disabled:[],reuse:{draw:false}}));
   assert.throws(()=>settings.save({version:settings.snapshot().version,disabled:[],reuse:{unknown:true}}));
+  const flags={catalog:true,session:false,summary:false},version=settings.snapshot().version;
+  assert.throws(()=>settings.save({version,disabled:[],taskReuse:{'task.other':flags}}));
+  assert.throws(()=>settings.save({version,disabled:[],taskReuse:{'task.weather':flags},group:'0'.repeat(64)}));
+  settings.save({version,disabled:[],taskReuse:{'task.weather':flags},reuse:{'task.weather':true}});
+  assert.deepEqual(settings.snapshot().taskTypes[0].reuse,flags);
+  assert.deepEqual(JSON.parse(readFileSync(file,'utf8')).tools.taskReuse['task.weather'],flags);
 });
 
 test('interrupted work is not replayed, revocation removes dependent results and repeated calls are stopped',async t=>{
@@ -355,6 +361,51 @@ test('MCP ignores stale discovery, isolates a malformed schema and redacts tool 
   assert.deepEqual(fresh.map(tool=>tool.spec.name),['op_0']);
   const result=await fresh[0].invoke({q:'first'},signal,()=>{});
   assert.equal(result.isError,true);
-  assert.match(result.data,/invalid request/);
-  assert.doesNotMatch(result.data,/example|private/);
+  assert.match(result.data,/核对参数/);
+  assert.doesNotMatch(result.data,/example|private|employee|local|work\.csv|invalid request/);
+});
+
+test('bad MCP list siblings are filtered before SDK validation without granting ambiguous duplicates',async t=>{
+  const {raw,events}=local(t);
+  raw.types.weather.options.connection.args.push('broken-page');
+  raw.types.weather.options.tools.push('broken');
+  const [type]=taskCatalog(raw);
+  const signal=AbortSignal.timeout(6000);
+  const client=await type.source.open(signal);
+  t.after(()=>client.close());
+  const catalog=await client.discover(signal);
+  assert.deepEqual(catalog.map(item=>item.spec.name),['op_0']);
+  assert.equal((await catalog[0].invoke({q:'test'},signal,()=>{})).data.answer,'row-9');
+  assert.deepEqual(events().filter(e=>e.method==='tools/call').map(e=>e.params.name),['lookup']);
+});
+
+
+test('a live MCP connection can refresh its catalog independently of the model session and previous summary',async t=>{
+  const {TaskAgents}=await import('../../bin/harness/tasks/agent.js');
+  const {taskLimits}=await import('../../bin/harness/tasks/limits.js');
+  const {types,events}=local(t);
+  const policy=cfg().tools,seen=[];
+  const flags=(catalog,session,summary)=>{policy.taskReuse={'task.weather':{catalog,session,summary}};};
+  flags(false,false,true);
+  const agents=new TaskAgents(policy,{roleReady:()=>true,mainModelKey:'main',taskModelKey:'worker',
+    taskStep:async req=>{
+      if(req.taskSteps.length)return {text:'previous answer'};
+      seen.push([req.cacheSessionId,JSON.parse(req.content).previous]);
+      return tool('op_0',{q:'city'});
+    }},types,{},taskLimits.parse({reuseTurns:2}));
+  t.after(async()=>{agents.clear(()=>true);await agents.closed();});
+  const run=id=>agents.run('task.weather',message(id),AbortSignal.timeout(5000),
+    (signal,exec)=>exec.perform({type:'weather',original:'request',goal:'weather'},[id],signal,()=>{},()=>true));
+  await run('1');await run('2');await run('3');
+  assert.deepEqual(seen.map(row=>row[1]),[undefined,'previous answer',undefined]);
+  assert.equal(new Set(seen.map(row=>row[0])).size,3);
+  assert.equal(events().filter(e=>e.boot).length,1);
+  assert.equal(events().filter(e=>e.method==='tools/list').length,3);
+  flags(true,true,false);
+  agents.refresh();
+  await run('4');await run('5');
+  assert.equal(seen[3][0],seen[4][0]);
+  assert.deepEqual(seen.slice(3).map(row=>row[1]),[undefined,undefined]);
+  assert.equal(events().filter(e=>e.boot).length,2);
+  assert.equal(events().filter(e=>e.method==='tools/list').length,4);
 });

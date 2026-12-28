@@ -7,6 +7,21 @@ import type { Progress } from '../delegations.js';
 import type { ToolHost } from '../tools/host.js';
 import type { Invocation, PreparedReply } from '../tools.js';
 
+// Keep every grant used to produce a text answer through review, encoding
+// and transport. No check may consume a grant or commit an effect.
+export class ReplyChecks {
+  private readonly grants:(()=>boolean)[]=[];
+  require(valid:()=>boolean) { this.grants.push(valid); }
+  readonly verify=()=>{
+    if (this.grants.some(valid=>!valid()))
+      throw new BridgeError('QQ_DENIED','A reply dependency was revoked.');
+  };
+  text(text:string):PreparedReply {
+    this.verify();
+    return {segments:[{type:'text',text}],beforeDelivery:this.verify};
+  }
+}
+
 export function setFeedback(context: ContextInput, name: string, value: unknown) {
   const data=JSON.stringify(value);
   if (!data || Buffer.byteLength(data)>8192) throw new BridgeError('TOOL_RESULT','Invalid tool result.');
@@ -34,7 +49,12 @@ async function executeInWorker(
     groupId:context.triggers[0]!.groupId,triggers:context.triggers,signal,allowed,host,
   });
   switch (result.kind) {
-    case 'deliver': return result;
+    case 'deliver': return {...result,beforeDelivery:()=>{
+      // Let a tool signal its own recoverable expiry before the general
+      // check, so a stale sticker can still fall back to permitted text.
+      result.beforeDelivery?.();
+      if (!allowed() || !tool.active()) throw new BridgeError('QQ_DENIED','Delivery grant revoked.');
+    }};
     case 'defer': return {segments:await result.run(signal,progress,execution),beforeDelivery:()=>{
       if (!allowed() || !tool.active() || result.valid?.()===false)
         throw new BridgeError('QQ_DENIED','Background result revoked.');

@@ -193,3 +193,27 @@ test('draw reclaim checks group, model and last-mile policy without consuming a 
   await claim('allowed');
   assert.deepEqual(submitted.map(r=>r.segments[0].data),[png]);
 });
+
+test('reclaim rechecks the original entry during encoding, including replacement under the same ID',async t=>{
+  const cfg=structuredClone(config),models=directRouter(cfg),posts=[],checks=[];
+  const drawings=new DrawingQueues(cfg.drawing,{codex:{async generate(){assert.fail();}}});
+  const host=new Harness(cfg,{models,drawings,output:{async send(reply,signal,recheck){
+    const id=reply.replyToId;
+    recheck();
+    await Promise.resolve();
+    host.withdraw(groupId,id==='mine'?task.messageId:'unrelated');
+    if(id==='mine')drawings.results.issue(task,'delivery',Error(),Buffer.from(png));
+    checks.push(id);
+    recheck();
+    posts.push(id);
+    return {id:'delivered'};
+  }}});
+  t.after(()=>host.stop());
+  drawings.results.issue(task,'delivery',Error(),png);
+  for(const id of ['mine','next']){
+    host.receive({groupId,userId,id,text:'/draw result',timestamp:Date.now()});
+    await host.flush();
+  }
+  assert.deepEqual(checks,['mine','next']);
+  assert.deepEqual(posts,['next']);
+});

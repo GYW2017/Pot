@@ -5,8 +5,16 @@ const rule = z.strictObject({
   allow: z.array(toolName).optional(),
   deny: z.array(toolName).optional(),
 });
+// reuse[task.*] controls the live connection. These options apply only
+// within that connection's room, requester, model and authorization scope.
+export const taskReuseOptions=z.strictObject({
+  catalog:z.boolean(),session:z.boolean(),summary:z.boolean(),
+});
+export type TaskReuseOptions=z.infer<typeof taskReuseOptions>;
+export const taskReuseSettings=z.record(z.string().regex(/^task\.[a-z][a-z0-9_-]{0,39}$/),taskReuseOptions);
 export const toolPolicy = z.strictObject({
   outboundReview: z.boolean().optional(),
+  taskReuse:taskReuseSettings.optional(),
   reuse:z.record(toolName,z.boolean()).default({}),
   providers: z.record(toolName,z.string().min(1).max(160)).default({}),
   disabled: z.array(toolName).default([]),

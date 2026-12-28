@@ -14,6 +14,7 @@ import { systemPrompt } from './models/prompts.js';
 export { answerSchema, decisionSchema, structured } from './models/output.js';
 
 export interface ContextInput extends TurnData {
+  topicSources?:ReadonlyMap<string,readonly string[]>;
   retrievalScope?:string;
   capture?:(content:string,history?:GateHistory)=>void;
   tools?: import('./main-tools.js').MainToolRegistry;

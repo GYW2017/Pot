@@ -43,6 +43,7 @@ export function reviewedOutput(policy:ToolPolicy, ports:Ports):OutputAdapter {
             throw new BridgeError('QQ_DENIED','Delivery permission revoked.');
         };
         check();
+        beforeDelivery?.();
         const outcome=await review(ports,text,signal,reply.segments.some(s=>s.type==='document'));
         check();
         if (outcome!=='allow') {

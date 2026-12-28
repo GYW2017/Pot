@@ -215,10 +215,14 @@ export class GroupProfiles {
   available(userId:string) {
     return this.schedule.hasMemory(memberKey(this.group,userId),Date.now());
   }
-  topics(userId:string) {
+  topics(userId:string,sources?:Map<string,readonly string[]>) {
     const s=this.load(memberKey(this.group,userId));
     if (!s) return [];
-    return separateProfile(s.profile,Date.now()-this.recentDays*dateLimit).recent.map(({ref,topic})=>({ref,topic}));
+    return separateProfile(s.profile,Date.now()-this.recentDays*dateLimit).recent.map(({ref,topic,evidence})=>{
+      // Keep scoped digests on the host. The model sees only ref and topic.
+      sources?.set(ref,evidence.map(item=>item.source));
+      return {ref,topic};
+    });
   }
   read(userId:string,level:0|1|2,query:string,recentRefs:string[]=[],identify=true) {
     const s=this.load(memberKey(this.group,userId));
