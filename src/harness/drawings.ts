@@ -1,3 +1,4 @@
+import { currentTurnId, inTurn, newTurnId } from './turn.js';
 import type { DrawingProvider, DrawingMemory, MemoryReport } from '../shared/drawing.js';
 import {Providers} from './providers.js';
 import {createHash} from 'node:crypto';
@@ -26,6 +27,7 @@ export interface DrawingProviders {
 }
 type LaneName='regular'|'named';
 type Job={
+  turnId:string;
   request:DrawingRequest;
   active:()=>boolean;
   controller:AbortController;
@@ -166,7 +168,7 @@ export class DrawingQueues {
       return {status:'full'};
     }
     lane.blocked.clear();
-    const job:Job={request,provider,active,finish,loadReference,run,controller:new AbortController(),acknowledged:false};
+    const job:Job={turnId:currentTurnId()??newTurnId(),request,provider,active,finish,loadReference,run,controller:new AbortController(),acknowledged:false};
     const waiting=lane.queue.length;
     lane.queue.push(job);
     this.changed();
@@ -190,9 +192,15 @@ export class DrawingQueues {
     const job=lane.queue[0];
     if(lane.worker || !job?.acknowledged)return;
     const render=(signal:AbortSignal,session?:string)=>this.render(job,signal,session);
-    const work=job.run ? job.run(job.controller.signal,render) : render(job.controller.signal);
-    lane.worker=work.catch(error=>{
-      if (!job.controller.signal.aborted && job.active()) this.results.issue(job.request,'render',error);
+    // A release can pump a different request. Restore its own turn for
+    // generation, delivery and errors, even when the lane was paused.
+    lane.worker=inTurn(job.turnId,async()=>{
+      try {
+        if (job.run) await job.run(job.controller.signal,render);
+        else await render(job.controller.signal);
+      } catch (error) {
+        if (!job.controller.signal.aborted && job.active()) this.results.issue(job.request,'render',error);
+      }
     }).finally(()=>{
       lane.queue.shift();
       lane.worker=undefined;

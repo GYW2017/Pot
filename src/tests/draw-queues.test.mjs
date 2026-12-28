@@ -5,6 +5,7 @@ import {loadConfig} from '../../bin/harness/config.js';
 import {Harness} from '../../bin/harness/harness.js';
 import {ModelRouter} from '../../bin/harness/models.js';
 import {translate} from '../../bin/plugin/qq/gateway.js';
+import {currentTurnId} from '../../bin/harness/turn.js';
 
 const cfg=loadConfig(new URL('../../config/harness.json',import.meta.url));
 const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=', 'base64');
@@ -15,7 +16,7 @@ function setup({failAck=false,enabled=true}={}) {
   function provider(key) {
     return {available:()=>enabled,async generate(request,signal){
       const work=Promise.withResolvers();
-      pending.push({work,key,signal,id:request.messageId});
+      pending.push({work,key,signal,id:request.messageId,turnId:currentTurnId()});
       started.push(request);
       peak[key]=Math.max(peak[key],++running[key]);
       try{return await work.promise;}finally{running[key]--;}
@@ -65,7 +66,7 @@ test('named prompts keep the last mark of each adjacent comma/period run before 
 });
 
 test('regular and named work run simultaneously, each strictly FIFO and serial, even for the same OpenID',async()=>{
-  const {bot,submit,sent,started,peak,calls,pending}=setup();
+  const {bot,submit,sent,started,peak,calls,pending,tasks}=setup();
   submit(1);submit(2);submit(3,'red');submit(4,'blue');
   await bot.scheduler.idle();
   assert.deepEqual(started.map(r=>r.messageId),['1','3']);
@@ -82,6 +83,11 @@ test('regular and named work run simultaneously, each strictly FIFO and serial, 
   await bot.flush();
   assert.deepEqual(peak,{regular:1,named:1});
   assert.equal(sent.length,8);
+  assert.equal(new Set(pending.map(job=>job.turnId)).size,4);
+  for (const job of pending) {
+    const command=tasks.find(task=>task.kind==='command' && task.sourceIds.includes(job.id));
+    assert.equal(job.turnId,command.turnId);
+  }
   for(const reply of sent.filter(s=>s.sequence===2)){
     assert.deepEqual(reply.segments.at(-1),{type:'image',data:png});
     const named=Number(reply.replyToId)>2;

@@ -99,7 +99,7 @@ export class DrawingHandler {
     const loadReference = supportsReference ? access?.loadReference : undefined;
     const allowed=()=>this.allowed(groupId) && (!model || !!access?.registered());
     const send = async (
-      segments: Segment[], sequence: 1 | 2, abort: AbortSignal, quote = false, description?: string,
+      segments: Segment[], sequence: 1 | 2, abort: AbortSignal, quote = false, description?: string, acknowledgement?: true,
     ) => {
       if (sequence === 2) await this.queues.waitForTransport(abort);
       abort.throwIfAborted();
@@ -108,7 +108,7 @@ export class DrawingHandler {
       const target=sequence===2 ? resultTarget(groupId,id,timestamp,access?.reference) :
         {replyToId:id,sequence,reference:quote ? access?.reference : undefined};
       const receipt = await this.ports.output.send(
-        {groupId,...target,sourceIds:[id],segments},
+        {groupId,...target,sourceIds:[id],segments,...(acknowledgement && {acknowledgement})},
         abort,()=>{if (!allowed()) throw new BridgeError('QQ_DENIED','Drawing access revoked.');},
       );
 
@@ -221,7 +221,7 @@ export class DrawingHandler {
         const ack = delegation?.ack ?? (model
           ? '已开始绘图'
           : (await say('accepted', ticket.waiting, signal)).text);
-        await send([text(ack)], 1, signal, !model);
+        await send([text(ack)], 1, signal, !model,undefined,true);
         signal.throwIfAborted();
         if (!allowed()) {
           ticket.cancel();

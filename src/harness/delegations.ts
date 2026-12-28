@@ -5,6 +5,7 @@ import { isModelUnavailable } from './models/failures.js';
 import { BridgeError, ImageUploadRejected, MaterialUploadRejected } from '../shared/errors.js';
 import { taskLimits,type TaskLimits } from './tasks/limits.js';
 import type { Message, Segment, VoiceProvider } from './contracts.js';
+import { currentTurnId } from './turn.js';
 import { Scheduler, type Outcome, type Task } from './scheduler.js';
 import type { WebProgress } from './web.js';
 import type { PreparedReply,ToolOutcome } from './tools.js';
@@ -27,6 +28,7 @@ const stages = {
 type Stage = keyof typeof stages;
 export type Progress = (stage:Stage, web?:WebProgress)=>void;
 type Job = {
+  turnId?:string;
   groupId:string;userId:string;name:string;stage:Stage;external?:boolean;web?:WebProgress;
   started:number;updated:number;steps?:number;ticket?:string;workId?:string;cancelled?:boolean;
   lookup?:{updates:LookupUpdates;source:string;id?:string;cancelled:boolean;allowed:()=>boolean};
@@ -70,7 +72,7 @@ export class Delegations {
 
   snapshot(label:(groupId:string)=>string) {
     return Array.from(this.jobs,job=>({
-      group:label(job.groupId),ticket:job.ticket,cancellable:!!job.ticket && job.stage!=='sending' && !job.cancelled,name:job.name,stage:stages[job.stage],web:job.web,
+      turnId:job.turnId,group:label(job.groupId),ticket:job.ticket,cancellable:!!job.ticket && job.stage!=='sending' && !job.cancelled,name:job.name,stage:stages[job.stage],web:job.web,
       started:job.started,updated:job.updated,...(job.steps && {steps:job.steps}),
     }));
   }
@@ -155,7 +157,7 @@ export class Delegations {
       await task.send(text(transcript),signal,undefined,undefined,recheck(task.allowed,signal));
       return 'replied';
     }
-    const job:Job={groupId,userId,name:'语音回复',stage:'queued',started:Date.now(),updated:Date.now()};
+    const job:Job={turnId:currentTurnId(),groupId,userId,name:'语音回复',stage:'queued',started:Date.now(),updated:Date.now()};
     this.jobs.add(job);
     this.changed();
     const work=this.scheduler.schedule('direct',groupId,task.sourceIds,async abort=>{
@@ -175,7 +177,7 @@ export class Delegations {
       job.stage='sending'; job.updated=Date.now(); this.changed();
       await task.send(segments,abort,undefined,undefined,recheck(task.allowed,abort));
       return 'replied';
-    }, {resource:speech});
+    }, {resource:speech,turnId:job.turnId});
     void work.done.then(()=>{this.jobs.delete(job);this.changed();});
     return 'deferred';
   }
@@ -200,7 +202,7 @@ export class Delegations {
         return 'replied';
       }
     }
-    const job:Job={groupId,userId,ticket,external,name:task.name,stage:'acknowledging',started:Date.now(),updated:Date.now()};
+    const job:Job={turnId:currentTurnId(),groupId,userId,ticket,external,name:task.name,stage:'acknowledging',started:Date.now(),updated:Date.now()};
     // Register the source before the receipt leaves. A cancellation while
     // sending prevents admission without replaying or aborting the receipt.
     if (task.updates) job.lookup={updates:task.updates,source:task.message.id,cancelled:false,allowed:task.allowed};
@@ -297,7 +299,7 @@ export class Delegations {
         }
         reply.delivered?.();
         return 'replied';
-      },{external});
+      },{external,turnId:job.turnId});
       scheduled=true;
       job.workId=work.id;
       if (job.lookup) job.lookup.id=work.id;

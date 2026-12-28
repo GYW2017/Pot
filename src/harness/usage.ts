@@ -1,5 +1,5 @@
 import { existsSync, readFileSync } from 'node:fs';
-import { duration, UsageDiagnostics } from './usage-diagnostics.js';
+import { duration, traceId, UsageDiagnostics } from './usage-diagnostics.js';
 import { JsonWriter } from './json-writer.js';
 import { z } from 'zod';
 import { agentRole, modelSchema } from '../shared/model-contract.js';
@@ -40,7 +40,7 @@ type FailureSample = {
   retryCause?:string;
   attempt?:number;
 };
-type Sample = Row & FailureSample & { time: number; durationMs: number; routing?:UsageEvent['routing']; historyPrefix?:UsageEvent['historyPrefix']; voiceDeclared?:boolean };
+type Sample = Row & FailureSample & { turnId?:string; time: number; durationMs: number; routing?:UsageEvent['routing']; historyPrefix?:UsageEvent['historyPrefix']; voiceDeclared?:boolean };
 
 function empty(): Counts {
   return { calls: 0, failed: 0, missing: 0, retries:0, uncached: 0, cacheRead: 0, cacheWrite: 0,
@@ -182,7 +182,7 @@ export class UsageMeter {
     const retryCause=safeFailureCode(event.retryCause);
     const transport=safeTransport(event.transport);
     const retryDelayMs=safeRetryDelay(event.retryDelayMs);
-    this.recent.unshift({ time: Date.now(), role, task, routing:event.routing, provider, model, gateGroup, durationMs:duration(durationMs),
+    this.recent.unshift({ turnId:traceId.parse(event.turnId), time: Date.now(), role, task, routing:event.routing, provider, model, gateGroup, durationMs:duration(durationMs),
       ...(failureCode && {failureCode}),...(gateIssue && {gateIssue}),
       ...(retryCause && {retryCause}),
       ...(transport && {transport}),...(retryDelayMs!==undefined && {retryDelayMs}),...(attempt && {attempt}),

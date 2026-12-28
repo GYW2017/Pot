@@ -63,6 +63,7 @@ export class ModelRouter {
   onAvailability(observer:(state:AvailabilityChange)=>void) {
     return this.engine.onAvailability(observer);
   }
+  get memoryRetryAt() { return this.engine.bindings.memoryRetryAt; }
   get pauses() { return this.engine.bindings.pauses; }
   get taskModelKey() {
     const {provider,model}=this.engine.assigned('task',this.engine.routes.main);

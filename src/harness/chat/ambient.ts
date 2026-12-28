@@ -84,14 +84,15 @@ function fitLinked(rows:AmbientRow[],direct:Set<string>) {
 
 export function backgroundFor(gate:GateHistory|undefined,main:GateHistory|undefined,
     triggers:Message[],related:readonly string[],excluded:ReadonlySet<string>,
-    {limit,ageMs,kib}:{limit:number;ageMs:number;kib:number}) {
+    {limit,ageMs,kib,extended=false}:{limit:number;ageMs:number;kib:number;extended?:boolean}) {
   const last=triggers.at(-1)!;
   if (!gate || !isGroup(last.groupId)) return {};
   const ref=(s:string)=>shortId(s,last.groupId);
   const current=new Set(triggers.map(m=>ref(m.id)));
   const direct=new Set(triggers.flatMap(m=>m.replyToId?[ref(m.replyToId)]:[]));
   const roots=[...direct,...related];
-  const context=gate.before(last,limit+current.size,roots);
+  // Search a bounded second window for gaps across our own replies.
+  const context=gate.before(last,(extended ? limit*2 : limit)+current.size,roots);
   if (!context.length) return {};
   const known=main?.retainedIds();
   const byId=new Map(context.map(row=>[row.id,row]));
@@ -108,7 +109,7 @@ export function backgroundFor(gate:GateHistory|undefined,main:GateHistory|undefi
   let stopped=false;
   for (const row of context.toReversed()) {
     if (current.has(row.id) || excluded.has(row.id)) continue;
-    if (row.isSelf || known?.has(row.id)) {stopped=true;continue;}
+    if (row.isSelf || known?.has(row.id)) {stopped=!extended;continue;}
     const selected=pinned.has(row.id);
     const age=last.timestamp-row.timestamp*1000;
     if (!selected && (stopped || !kib || age<0 || age>ageMs || ambient.length>=limit)) continue;

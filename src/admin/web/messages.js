@@ -72,19 +72,39 @@ export function messagePanel({ act }, labels) {
   let filter = 'all';
   const search = $('messageSearch');
   const buttons = Array.from($('messageFilter').children);
-  for (const button of buttons) {
-    button.onclick = () => {
-      filter = button.dataset.kind;
-      for (const other of buttons) other.setAttribute('aria-pressed', String(button === other));
-      if (current) render(current);
-    };
+  function select(kind) {
+    filter = kind;
+    for (const button of buttons) button.setAttribute('aria-pressed', String(button.dataset.kind===kind));
+    if (current) render(current);
   }
+  function showTurn(id) {
+    search.value=id;
+    select('all');
+  }
+  $('clearTrace').onclick=()=>showTurn('');
+  for (const button of buttons) button.onclick=()=>select(button.dataset.kind);
   search.oninput = () => { if (current) render(current); };
   function render(state) {
     current = state;
     const query = search.value.trim().toLowerCase();
-    const rows = state.entries.live.filter(entry => (filter === 'all' || entry.type === filter) &&
-      (!query || (labelText(entry.label || '') + ' ' + entry.text).toLowerCase().includes(query)));
+    const keyText=query.replace(/^#/,'');
+    const ids=keyText.length>=8 ? new Set(state.entries.live.flatMap(e=>
+      e.turnId?.startsWith(keyText) ? [e.turnId] : [])) : undefined;
+    const trace=ids?.size===1 ? [...ids][0] : undefined;
+    const candidates=trace ? [...state.entries.live,...(state.entries.log??[])].filter(e=>e.turnId===trace)
+      .sort((a,b)=>a.time-b.time) : state.entries.live;
+    const rows = candidates.filter(entry => (filter === 'all' || entry.type === filter) &&
+      (trace || !query || (entry.turnId && ('#'+entry.turnId).includes(query)) ||
+        (labelText(entry.label || '')+' '+entry.text).toLowerCase().includes(query)));
+    $('turnTrace').hidden=!trace;
+    if (trace) {
+      const calls=(state.usage?.recent??[]).filter(r=>r.turnId===trace);
+      const sum=key=>calls.reduce((total,row)=>total+(row[key]??0),0);
+      const stats=calls.length ? ['近期记录 '+calls.length+' 次调用','已知非缓存输入 '+sum('uncached'),
+        '缓存读取 '+sum('cacheRead'),sum('splitCalls') && '已知推理 '+sum('reasoningTokens'),
+        sum('missing') && '未返回用量 '+sum('missing')+' 次'] : [];
+      $('turnStats').textContent=['轮次 #'+trace.slice(0,8),...stats].filter(Boolean).join(' · ');
+    }
     const filtered = !!query || filter !== 'all';
     $('empty').querySelector('h3').textContent = filtered ? '没有匹配的消息' : '等待接收消息';
     $('empty').querySelector('p').textContent = filtered ? '试试其他关键词或消息类型。' : '只显示允许读取的会话。';
@@ -108,7 +128,7 @@ export function messagePanel({ act }, labels) {
         ? '（已尝试 ' + w.attempted + '/' + w.candidates + '，已读 ' + w.pages + ' 页）'
         : '';
       $('aggregation').textContent +=
-        '　' + labelText(task.group) + ' · ' + task.name + ' · ' + task.stage + pages;
+        '　' + (task.turnId ? '#'+task.turnId.slice(0,8)+' · ' : '') + labelText(task.group) + ' · ' + task.name + ' · ' + task.stage + pages;
     }
     $('profile').textContent = state.modelReady ? state.model : '模型未就绪';
     $('profile').title =
@@ -164,7 +184,16 @@ export function messagePanel({ act }, labels) {
       const count = images.contexts.reduce((sum, context) => sum + context.records, 0);
       $('imageStats').textContent += ' · 识别上下文 ' + images.contexts.length + ' 个 / ' + count + ' 条摘记';
     }
-    const key = JSON.stringify([rows, ...labels.entries]);
+    const key = JSON.stringify([rows,trace,...labels.entries]);
+    function mark(parent,entry) {
+      if (trace || !entry.turnId) return parent;
+      const button=element('button','#'+entry.turnId.slice(0,8),'turnLink');
+      button.title='筛选轮次 '+entry.turnId;
+      button.type='button';
+      button.onclick=()=>showTurn(entry.turnId);
+      parent.append(button);
+      return parent;
+    }
     const list = $('messages');
     const follow = !list.clientHeight || list.scrollHeight - list.scrollTop - list.clientHeight < 64;
     if (key === lastDisplay) return;
@@ -180,7 +209,7 @@ export function messagePanel({ act }, labels) {
           const panel = element('details', '', 'transcript imageCheck');
           panel.dataset.check = String(e.time) + '-web';
           panel.open = openChecks.has(panel.dataset.check);
-          panel.append(element('summary', labelText(e.text)));
+          panel.append(mark(element('summary', labelText(e.text)),e));
           const body = element('div', '', 'transcriptList');
           if (e.search.query) body.append(element('div', e.search.query, 'transcriptRow'));
           for (const hit of e.search.links) {
@@ -205,7 +234,7 @@ export function messagePanel({ act }, labels) {
           const panel = element('details', '', 'transcript imageCheck');
           panel.dataset.check = String(e.time);
           panel.open = openChecks.has(panel.dataset.check);
-          panel.append(element('summary', labelText(e.text)));
+          panel.append(mark(element('summary', labelText(e.text)),e));
           const body = element('div', '', 'transcriptList');
           const statuses = {
             candidate: '候选',
@@ -236,9 +265,10 @@ export function messagePanel({ act }, labels) {
           panel.append(body);
           return panel;
         }
-        if (!['user', 'bot'].includes(e.type)) return element('p', labelText(e.text), e.type);
+        if (!['user', 'bot'].includes(e.type)) return mark(element('p', labelText(e.text), e.type),e);
         const div = element('div', '', 'message ' + e.type);
-        div.append(element('span', labelText(e.label) + ' · ' + stamp(e.time)), element('p', e.text));
+        const name=labelText(e.label) + ' · ' + stamp(e.time) + (e.delivery==='receipt' ? ' · 回执' : '');
+        div.append(mark(element('span',name),e), element('p', e.text));
         if (e.nested) div.append(renderTranscript(e.nested));
         for (const view of e.images ?? []) {
           const block = element('div', '', 'imageResult');

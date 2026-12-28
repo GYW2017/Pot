@@ -58,6 +58,37 @@ function scoreAt(raw: number, turns: number) {
   return Math.max(0, raw - loss);
 }
 
+// One scored turn, with no clock, history mutation or delivery effects.
+export function evaluateInterest(config: InterestPolicy, turn: Turn, decision: Decision,
+    topic?: Readonly<Pick<Topic,'turns'|'closed'>>) {
+  const { reason, interestScore: raw } = decision;
+  const direct = requiresAnswer(turn, reason);
+  const mentioned = !direct && (reason === '被点名' || turn.triggers.some(m => m.mentionedBot));
+  const turns = topic?.turns ?? 0;
+  // New evidence can revive attention for this turn, but never reset the
+  // decay or reopen a closed thread. Do not assume more evidence next turn.
+  const adjustment = !topic ? 0 : decision.topicProgress === 'new' ? 1 :
+    decision.topicProgress === 'repeat' ? -1 : 0;
+  const bonus = mentioned && raw !== undefined ? Math.min(mentionBonus,10 - raw) : 0;
+  const score = raw === undefined ? undefined : scoreAt(Math.min(10,raw + bonus + adjustment), turns);
+  const threshold = direct ? config.directInterestThreshold
+    : topic ? config.continuationInterestThreshold : config.proactiveInterestThreshold;
+  const lowInterest = score !== undefined && score < threshold;
+  const nextScore = topic && raw !== undefined ? scoreAt(raw, turns + 1) : undefined;
+  const windDown = !!topic && (topic.closed ||
+    (nextScore !== undefined && nextScore < config.continuationInterestThreshold));
+  const hint: InterestHint | undefined = direct || topic || mentioned
+    ? { mode: direct ? 'direct' : topic ? 'continuation' : 'mention', score, threshold, lowInterest,
+        nextScore, windDown, ...(mentioned && raw !== undefined && {mentionBonus:bonus}) }
+    : undefined;
+  // Retain the gate's explicit yes/no for older unscored mentions. A
+  // scored mention always passes the same threshold as the surrounding chat.
+  const meetsThreshold = score === undefined ? mentioned : !lowInterest;
+  const blocked: 'declined'|'closed'|undefined = !considersReply(turn, decision) ? 'declined' : !direct && topic?.closed ? 'closed' : undefined;
+  const reply = !blocked && (direct || meetsThreshold);
+  return {reply, score, threshold, hint, windDown, blocked};
+}
+
 // One per group. Only confirmed self message IDs are topic anchors. A receipt
 // and its asynchronous final answer can both be quoted but cost one turn.
 export class TopicInterest {
@@ -74,9 +105,7 @@ export class TopicInterest {
     quoted: string | undefined,
     recentSelf: { id: string; timestamp: number }[],
   ) {
-    const { reason, interestScore: raw, continueFrom } = decision;
-    const direct = requiresAnswer(turn, reason);
-    const mentioned = !direct && (reason === '被点名' || turn.triggers.some(m => m.mentionedBot));
+    const { reason, continueFrom } = decision;
     const cutoff = Date.now() - lifetime;
     this.topics = this.topics.filter(t => t.updated > cutoff);
     const anchor = recentSelf.find(m => m.id === quoted) ??
@@ -88,27 +117,7 @@ export class TopicInterest {
       (anchor.timestamp * 1000 > cutoff
         ? { replies: [anchor.id], updated: anchor.timestamp * 1000, turns: 1, closed: false }
         : undefined));
-    const turns = topic?.turns ?? 0;
-    // New evidence can revive attention for this turn, but never reset the
-    // decay or reopen a closed thread. Do not assume more evidence next turn.
-    const adjustment = !topic ? 0 : decision.topicProgress === 'new' ? 1 :
-      decision.topicProgress === 'repeat' ? -1 : 0;
-    const bonus = mentioned && raw !== undefined ? Math.min(mentionBonus,10 - raw) : 0;
-    const score = raw === undefined ? undefined : scoreAt(Math.min(10,raw + bonus + adjustment), turns);
-    const threshold = direct ? config.directInterestThreshold
-      : topic ? config.continuationInterestThreshold : config.proactiveInterestThreshold;
-    const lowInterest = score !== undefined && score < threshold;
-    const nextScore = topic && raw !== undefined ? scoreAt(raw, turns + 1) : undefined;
-    const windDown = !!topic && (topic.closed ||
-      (nextScore !== undefined && nextScore < config.continuationInterestThreshold));
-    const hint: InterestHint | undefined = direct || topic || mentioned
-      ? { mode: direct ? 'direct' : topic ? 'continuation' : 'mention', score, threshold, lowInterest,
-          nextScore, windDown, ...(mentioned && raw !== undefined && {mentionBonus:bonus}) }
-      : undefined;
-    // Retain the gate's explicit yes/no for older unscored mentions. A
-    // scored mention always passes the same threshold as the surrounding chat.
-    const meetsThreshold = score === undefined ? mentioned : !lowInterest;
-    const reply = considersReply(turn, decision) && (direct || (!topic?.closed && meetsThreshold));
+    const {reply,score,threshold,hint,windDown,blocked}=evaluateInterest(config,turn,decision,topic);
 
     let counted = false;
     const current: Topic = topic ?? { replies: [], turns: 0, updated: 0, closed: false };
@@ -122,6 +131,6 @@ export class TopicInterest {
       current.replies = [...current.replies, id].slice(-maxReplies);
       this.topics = [...this.topics.filter(t => t !== current), current].slice(-maxTopics);
     };
-    return { reply, score, threshold, hint, delivered };
+    return { reply, score, threshold, hint, blocked, delivered };
   }
 }

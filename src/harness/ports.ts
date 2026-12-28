@@ -19,13 +19,20 @@ import type { MessageStore } from './services.js';
 import type { DrawAccess, PersonalityPermit } from './commands.js';
 import type { DrawingQueues, DrawingProviders } from './drawings.js';
 
+export interface GateSample {
+  scope: string;
+  raw?: number;
+  blocked?: 'declined'|'closed';
+  kind: ContextInput['kind'];
+}
+
 // Integrations supplied at the composition boundary. Each handler depends
 // on a projection of this interface, never on the Harness itself.
 export interface HarnessPorts {
   connectionBudget?:import('./tasks/connections.js').ConnectionBudget;
   ledger?:import('./tasks/ledger.js').JobStore;
   taskTypes?:readonly import('./tasks/api.js').TaskType[];
-  models: Pick<ModelRouter, 'taskStep'|'taskModelKey'|'mainModelKey' | 'ready' | 'availableModels' | 'roleReady' | 'ask' | 'drawingText' | 'refreshGroup' | 'rankHistory' | 'reviseSearch' | 'checkOutbound'>;
+  models: Partial<Pick<ModelRouter,'memoryRetryAt'>> & Pick<ModelRouter, 'taskStep'|'taskModelKey'|'mainModelKey' | 'ready' | 'availableModels' | 'roleReady' | 'ask' | 'drawingText' | 'refreshGroup' | 'rankHistory' | 'reviseSearch' | 'checkOutbound'>;
   onReview?: (code:Exclude<import('./models/outbound.js').ReviewVerdict,'allow'>|'unavailable') => void;
   schedules?: ScheduledTasks;
   onlineSince?: () => number;
@@ -79,10 +86,12 @@ export interface HarnessPorts {
   canReply?: (groupId: string) => boolean;
   onProgress?: () => void;
   canDraw?: (groupId: string) => boolean;
+  onTurnNote?: (note:string) => void;
   onDecision?: (event: {
     reply: boolean; reason?: string; count: number; gateGroup?: string;
     interestScore?: number; threshold?: number;
     interest?: ContextInput['interest'];
+    sample?: GateSample;
   }) => void;
 }
 

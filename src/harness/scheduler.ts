@@ -1,3 +1,4 @@
+import { inTurn, newTurnId } from './turn.js';
 import { BridgeError } from '../shared/errors.js';
 import { GateOutputError, type GateIssue } from '../shared/model-diagnostics.js';
 import { maxParallelRequests,workerCeiling } from '../shared/model-contract.js';
@@ -5,6 +6,7 @@ import type { Trigger } from './contracts.js';
 
 export type Outcome = 'skipped' | 'observed' | 'replied' | 'proposed' | 'deferred';
 export interface Task {
+  turnId: string;
   id: string;
   kind: Trigger;
   groupId: string;
@@ -33,8 +35,19 @@ export class Scheduler {
   private readonly queues: Record<Trigger, Entry[]> = { command: [], direct: [], batch: [], memory: [] };
   private readonly active = new Map<string|symbol, Entry>();
   private readonly preparations = new Map<string, Promise<void>>();
-  private scheduled = false;
   private readonly waiting = new Set<() => void>();
+  private scheduled = false;
+  private memoryDeadline?: () => number;
+  private wake?: NodeJS.Timeout;
+
+  holdMemoryUntil(deadline: () => number) {
+    this.memoryDeadline = deadline;
+    this.recheckMemory();
+  }
+
+  recheckMemory() {
+    if (this.queues.memory.length) this.kick();
+  }
 
   constructor(private readonly notify:(task:Task)=>void=()=>{},
       private parallel=maxParallelRequests,private external=0) {
@@ -101,21 +114,21 @@ export class Scheduler {
     }
   }
 
-  enqueue(kind: Trigger, groupId: string, sourceIds: string[], run: Run, prepare?: Prepare) {
-    return this.schedule(kind, groupId, sourceIds, run, {prepare}).id;
+  enqueue(kind: Trigger, groupId: string, sourceIds: string[], run: Run, prepare?: Prepare, turnId?: string) {
+    return this.schedule(kind, groupId, sourceIds, run, {prepare,turnId}).id;
   }
 
   // done always resolves with a terminal state, including cancellation before start.
   schedule(kind: Trigger, groupId: string, sourceIds: string[], run: Run,
-      {prepare,resource,captured,external}: {prepare?:Prepare; resource?:symbol; captured?:boolean;external?:boolean} = {}) {
+      {prepare,resource,captured,external,turnId=newTurnId()}: {turnId?:string;prepare?:Prepare; resource?:symbol; captured?:boolean;external?:boolean} = {}) {
     if (external && (!this.external || resource)) throw new RangeError('Invalid external queue.');
-    const task: Task = { id: String(++this.sequence), kind, groupId, sourceIds, state: 'queued' };
+    const task: Task = { turnId, id: String(++this.sequence), kind, groupId, sourceIds, state: 'queued' };
     let complete!: (task: Task) => void;
     const done = new Promise<Task>(resolve => { complete = resolve; });
     const entry: Entry = { task, run, controller: new AbortController(), complete, resource, captured, external };
     this.queues[kind].push(entry);
     if (prepare) this.prepare(entry, prepare);
-    this.notify(task);
+    inTurn(turnId, () => this.notify(task));
     this.kick();
     return {id: task.id, done};
   }
@@ -135,7 +148,7 @@ export class Scheduler {
     const previous = this.preparations.get(groupId) ?? Promise.resolve();
     const done = previous.then(() => {
       controller.signal.throwIfAborted();
-      return run(controller.signal);
+      return inTurn(entry.task.turnId, () => run(controller.signal));
     }).catch(error => { entry.failed = {error}; }).finally(() => {
       if (this.preparations.get(groupId) === done) this.preparations.delete(groupId);
       this.kick();
@@ -178,6 +191,8 @@ export class Scheduler {
     this.scheduled = true;
     queueMicrotask(() => {
       this.scheduled = false;
+      clearTimeout(this.wake);
+      this.wake = undefined;
       // Preserve priority and FIFO among eligible tasks, without blocking
       // another group behind a busy group at the front of the queue.
       const blocked = new Set(this.active.keys());
@@ -189,6 +204,14 @@ export class Scheduler {
         used[slot]=used[slot]!+1;
       }
       for (const queue of Object.values(this.queues)) {
+        if (queue === this.queues.memory && queue.length && this.memoryDeadline) {
+          const wait = this.memoryDeadline() - Date.now();
+          if (wait > 0) {
+            // No reservation: an interactive job in this room can still start.
+            this.wake = setTimeout(() => this.kick(), wait).unref();
+            continue;
+          }
+        }
         for (let i = 0; i < queue.length;) {
           const entry = queue[i]!;
           const key = entry.resource ?? entry.task.groupId;
@@ -204,7 +227,7 @@ export class Scheduler {
           blocked.add(key);
           if (!entry.resource) used[slot]=used[slot]!+1;
           this.active.set(key, entry);
-          void this.execute(entry);
+          void inTurn(entry.task.turnId, () => this.execute(entry));
         }
       }
       if (!this.busy) {
@@ -216,7 +239,7 @@ export class Scheduler {
 
   private finish(entry: Entry, terminal: Task) {
     entry.complete(terminal);
-    this.notify(terminal);
+    inTurn(terminal.turnId, () => this.notify(terminal));
     this.kick();
   }
 

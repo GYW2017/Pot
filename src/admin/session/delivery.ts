@@ -61,7 +61,9 @@ export function sessionDelivery(options:DeliveryOptions):OutputAdapter {
       const text = reply.segments.map(seg => inlineText(seg) ?? (
         seg.type === 'voice' ? seg.transcript ?? '〔语音〕' : seg.type==='image' && seg.sticker ? '〔表情包〕' : '〔附件〕')).join(' ');
       const action = reply.repeat ? '自动复读' : reply.segments.some(s=>s.type==='voice') ? '已发送语音' : '已发送';
-      events.record('live', 'bot', text, managed ? action + ' · ' + gateLabel(reply.groupId) : action);
+      const delivery=reply.repeat ? 'repeat' : reply.acknowledgement ? 'receipt' : 'result';
+      events.record('live', 'bot', text, managed ? action + ' · ' + gateLabel(reply.groupId) : action,
+        undefined,undefined,{delivery});
       return voiceFallback && receipt ? {...receipt,voiceFallback:true as const} : receipt;
     },
   };

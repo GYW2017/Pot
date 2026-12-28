@@ -311,3 +311,59 @@ test('only an addressed gate failure gets a rate-limited notice after all four a
   await panel.live.flush();
   assert.equal(sent.length,1);
 });
+
+test('429 delays only pending memory on the affected provider and frees the room for interactive work',async t=>{
+  const {Harness}=await import('../../bin/harness/harness.js');
+  const {setImmediate:tick}=await import('node:timers/promises');
+  t.mock.timers.enable({apis:['setTimeout','Date'],now:1700000000000});
+  const cfg=config();
+  cfg.profiles.deepseek.main.model='heavy';
+  const provider={async complete(){
+    throw new BridgeError('RATE_LIMITED','limited',undefined,{kind:'rate_limit',retryable:true,status:429,retryAfterMs:21000});
+  }};
+  const model=new ModelRouter(cfg,'deepseek',{deepseek:provider});
+  const host=new Harness(cfg,{models:model,output:{async send(){assert.fail();}}});
+  t.after(()=>host.stop());
+  const ran=[],active=Promise.withResolvers();
+  const run=name=>async()=>{ran.push(name);return 'observed';};
+  host.background.enqueue('memory','other',[],async signal=>{
+    await active.promise;
+    signal.throwIfAborted();
+    return run('in flight')();
+  });
+  await tick();
+  await assert.rejects(model.ask('main',turn,new AbortController().signal),{code:'RATE_LIMITED'});
+  assert.equal(model.memoryRetryAt,Date.now()+21000);
+  host.background.enqueue('memory','same',[],run('resume'));
+  const stopped=host.background.schedule('memory','cancelled',[],run('cancelled'));
+  active.resolve();
+  await tick();
+  assert.deepEqual(ran,['in flight']);
+  assert.equal(host.background.occupancy().running,0);
+  host.background.cancel(stopped.id);
+  assert.equal((await stopped.done).state,'cancelled');
+  await host.background.schedule('direct','same',[],run('interactive')).done;
+  await host.background.schedule('batch','same',[],run('batch')).done;
+  t.mock.timers.tick(20999);
+  await tick();
+  assert.deepEqual(ran,['in flight','interactive','batch']);
+  t.mock.timers.tick(1);
+  await tick();
+  assert.deepEqual(ran,['in flight','interactive','batch','resume']);
+  assert.equal(host.background.busy,false);
+  const other=new ModelRouter(cfg,'deepseek',{deepseek:provider});
+  other.noteFailure('different','RATE_LIMITED');
+  other.noteFailure('deepseek','AUTH_FAILED');
+  assert.equal(other.memoryRetryAt,0);
+});
+
+test('a retryable 429 yields memory during the retry delay before any terminal pause',async()=>{
+  const controller=new AbortController();
+  const model=new ModelRouter(config(),'deepseek',{deepseek:{async complete(){
+    throw new BridgeError('RATE_LIMITED','retry',undefined,{kind:'rate_limit',status:429,retryAfterMs:1800,retryable:true});
+  }}},()=>controller.abort());
+  const before=Date.now();
+  await assert.rejects(model.ask('main',turn,controller.signal),{name:'AbortError'});
+  assert.deepEqual(model.pauses,[]);
+  assert.ok(model.memoryRetryAt>=before+1800 && model.memoryRetryAt<=Date.now()+1800);
+});

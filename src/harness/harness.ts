@@ -47,6 +47,7 @@ export class Harness {
     this.conversations = new Conversations(config.botId, ports);
     this.agents=new TaskAgents(config.tools,ports.models,ports.taskTypes??[],(ports.tools??mainTools).agentDefaults(),config.background,ports.onProgress,ports.connectionBudget);
     this.delegations = new Delegations(ports.onTask,ports.onProgress,this.agents,ports.ledger,config.background);
+    this.background.holdMemoryUntil(() => ports.models.memoryRetryAt ?? 0);
     this.drawings = ports.drawings ?? new DrawingQueues(config.drawing, ports.draw);
     this.images = new ImagePreparation(this.conversations, ports.onTask);
     this.images.scheduler.configure(config.background.media);

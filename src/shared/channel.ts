@@ -124,6 +124,8 @@ export type Reply = {
   preparedMedia?:PreparedMedia;
   groupId: string;
   repeat?: true;
+  /** Acknowledges accepted work. Sequence 1 alone also covers final messages. */
+  acknowledgement?: true;
   /** Host-only origin for delayed results. A proactive notification must
    * keep its archive recall link without emitting an expired QQ msg_id. */
   taskOrigin?:string;

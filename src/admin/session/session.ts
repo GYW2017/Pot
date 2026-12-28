@@ -293,6 +293,7 @@ export class ChatSession {
       onReview,
       onProgress: events.changed,
       onDecision: events.onDecision,
+      onTurnNote: note=>events.record('live','note',note),
       onSkip: events.onSkip,
       onRepeatFailure: group=>events.record('log','error',gateLabel(group)+' · 复读未确认发送，继续处理同批其他消息。'),
       onTask: task=>events.task(task),
@@ -309,6 +310,8 @@ export class ChatSession {
   sync() {
     const { access, connection, schedules } = this.options;
     access.sync();
+    // A Pi reassignment may have retired the previous provider's cooldown.
+    this.host?.background.recheckMemory();
     if (access.managed || !access.official) this.profiles.sync();
     if (!this.host || !connection.identity || connection.phase !== 'online') return schedules.bind([],undefined,connection.phase==='retrying');
     const groups = access.official ? access.knownGroups() : this.destinations;

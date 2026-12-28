@@ -42,7 +42,7 @@ function quoteFor(turn:SelectedTurn, selectedId?:string, sequence?:1|2) {
   return access.get(target)?.reference;
 }
 
-type ReplyPorts = Pick<HarnessPorts, 'models' | 'output' | 'notifyModelUnavailable' | 'readCard' | 'cardAvailable' | 'researchAvailable' | 'schedules' | 'tools' | 'stickers' | 'canSendMedia' | 'voice' | 'onVoiceFallback' | 'documents'>;
+type ReplyPorts = Pick<HarnessPorts, 'onTurnNote' | 'models' | 'output' | 'notifyModelUnavailable' | 'readCard' | 'cardAvailable' | 'researchAvailable' | 'schedules' | 'tools' | 'stickers' | 'canSendMedia' | 'voice' | 'onVoiceFallback' | 'documents'>;
 export class ChatReplies {
   constructor(
     private readonly ports: ReplyPorts,
@@ -96,7 +96,7 @@ export class ChatReplies {
         {replyToId,...(sequence && {sequence}),...(reference && {reference})};
       const receipt = await output.send(
         {
-          groupId,...target,
+          groupId,...target,...(sequence===1 && {acknowledgement:true as const}),
           sourceIds: replyToId === last.id ? [...sourceIds,...updates.ids] : [replyToId],
           segments,
         },
@@ -169,10 +169,20 @@ export class ChatReplies {
       throw error;
     }
     turn.inference?.(false);
-    if (!allowed() || context.triggers.every((m) => repeated(m))) return 'skipped';
-    if (answer.silent) return 'skipped';
+    const canSend=allowed();
+    if (!canSend || context.triggers.every(repeated)) {
+      this.ports.onTurnNote?.(!canSend ? '回复权限已变化' : '本轮消息已由复读处理');
+      return 'skipped';
+    }
+    if (answer.silent) {
+      this.ports.onTurnNote?.('主模型选择静默');
+      return 'skipped';
+    }
     if (answer.defer) {
-      if (turn.waitForMore?.()) return 'deferred';
+      if (turn.waitForMore?.()) {
+        this.ports.onTurnNote?.('主模型等待同一人补充');
+        return 'deferred';
+      }
       await send([{type:'text',text:'可以再说具体一点吗？'}],signal);
       return 'replied';
     }
@@ -181,6 +191,7 @@ export class ChatReplies {
       await send([{type:'text',text:answer.text}], signal);
       return 'replied';
     }
+    this.ports.onTurnNote?.('主模型选择工具 · '+invocation.name);
     const active=()=>allowed() && invocation.active();
     const registered=()=>allowed() && (invocation.registered?.()??invocation.active());
     const host: ChatHost = {

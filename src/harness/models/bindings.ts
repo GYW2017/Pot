@@ -12,6 +12,8 @@ export interface AvailabilityChange {
 
 type Routes = Config['profiles'][string];
 
+const rateLimitDelay = (detail?:TransportFailure) => Math.max(15_000,detail?.retryAfterMs ?? 0);
+
 // A handshake owns its provider map and its own failure state. Old calls may
 // finish after rotation, but their failures cannot pause a new connection.
 export class ModelBindings {
@@ -21,6 +23,15 @@ export class ModelBindings {
     provider:string;model?:string;code:string;retryAt:number;timer:NodeJS.Timeout;
   }>();
   private retired=false;
+  // Admission only. A transient retry must not pause other interactive roles.
+  private memoryUntil=0;
+  get memoryRetryAt() { return this.memoryUntil; }
+
+  noteBackoff(provider:string,code:string,detail?:TransportFailure,retryMs?:number) {
+    if (this.retired || (code!=='RATE_LIMITED' && detail?.kind!=='rate_limit' && detail?.status!==429)) return;
+    if (provider!==this.assigned('memory',this.routes.memory).provider) return;
+    this.memoryUntil=Math.max(this.memoryUntil,Date.now()+(retryMs ?? rateLimitDelay(detail)));
+  }
 
   constructor(
     private readonly routes: Routes,
@@ -109,12 +120,13 @@ export class ModelBindings {
   // future work; it does not send a probe, replay a turn or confirm recovery.
   noteFailure(provider:string, code:string, transport?:TransportFailure, role?:AgentRole, model?:string) {
     if (this.retired) return;
+    this.noteBackoff(provider,code,transport);
     let retryInMs=0;
     let modelScoped=false;
     if (code==='AUTH_FAILED' || code==='NO_KEY') retryInMs=60_000;
     else if (code==='INSUFFICIENT_BALANCE') retryInMs=300_000;
     else if (code==='RATE_LIMITED') {
-      retryInMs=Math.max(15_000,transport?.retryAfterMs ?? 0);
+      retryInMs=rateLimitDelay(transport);
       modelScoped=!!model;
     } else if (transport?.retryable && transport.kind==='overload') {
       retryInMs=Math.max(10_000,transport.retryAfterMs ?? 0);

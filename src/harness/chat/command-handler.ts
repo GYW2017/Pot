@@ -89,7 +89,8 @@ export class CommandHandler {
     const send = async (segments: Segment[], abort: AbortSignal, sequence?: 1 | 2) => {
       abort.throwIfAborted();
       if (!allowed()) throw new BridgeError('QQ_DENIED', 'Permission revoked.');
-      await this.ports.output.send({groupId,replyToId:id,sourceIds,segments,sequence},abort,()=>{
+      await this.ports.output.send({groupId,replyToId:id,sourceIds,segments,sequence,
+        ...(sequence===1 && {acknowledgement:true as const})},abort,()=>{
         abort.throwIfAborted();
         if (!allowed()) throw new BridgeError('QQ_DENIED','Permission revoked.');
       });

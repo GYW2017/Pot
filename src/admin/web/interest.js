@@ -14,10 +14,33 @@ function showScore(input, output) {
   output.replaceChildren(element('b',String(value)), element('span',' / 10'));
 }
 
+// Counterfactual for one decision at a time. No simulated topic transitions.
+export function compareGates(live, scope, byGroup, limits) {
+  const delivered=new Set(live.filter(e=>e.turnId && e.delivery==='result').map(e=>e.turnId));
+  const result={count:0,more:0,less:0,confirmed:0,hints:0};
+  for (const {decision:d,turnId} of live) {
+    if (!d?.sample || d.score==null || (scope && d.sample.scope!==scope)) continue;
+    const band=d.mode==='direct' || d.mode==='continuation' ? d.mode : 'proactive';
+    const key=band+'InterestThreshold';
+    if (!scope && byGroup?.[d.sample.scope]?.[key]!==undefined) continue;
+    result.count++;
+    if (d.sample.blocked) continue;
+    const passes=d.score>=limits[key];
+    if (band==='direct') {
+      if (passes!==(d.score>=d.threshold)) result.hints++;
+    } else if (passes && !d.reply) result.more++;
+    else if (!passes && d.reply) {
+      result.less++;
+      if (delivered.has(turnId)) result.confirmed++;
+    }
+  }
+  return result;
+}
+
 export function interestPanel(client,{scopeTitle=id=>id}={}) {
   let current, defaults, original, mentionBonus;
   let editing = false, saving = false, editable = false;
-  let latest,signature,scope='';
+  let latest,signature,scope='',live=[];
   const chooser=$('gateScope'),note=$('attentionNote');
   const retries=$('gateOutputRetries');
   const inherit=new Map();
@@ -34,6 +57,10 @@ export function interestPanel(client,{scopeTitle=id=>id}={}) {
     showScore(sample, $('sampleValue'));
     const value = Number(sample.value);
     const limits = read();
+    const stats=compareGates(live,scope,latest.byGroup,limits);
+    $('gateComparison').textContent=stats.count
+      ? stats.count+' 轮 · 多放行 '+stats.more+' 轮 · 少放行 '+stats.less+' 轮（其中已发结果 '+stats.confirmed+' 轮） · 仅改变低兴趣提示 '+stats.hints+' 轮'
+      : '当前范围还没有可比较的记录。';
     const boosted = Math.min(10,value + mentionBonus);
     const rows = [
       ['主动接话', value >= limits.proactiveInterestThreshold, '可以参与', '保持旁听'],
@@ -124,7 +151,8 @@ export function interestPanel(client,{scopeTitle=id=>id}={}) {
       paint();
     }
   };
-  return ({interest,archiveGroups=[]}) => {
+  return ({interest,archiveGroups=[],entries}) => {
+    live=entries?.live ?? [];
     if (!interest) return;
     latest=interest;
     const groups=archiveGroups.map(g=>[g.scope,g.label||scopeTitle(g.scope)]);

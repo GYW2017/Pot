@@ -1,3 +1,4 @@
+import { currentTurnId } from '../turn.js';
 import { maxResultBytes } from './result.js';
 import { abbreviated,aggregate } from './dependencies.js';
 import { randomBytes } from 'node:crypto';
@@ -40,6 +41,9 @@ export class TaskLedger {
         "CREATE INDEX IF NOT EXISTS job_sources ON task_sources(job);"+
         "UPDATE tasks SET state='interrupted' WHERE state IN ('acknowledging','queued','running');"+
         "UPDATE tasks SET delivery='unconfirmed' WHERE delivery='sending';");
+      // Local diagnostic key only. Ticket projections sent to models omit it.
+      if (!db.prepare('PRAGMA table_info(tasks)').all().some(column=>column.name==='turn_id'))
+        db.exec('ALTER TABLE tasks ADD COLUMN turn_id TEXT');
       // V1 could not record activity-only topic sources. We cannot
       // reconstruct the old prompts, so fail closed on a room recall.
       if (Number(db.prepare('PRAGMA user_version').get()?.user_version)<2)
@@ -66,8 +70,8 @@ export class TaskLedger {
     const db=this.open();
     db.exec('BEGIN IMMEDIATE');
     try {
-      db.prepare("INSERT INTO tasks VALUES(?,?,?,?,?,'acknowledging','none',NULL)")
-        .run(id,hash(m.groupId),owner(m),tool,Date.now());
+      db.prepare("INSERT INTO tasks(id,room,owner,tool,updated,state,delivery,turn_id) VALUES(?,?,?,?,?,'acknowledging','none',?)")
+        .run(id,hash(m.groupId),owner(m),tool,Date.now(),currentTurnId()??null);
       const insert=db.prepare('INSERT OR IGNORE INTO task_sources VALUES(?,?)');
       for (const source of sources) insert.run(sourceKey(m.groupId,source),id);
       db.exec('COMMIT');

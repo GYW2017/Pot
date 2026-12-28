@@ -57,7 +57,7 @@ export class GroupMemory {
     // No synthetic task for an empty or single-speaker tail. The CLI
     // observes task completions, and a scheduled read must recheck evidence
     // after any wait behind other jobs in this room.
-    if (!ready()) return;
+    if (!ready() && (models.memoryRetryAt ?? 0)<=Date.now()) return;
     const batch=archive.prepareGroup(group);
     if (!batch) return;
     // Small multi-speaker exchanges often contain no common conclusion.

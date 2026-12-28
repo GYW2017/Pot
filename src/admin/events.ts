@@ -1,8 +1,9 @@
+import { currentTurnId } from '../harness/turn.js';
 import type { Message } from '../harness/contracts.js';
 import type { DrawingIssue } from '../harness/drawing-results.js';
 import type { Detail } from '../harness/image-query.js';
 import type { SearchLog } from '../harness/web.js';
-import type { HarnessPorts } from '../harness/ports.js';
+import type { GateSample, HarnessPorts } from '../harness/ports.js';
 import type { Task } from '../harness/scheduler.js';
 import type { UsageEvent } from '../harness/models.js';
 import type { ImageView } from './images.js';
@@ -19,7 +20,9 @@ type Nested = {
   attachments: { path: string; kind: string }[];
 };
 type Entry = {
-  decision?: { reply: boolean; reason?: string; score?: number; threshold?: number; mode?: string };
+  turnId?: string;
+  delivery?: 'receipt'|'result'|'repeat';
+  decision?: { sample?: GateSample; reply: boolean; reason?: string; score?: number; threshold?: number; mode?: string };
   search?: SearchLog;
   check?: Detail;
   nested?: Nested;
@@ -32,6 +35,9 @@ type Entry = {
 
 export class AdminEvents {
   version = Date.now();
+  // Buffered messages have no logical turn until the scheduler has finished
+  // merging them. Keep source identifiers out of snapshots and persisted logs.
+  private readonly sources = new WeakMap<Entry,{group:string;id:string}>();
   private readonly added = new WeakMap<Entry,number>();
   private readonly edited = new WeakMap<Entry,number>();
 
@@ -86,12 +92,15 @@ export class AdminEvents {
     label = '',
     images?: ImageView[],
     nested?: Nested,
-    extra?: Pick<Entry, 'check' | 'search' | 'decision'>,
+    extra?: Pick<Entry, 'check' | 'search' | 'decision' | 'delivery'>,
+    source?: Pick<Message,'id'|'groupId'>,
   ) {
     const list = this.entries[channel];
     const storedText=channel==='log' ? redactCredentials(text) : text;
     const storedLabel=channel==='log' ? redactCredentials(label) : label;
-    list.push({ time: Date.now(), type, text: storedText.slice(0, 1600), label:storedLabel, images, nested, ...extra });
+    const turnId=source ? undefined : currentTurnId();
+    list.push({ ...(turnId && {turnId}), time: Date.now(), type, text: storedText.slice(0, 1600), label:storedLabel, images, nested, ...extra });
+    if (source) this.sources.set(list.at(-1)!,{group:source.groupId,id:source.id});
     if (list.length > 50) list.shift();
     this.added.set(list.at(-1)!,++this.version);
   }
@@ -106,6 +115,8 @@ export class AdminEvents {
 
   private modelRecord(key:string,type:string,text:string) {
     const now=Date.now(),previous=this.modelIssue;
+    const turnId=currentTurnId();
+    if (turnId) key += ':'+turnId;
     if(previous?.key===key && now-previous.time<5000 && this.entries.log.includes(previous.entry)) {
       previous.count++;
       previous.time=now;
@@ -184,9 +195,9 @@ export class AdminEvents {
   }
 
   readonly onDecision: NonNullable<HarnessPorts['onDecision']> = ({
-    reply, reason, count, gateGroup, interestScore, threshold, interest,
+    reply, reason, count, gateGroup, interestScore, threshold, interest, sample,
   }) => {
-    const decision = {reply, reason, score: interestScore, threshold, mode: interest?.mode};
+    const decision = {reply, reason, score: interestScore, threshold, mode: interest?.mode, ...(sample && {sample})};
     const score = threshold === undefined ? undefined
       : interestScore === undefined ? '未评分'
       : `兴趣 ${interestScore}/10（${interest?.mode === 'direct' ? '提示线' : '门槛'} ${threshold}）`;
@@ -208,7 +219,13 @@ export class AdminEvents {
       return;
     }
     const action = reply ? '兴趣门控通过' : '兴趣门控跳过了这批消息';
-    this.record('live', 'note', [action, count + ' 条', reason, bonus, score, hint].filter(Boolean).join(' · '), '', undefined, undefined, {decision});
+    const cause = sample?.blocked==='declined' ? '门控未选择参与' :
+      sample?.blocked==='closed' ? '续聊已收尾' :
+      !reply && interestScore!==undefined && threshold!==undefined && interestScore<threshold ? '未达门槛' : undefined;
+    const raw = sample?.raw!==undefined && sample.raw!==interestScore ? '原始 '+sample.raw+' 分' : undefined;
+    const trigger = sample?.kind==='direct' ? '直接触发' : sample?.kind==='batch' ? '群聊批次' : undefined;
+    this.record('live', 'note', [action, trigger, count + ' 条', reason, cause, raw, bonus, score, hint]
+      .filter(Boolean).join(' · '), '', undefined, undefined, {decision});
   };
 
   readonly onSkip: NonNullable<HarnessPorts['onSkip']> = (group, reason, count) => {
@@ -219,6 +236,17 @@ export class AdminEvents {
   };
 
   task(task: Task) {
+    if (/^\d+$/.test(task.id) && (task.state==='running' || task.state==='cancelled')) {
+      const ids=new Set(task.sourceIds);
+      for (const entry of this.entries.live) {
+        const source=this.sources.get(entry);
+        if (source?.group!==task.groupId || !ids.has(source.id) || entry.turnId) continue;
+        entry.turnId=task.turnId;
+        this.edited.set(entry,++this.version);
+      }
+    }
+    if (task.state==='cancelled' && task.kind!=='memory')
+      this.record('live','note',gateLabel(task.groupId)+' · '+(task.id.startsWith('background-')?'后台任务':'回复任务')+'已取消');
     if (task.kind === 'batch' && task.state === 'queued') {
       this.record('log', 'system', '普通群消息已入队，本批 ' + task.sourceIds.length + ' 条。');
     }

@@ -233,3 +233,19 @@ test('a mention affects only the current turn and does not reset topic decay',as
   assert.equal(next.interest.windDown,true);
   assert.equal((await turn('closed','延续对话',10,{mentionedBot:true,replyToId:'s2'})).reply,false);
 });
+
+test('threshold replay uses the original decay and veto, without advancing a topic or closing it',async()=>{
+  const {evaluateInterest}=await import('../../bin/harness/topic-interest.js');
+  const turn={kind:'batch',triggers:[{groupId:room}]};
+  const topic=Object.freeze({turns:2,closed:false});
+  const decision=Object.freeze({reply:true,reason:'延续对话',interestScore:8});
+  const tryAt=continuationInterestThreshold=>evaluateInterest(
+    {...base,continuationInterestThreshold},turn,decision,topic);
+  const actual=tryAt(6);
+  assert.equal(actual.score,6.5);
+  assert.equal(actual.reply,true);
+  assert.equal(tryAt(7).reply,false);
+  assert.deepEqual(tryAt(6),actual);
+  assert.equal(evaluateInterest(base,turn,decision,{...topic,closed:true}).blocked,'closed');
+  assert.equal(evaluateInterest(base,turn,{...decision,reply:false},topic).blocked,'declined');
+});

@@ -1,3 +1,4 @@
+import { currentTurnId } from '../turn.js';
 import { TruncatedCompletion } from '../codex-history.js';
 import { IdleCache, hour } from '../../shared/idle-cache.js';
 import { randomUUID } from 'node:crypto';
@@ -10,6 +11,7 @@ import type { Config, ModelRequest, ModelResult, ModelTarget } from '../contract
 import { ModelBindings, type AvailabilityChange, type Providers } from './bindings.js';
 export type { Providers };
 export interface UsageEvent {
+  turnId?: string;
   role: ModelRequest['role'] | 'draw';
   task?: 'chat' | 'accepted' | 'finished' | 'full';
   routing?: 'first' | 'reused';
@@ -151,6 +153,8 @@ export class ModelExecutor {
   }
 
   publish(event: UsageEvent) {
+    const turnId=currentTurnId();
+    if (turnId) event={...event,turnId};
     for (const observer of this.observers) observer(event);
   }
 
@@ -208,6 +212,8 @@ export class ModelExecutor {
             else if (!usage) retryDelayMs=connectionDelay(err, original, connectionRetries, this.config.connectionRetries ?? 2);
             if (retryDelayMs===undefined && role!=='outbound' && role!=='stt') {
               bindings.noteFailure(target.provider, err.code, err.transport, role,target.model);
+            } else {
+              bindings.noteBackoff(target.provider,err.code,err.transport,retryDelayMs);
             }
           }
         }

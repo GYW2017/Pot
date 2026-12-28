@@ -137,6 +137,9 @@
         <div class="rangeRow"><label for="sampleScore">试算兴趣分</label><output id="sampleValue" for="sampleScore"></output>
           <input id="sampleScore" type="range" min="0" max="10" step="0.5" value="6"></div>
         <div id="sampleResults" aria-live="polite"></div>
+        <h3>按最近群聊试算</h3>
+        <p id="gateComparison" aria-live="polite"></p>
+        <p class="hint">仅比较消息流里有评分且允许回复的群聊。沿用当时的意愿和降温分数，新增放行的实际回复未知。全局试算跳过单独设置了对应阈值的群。</p>
         <p class="hint">群内单纯 @ 或点名只加 1 分，最多 10 分，单轮不叠加。续聊仍按降温后的分数判断。预计下一轮低于门槛时，机器人会自然收尾。</p>
         <p class="hint">先选择应用范围。单群只覆盖你调整过的项目，其余跟随全局。保存后下一轮生效，切换群聊前请先保存或撤销。</p>
       </section>
@@ -154,7 +157,11 @@
         <div id="messageFilter" class="switch" aria-label="消息类型">
           <button data-kind="all" aria-pressed="true">全部</button><button data-kind="user">群友</button><button data-kind="bot">机器人</button><button data-kind="note">门控与任务</button><button data-kind="error">错误</button>
         </div>
-        <div class="input search"><i data-i="search"></i><input type="search" id="messageSearch" aria-label="查找消息" placeholder="搜索当前记录"></div>
+        <div class="input search"><i data-i="search"></i><input type="search" id="messageSearch" aria-label="查找消息" placeholder="搜索内容或轮次号"></div>
+      </div>
+      <div id="turnTrace" class="cardTitle" hidden>
+        <p class="hint" id="turnStats" aria-live="polite"></p>
+        <button id="clearTrace" type="button">查看全部</button>
       </div>
       <div id="stream" aria-live="polite">
         <div id="empty">
@@ -264,6 +271,7 @@
         <div id="tokenLegend"></div>
       </div>
       <p class="hint" id="cacheBreakdown"></p>
+      <p class="hint" id="gateUsage" hidden></p>
       <p id="usageWarning" role="status" hidden></p>
       <div class="tableWrap" id="roleUsage"></div>
       <div id="gateUsage" hidden>
@@ -272,7 +280,7 @@
       </div>
       <details id="modelDiagnostics" hidden>
         <summary>失败与用量缺失 <small id="diagnosticCount"></small></summary>
-        <p class="hint">跨重启保留最近 7 天的 100 条异常记录。每行对应一次尝试，失败和未返回用量可能同时发生。仅记录角色、时间、耗时和错误分类。</p>
+        <p class="hint">跨重启保留最近 7 天的 100 条异常记录。每行对应一次尝试，失败和未返回用量可能同时发生。记录随机轮次号、角色、时间、耗时和错误分类，不含消息正文。</p>
         <div class="tableWrap" id="diagnosticEvents"></div>
       </details>
       <div id="latestUsage" hidden>

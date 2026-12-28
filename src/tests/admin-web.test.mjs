@@ -1090,11 +1090,16 @@ test('usage panel separates reasoning, local prefix reuse and service failures a
   meter.record({target,role:'main',failed:false,durationMs:350,
     usage:{input:120,cacheRead:0,output:50,reasoningTokens:35},
     historyPrefix:{blocks:4,matched:4,settingsChanged:true,toolsChanged:true,tailTools:true}});
-  meter.record({target,role:'memory',failed:true,durationMs:1234,failureCode:'RATE_LIMITED',
+  const turnId='fe49de73-7414-4207-8aa6-ff3c8fd368fb';
+  meter.record({target,turnId,role:'interest',failed:false,durationMs:80,
+    usage:{input:40,cacheRead:10,output:15,reasoningTokens:9}});
+  meter.record({target,turnId,role:'memory',failed:true,durationMs:1234,failureCode:'RATE_LIMITED',
     transport:{kind:'rate_limit',status:429,retryable:true},retryDelayMs:2000});
   meter.record({target,role:'vision',failed:false,durationMs:310});
   $('usage').open=true;
   render({usage:meter.snapshot()});
+  assert.match($('gateUsage').textContent,/25%.*推理 9 Token.*缓存读取 10/);
+  assert.match($('usageEvents').textContent,/轮次 #fe49de73/);
   assert.match($('usageEvents').textContent,/开头相同 4 \/ 4 段.*工具清单变化.*工具后置/);
   assert.match($('roleUsage').textContent,/推理 35 · 其余输出 15/);
   assert.match($('roleUsage').textContent,/未返回用量 1 次 · 其中失败 1 次/);
@@ -1102,6 +1107,7 @@ test('usage panel separates reasoning, local prefix reuse and service failures a
   render({usage:new UsageMeter(file).snapshot()});
   assert.equal($('latestUsage').hidden,true);
   assert.equal($('modelDiagnostics').hidden,false);
+  assert.match($('diagnosticEvents').textContent,/#fe49de73/);
   assert.match($('diagnosticEvents').textContent,/HTTP 429.*2.0 秒后重试/);
   assert.match($('diagnosticEvents').textContent,/调用成功，未返回用量/);
   assert.doesNotMatch($('diagnosticEvents').textContent,/fixture/);
@@ -1298,4 +1304,56 @@ test('each feature shows its own reuse options, task types stay separate and act
     values:{...data.featureSettings.background.values,external:5}}});
   await $('workerLimits').querySelector('button').onclick();
   assert.deepEqual(calls[3],{action:'background-retry-close',body:{}});
+});
+
+test('threshold previews reuse only eligible live samples, applying scope and separating receipts from results',t=>{
+  page(t);
+  const render=interestPanel({act:()=>assert.fail()});
+  const values={proactiveInterestThreshold:8,continuationInterestThreshold:5,directInterestThreshold:5,gateOutputRetries:3};
+  const scope='a'.repeat(12),second='b'.repeat(12);
+  const gate=(turnId,score,reply,extra={},sample={})=>({turnId,decision:{
+    threshold:8,score,reply,sample:{scope,...sample},...extra}});
+  const live=[
+    gate('one',8,true),{turnId:'one',delivery:'receipt'},gate('two',8,true),{turnId:'two',delivery:'result'},
+    gate('three',7,false),gate('four',6,false,{}, {blocked:'declined'}),
+    gate('five',8,true,{}, {scope:second}),gate('six',4,false,{threshold:5,mode:'continuation'},{blocked:'closed'}),
+    gate('seven',5,true,{mode:'direct',threshold:5}),{decision:{threshold:8,reply:false,score:6}},
+  ];
+  const state={entries:{live},interest:{values,defaults:values,editable:true,
+    byGroup:{[second]:{proactiveInterestThreshold:8}}},archiveGroups:[{scope:second,label:'其他群'}]};
+  const before=JSON.stringify(state);
+  render(state);
+  const set=(id,value)=>{ $(id).value=String(value); $(id).oninput(); };
+  set('proactiveInterestThreshold',9);
+  set('continuationInterestThreshold',2);
+  set('directInterestThreshold',6);
+  assert.match($('gateComparison').textContent,/6 轮.*多放行 0 轮.*少放行 2 轮.*已发结果 1 轮.*提示 1 轮/);
+  set('proactiveInterestThreshold',4);
+  assert.match($('gateComparison').textContent,/多放行 1 轮.*少放行 0 轮/);
+  assert.equal(JSON.stringify(state),before);
+  $('gateUndo').onclick();
+  $('gateScope').value=second;
+  $('gateScope').onchange();
+  set('proactiveInterestThreshold',9);
+  assert.match($('gateComparison').textContent,/^1 轮.*少放行 1 轮/);
+});
+
+test('a trace button joins the message and the decision without changing the stored rows',t=>{
+  page(t);
+  const render=messagePanel({act:()=>{}},createLabels());
+  const turnId='fe49de73-7414-4207-8aa6-ff3c8fd368fb';
+  const live=[{time:1,type:'user',label:'群聊',text:'问题',turnId},{time:2,type:'note',text:'本轮未达门槛',turnId},
+    {time:3,type:'user',label:'其他群',text:'其他群消息'}];
+  render({entries:{live,log:[{time:1,type:'system',text:'重试成功',turnId}]},
+    usage:{recent:[{turnId,uncached:120,cacheRead:80,splitCalls:1,reasoningTokens:5}]},
+    aggregation:{windowMs:100,maxBatch:20,maxWaitMs:15000}});
+  $('messages').querySelector('.turnLink').onclick();
+  assert.equal($('messageSearch').value,turnId);
+  assert.match($('messages').textContent,/问题.*本轮未达门槛/);
+  assert.doesNotMatch($('messages').textContent,/其他群消息/);
+  assert.match($('messages').textContent,/重试成功/);
+  assert.match($('turnStats').textContent,/非缓存输入 120.*缓存读取 80.*已知推理 5/);
+  $('clearTrace').onclick();
+  assert.match($('messages').textContent,/其他群消息/);
+  assert.equal(live.length,3);
 });

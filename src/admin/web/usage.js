@@ -65,7 +65,7 @@ export function usagePanel({ scopeTitle }) {
     const body=table.createTBody();
     for (const row of rows) {
       const tr=body.insertRow();
-      for (const value of [diagnosticTime.format(row.time),roles[row.role],row.durationMs+' ms',
+      for (const value of [diagnosticTime.format(row.time),roles[row.role]+(row.turnId?' · #'+row.turnId.slice(0,8):''),row.durationMs+' ms',
         row.missing?'未返回':'已返回',failureText(row) || '调用成功，未返回用量']) tr.insertCell().textContent=value;
     }
     $('diagnosticEvents').replaceChildren(table);
@@ -103,6 +103,11 @@ export function usagePanel({ scopeTitle }) {
         ),
         element('small', row.provider + ' / ' + row.model),
       );
+      if (recent && row.turnId) {
+        const trace=element('small','轮次 #'+row.turnId.slice(0,8));
+        trace.title=row.turnId;
+        name.append(trace);
+      }
       if (recent && row.routing)
         name.append(element('small', row.routing === 'first' ? '本次运行首次使用该标识' : '沿用会话标识'));
       if (recent && row.historyPrefix) {
@@ -265,6 +270,14 @@ export function usagePanel({ scopeTitle }) {
       .concat('全部角色 ' + ratio(totals))
       .join(' · ');
     $('cacheBreakdown').hidden = !totals.calls;
+    const gate=totals.interest;
+    $('gateUsage').hidden=!gate?.calls;
+    if (gate?.calls) {
+      const share=totals.uncached ? percent.format(gate.uncached/totals.uncached) : '暂无拆分';
+      const reasoning=gate.splitCalls ? number.format(gate.reasoningTokens)+' Token（'+gate.splitCalls+' 次返回拆分）' : '未返回拆分';
+      $('gateUsage').textContent='门控占已知非缓存输入 '+share+' · 推理 '+reasoning+
+        ' · 缓存读取 '+number.format(gate.cacheRead)+' Token · 未返回用量 '+gate.missing+' 次';
+    }
     showGateContexts();
     for (const b of $('period').children) b.setAttribute('aria-pressed', b.dataset.range === range);
     $('calls').textContent =

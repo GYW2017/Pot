@@ -558,6 +558,11 @@ test('admin usage includes interest and main through the SDK with simulated Deep
   const { usage, counts, entries } = await until(s => s.counts.sent === 1);
   assert.deepEqual(counts,{ received:2,replies:1,sent:1 });
   assert.equal(entries.live.at(-1).text,'PI 测试');
+  const turnId=entries.live.at(-1).turnId;
+  assert.match(turnId,/^[a-f0-9-]{36}$/);
+  assert.equal(entries.live.filter(e=>e.type==='user').at(-1).turnId,turnId);
+  assert.equal(entries.live.find(e=>e.decision).turnId,turnId);
+  assert.deepEqual(usage.recent.map(row=>row.turnId),[turnId,turnId]);
   assert.equal(usage.session.calls, 2);
   assert.equal(usage.session.uncached, 4);
   assert.equal(usage.session.cacheRead, 12);

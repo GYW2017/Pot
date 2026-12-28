@@ -152,3 +152,21 @@ test('a request for silence beats both the direct threshold and a spurious defer
   assert.equal(gates.length,1);
   assert.equal(sent.length,0);
 });
+
+test('the same turn survives a deferred window, even if a second speaker runs between passes',async t=>{
+  const tasks=[];
+  const {host,advance}=setup(t,data=>({defer:data.triggerIds.join()==='1'}),{
+    onTask:task=>{if(task.state==='running')tasks.push(task);},
+  });
+  host.receive(at(1));
+  await advance(3000);
+  host.receive(msg(2,{userId:'bob',mentionedBot:true}));
+  await advance(500);
+  host.receive(msg(3));
+  await advance(2500);
+  await advance(500);
+  assert.deepEqual(tasks.map(j=>j.sourceIds),[['1'],['2'],['1','3']]);
+  assert.ok(tasks[0].turnId);
+  assert.equal(tasks[0].turnId,tasks[2].turnId);
+  assert.notEqual(tasks[0].turnId,tasks[1].turnId);
+});

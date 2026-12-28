@@ -9,6 +9,7 @@ import type { Conversations } from './conversations.js';
 import type { ImagePreparation } from './image-preparation.js';
 import { maxWaiting, type HarnessPorts, type Prepare, type Turn } from '../ports.js';
 import { GroupRepeater, type Pending } from '../repeat.js';
+import { currentTurnId } from '../turn.js';
 import { Scheduler, type Outcome } from '../scheduler.js';
 
 type BatchPorts = Pick<HarnessPorts, 'onSkip' | 'onRepeatFailure' | 'onTask' | 'gateOnly' | 'output' | 'detailReady' | 'inspect' | 'repeatImage' | 'stickers' | 'models'>;
@@ -36,6 +37,7 @@ export class MessageBatches {
   private readonly supplements: Supplements;
   private readonly waiting = new Map<string, WaitingBatch>();
   private readonly reconsider=new Map<string,(ids:ReadonlySet<string>,mayContain:(source:string)=>boolean)=>void>();
+  private readonly turns = new WeakMap<Message, string>();
   private readonly queuedAt = new WeakMap<Message, number>();
   private readonly repeated = new WeakSet<Message>();
 
@@ -285,6 +287,9 @@ export class MessageBatches {
       const draw = this.drawingAccess.get(m);
       if (draw) access.set(m, draw);
     }
+    // Keep this logical turn when the gate asks for a supplement.
+    const turnId=currentTurnId();
+    if (turnId) for (const message of triggers) this.turns.set(message,turnId);
     const canDefer = !final && this.ports.gateOnly?.(groupId) === undefined && this.supplements.canWait(triggers);
     // Only a cancelled, read-only inference may be reconsidered. Never
     // replay a lookup, tool, outbound review, acknowledgement or delivery.
@@ -297,7 +302,7 @@ export class MessageBatches {
       this.reconsider.delete(groupId);
       if (this.full(groupId)) return void this.overloaded(groupId,triggers.length);
       this.scheduler.enqueue(kind,groupId,triggers.map(m=>m.id),
-        next=>this.dispatch(kind,groupId,work,next,true,true));
+        next=>this.dispatch(kind,groupId,work,next,true,true),undefined,turnId);
     });
     try {
       const outcome = await this.route({
@@ -358,7 +363,7 @@ export class MessageBatches {
             const ids = messages.map((m) => m.id);
             const accepted=this.images.scheduleTurn(groupId,ids,needed,()=>{
               if (this.full(groupId)) this.overloaded(groupId, ids.length);
-              else this.scheduler.enqueue(kind, groupId, ids, route);
+              else this.scheduler.enqueue(kind, groupId, ids, route,undefined,currentTurnId());
             });
             if (!accepted) {
               this.overloaded(groupId, messages.length);
@@ -370,6 +375,7 @@ export class MessageBatches {
         return route(signal);
       },
       prepare,
+      this.turns.get(batch[0]!.message),
     );
     if (!independent && kind === 'batch') this.waiting.set(groupId, work);
     return work.id;

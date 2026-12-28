@@ -1,6 +1,7 @@
 import { turnCapabilities } from './capabilities.js';
 import { channelFor, isGroup } from '../../shared/channel.js';
 import { backgroundFor } from './ambient.js';
+import { recognitionScope } from '../recognition.js';
 import { interestFor } from '../interest-policy.js';
 import { snapshotTurn } from './turn-snapshot.js';
 import type { GroupMemory } from './group-memory.js';
@@ -37,6 +38,7 @@ type GatePorts = Pick<
   | 'researchInChat'
   | 'researchAvailable'
   | 'web'
+  | 'onTurnNote'
   | 'onDecision'
   | 'notifyModelUnavailable'
 >;
@@ -112,6 +114,7 @@ export class InterestGate {
     const result = gate.decision ?? readDecision(gate.text,0,gate.sourceIds.map(id=>shortId(id,last.groupId)));
     signal.throwIfAborted();
     if (result.defer && result.reason !== '明确要求安静' && allowed() && turn.waitForMore?.()) {
+      this.ports.onTurnNote?.('门控等待同一人补充');
       return 'deferred';
     }
     this.groups.update(last.groupId);
@@ -136,10 +139,15 @@ export class InterestGate {
       threshold: interest.threshold,
       ...(interest.hint && { interest: interest.hint }),
       gateGroup,
+      ...(gateGroup===undefined && isGroup(last.groupId) && allowed() && {
+        sample:{scope:recognitionScope(last.groupId),raw:result.interestScore,blocked:interest.blocked,kind:context.kind},
+      }),
     });
     suggest(decision.profileHints, gate.sourceIds);
     if (gateGroup !== undefined) return 'observed';
-    if (!decision.reply || context.triggers.every((m) => repeated(m))) {
+    if (!decision.reply) return 'skipped';
+    if (context.triggers.every(repeated)) {
+      this.ports.onTurnNote?.('本轮消息已由复读处理');
       return 'skipped';
     }
 
@@ -150,10 +158,14 @@ export class InterestGate {
     Object.assign(context,capabilities());
     if (quotes.size) context.archivedQuotes=excerpts();
     context.contextPins=result.related;
-    const excluded=new Set((context.recent??[]).filter(repeated).map(m=>shortId(m.id,groupId)));
+    const extended=result.context?.ambient==='extended';
+    const limit=Math.min(8,this.policy.recentMessages)*(extended ? 2 : 1);
+    // Widen only the read-only projection, never attachment/tool access.
+    const candidates=extended ? this.history.recent(last,context.triggers,limit*2) : context.recent;
+    const excluded=new Set(candidates.filter(repeated).map(m=>shortId(m.id,groupId)));
     Object.assign(context,backgroundFor(gateHistory,this.history.mainFor(groupId),context.triggers,
       result.related??[],excluded,{
-        limit:Math.min(this.policy.recentMessages,8),ageMs:this.policy.ambientMinutes*60000,
+        limit,extended,ageMs:this.policy.ambientMinutes*60000,
         kib:result.context?.ambient==='none'?0:this.policy.historyWindowKiB.ambient,
       }));
     const sources=context.detailEnabled ? imageSources(context.triggers,context.recent.filter(m=>!repeated(m)),m=>{

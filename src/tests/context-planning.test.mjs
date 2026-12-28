@@ -401,3 +401,35 @@ test('promoting a negative gate decision preserves the focused requester and del
   assert.deepEqual(requests.filter(r=>r.role==='main').map(r=>r.data.triggerIds),[['71']]);
   assert.deepEqual(sent.map(r=>r.replyToId),['71']);
 });
+
+test('only an explicit extended request crosses known and self rows, with at most 16 ambient items',async t=>{
+  const {host,turn,requests}=setup(t,({role,id})=>{
+    if (role!=='interest') return;
+    if (id==='more') return {...high,context:{ambient:'extended'},related:['r0']};
+    if (id==='normal'||id==='boundary') return high;
+    return {reply:false};
+  });
+  await turn(...Array.from({length:12},(_,i)=>message('r'+i,'线索 '+i)));
+  await turn(message('normal','先说第一点'));
+  const normal=requests.at(-1).data;
+  assert.deepEqual(normal.recentAmbient.map(m=>m.id),Array.from({length:8},(_,i)=>'r'+(i+4)));
+  await turn(...Array.from({length:7},(_,i)=>message('s'+i,'补充 '+i)));
+  await turn(message('more','还有更早的背景吗'));
+  const data=requests.at(-1).data;
+  assert.deepEqual(data.recentAmbient.map(m=>m.id),[
+    ...Array.from({length:9},(_,i)=>'r'+(i+3)),...Array.from({length:7},(_,i)=>'s'+i)]);
+  assert.deepEqual(data.linkedContext.map(m=>m.id),['r0']);
+  assert.equal(data.imageOptions,undefined);
+  assert.doesNotMatch(JSON.stringify(host.mainHistories.get(room).snapshot()),/线索|补充/);
+  await turn(message('boundary','新问题'));
+  assert.equal(requests.at(-1).data.recentAmbient,undefined);
+});
+
+test('the extended request respects disabled ambient context and can still pin explicit evidence',async t=>{
+  const {turn,requests}=setup(t,({role,id})=>role==='interest' ?
+    id==='go'?{...high,context:{ambient:'extended'},related:['known']}:{reply:false}:undefined,{}, {recentMessages:0});
+  await turn(message('known','第一句'),message('other','第二句'));
+  await turn(message('go','接话'));
+  assert.equal(requests.at(-1).data.recentAmbient,undefined);
+  assert.deepEqual(requests.at(-1).data.linkedContext.map(m=>m.id),['known']);
+});

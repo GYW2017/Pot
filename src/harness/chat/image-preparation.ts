@@ -6,6 +6,7 @@ import type { Message } from '../contracts.js';
 import type { Conversations } from './conversations.js';
 import { isImage } from '../image-query.js';
 import { maxWaiting, type HarnessPorts, type Prepare } from '../ports.js';
+import { currentTurnId } from '../turn.js';
 import { Scheduler, type Task } from '../scheduler.js';
 
 // One owner of pending image loaders and the shared in-flight operation.
@@ -80,7 +81,7 @@ export class ImagePreparation {
       signal.throwIfAborted();
       resume();
       return 'observed';
-    });
+    }, {turnId:currentTurnId()});
     // Explicit lookups can join an automatic batch even when the last
     // waiting slot has since been taken by another conversation.
     for (const m of needed) if (!this.preparing.has(m)) this.track(m,done);
@@ -97,7 +98,7 @@ export class ImagePreparation {
     const { done } = this.scheduler.schedule('memory', message.groupId, [message.id], async (signal) => {
       await this.prepare(message, signal);
       return 'observed';
-    });
+    }, {turnId:currentTurnId()});
     this.track(message,done);
   }
 

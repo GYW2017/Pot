@@ -13,7 +13,9 @@ export function duration(value:number) {
 
 const maxEvents = 100;
 const lifetime = 7 * 86400000;
+export const traceId = z.uuidv4().optional().catch(undefined);
 const diagnostic = z.strictObject({
+  turnId: traceId,
   time: z.int().min(0).max(8640000000000000),
   role: agentRole.or(z.literal('mention')), // Read historical usage only.
   failed: z.boolean(),
@@ -82,7 +84,7 @@ export class UsageDiagnostics {
     if (!event.failed && event.usage) return;
     const issue=event.role==='interest' && event.failed && event.gateIssue;
     const row=diagnostic.safeParse({
-      time:Date.now(), role:event.role, failed:!!event.failed, missing:!event.usage,
+      turnId:event.turnId, time:Date.now(), role:event.role, failed:!!event.failed, missing:!event.usage,
       durationMs:duration(event.durationMs), attempt:safeAttempt(event.attempt) ?? 1,
       failureCode:event.failed ? safeFailureCode(event.failureCode) ?? 'MODEL_ERROR' : undefined,
       gateIssue:issue && Object.hasOwn(gateIssues,issue) ? issue : undefined,
