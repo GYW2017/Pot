@@ -1,12 +1,12 @@
 import { BridgeError, ImageUploadRejected } from '../../../shared/errors.js';
 import { imageType, qqImageLimit } from '../../../shared/media.js';
 import type { Reply } from '../../../shared/channel.js';
-import { compatibleImage } from '../upload-image.js';
-import { qqVoice } from '../voice.js';
+import { silk } from '../voice.js';
 import { planContent } from './encode.js';
 import type { Json, MaterialBatch, Materials, MaterialUpload } from './materials.js';
 
 interface EncoderContext {
+  media:NonNullable<Reply['preparedMedia']> & {audio?:(data:Buffer,signal:AbortSignal)=>Promise<Buffer>};
   signal:AbortSignal;
   check:()=>void;
   member:(target:'sender'|'mentioned')=>string;
@@ -21,7 +21,9 @@ interface EncoderContext {
 type MediaPlan = Extract<ReturnType<typeof planContent>, {type:'image'|'voice'|'document'}>;
 
 async function uploadMedia(plan:MediaPlan,reply:Reply,io:EncoderContext) {
-  const bytes=plan.type==='voice' ? await qqVoice(plan.data,io.signal) : plan.data;
+  const bytes=plan.type==='voice' && io.media.audio ? await io.media.audio(plan.data,io.signal) : plan.data;
+  if (plan.type==='voice' && !silk(bytes).equals(bytes))
+    throw new BridgeError('QQ_VOICE_FORMAT','Expected canonical Tencent SILK.');
   const upload=async(file_name:string,data:Buffer)=>{
     io.check();
     const file=await io.upload({
@@ -52,11 +54,11 @@ async function uploadMedia(plan:MediaPlan,reply:Reply,io:EncoderContext) {
   } catch (error) {
     if (!io.rejected(error)) throw error;
     io.check();
-    const copy=await compatibleImage(bytes,io.signal).catch(()=>undefined);
+    const copy=await io.media.retryImage?.(bytes,io.signal).catch(()=>undefined);
     io.check();
     const type=copy && imageType(copy);
     io.imageRejected?.(reply.groupId,mime,type);
-    if (!copy || !type) throw new ImageUploadRejected();
+    if (!copy || !type || copy.length>=qqImageLimit || copy.equals(bytes)) throw new ImageUploadRejected();
     try { return await upload(prefix+type.slice(6),copy); }
     catch (retry) {
       if (io.rejected(retry)) throw new ImageUploadRejected();

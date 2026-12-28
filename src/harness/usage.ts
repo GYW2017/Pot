@@ -16,6 +16,7 @@ const counters = z.object({
   retryTokens:count.default(0),retryUncached:count.default(0),
   prefixChecks:count.default(0),prefixChanges:count.default(0),
   prefixToolChanges:count.default(0),prefixResets:count.default(0),
+  prefixHeadChanges:count.default(0),prefixTailChanges:count.default(0),prefixFirst:count.default(0),
   reasoningTokens:count.default(0),splitOutput:count.default(0),splitCalls:count.default(0),
   overlapSamples:count.default(0),failedMissing:count.default(0),
 });
@@ -44,7 +45,7 @@ type Sample = Row & FailureSample & { time: number; durationMs: number; routing?
 function empty(): Counts {
   return { calls: 0, failed: 0, missing: 0, retries:0, uncached: 0, cacheRead: 0, cacheWrite: 0,
     unclassified: 0, output: 0, totalTokens: 0, retryTokens:0, retryUncached:0, prefixChecks:0, prefixChanges:0,
-    prefixToolChanges:0,prefixResets:0,reasoningTokens:0,splitOutput:0,splitCalls:0,overlapSamples:0,failedMissing:0 };
+    prefixToolChanges:0,prefixResets:0,prefixHeadChanges:0,prefixTailChanges:0,prefixFirst:0,reasoningTokens:0,splitOutput:0,splitCalls:0,overlapSamples:0,failedMissing:0 };
 }
 
 function increment(dest: Counts, delta: Counts) {
@@ -155,10 +156,13 @@ export class UsageMeter {
       delta.retryTokens=delta.totalTokens;
       delta.retryUncached=delta.uncached;
     }
+    if (event.historyPrefix && event.historyPrefix.matched==null) delta.prefixFirst=1;
     if (event.historyPrefix?.matched!=null) {
       delta.prefixChecks=1;
       delta.prefixChanges=Number(!!event.historyPrefix.settingsChanged);
       delta.prefixToolChanges=Number(!!event.historyPrefix.toolsChanged);
+      delta.prefixHeadChanges=Number(event.historyPrefix.toolPlacement==='head');
+      delta.prefixTailChanges=Number(event.historyPrefix.toolPlacement==='tail');
       delta.prefixResets=Number(event.historyPrefix.matched===0);
     }
     for (const rows of [this.session, this.data.today, this.data.all]) {

@@ -116,7 +116,12 @@ export type Segment =
   | { type: 'asset'; asset: AssetRef }
   | { type: 'image'; data: Buffer; sticker?:{digest:string;description:string} }
   | { type: 'voice'; data: Buffer; transcript?: string };
+export interface PreparedMedia {
+  retryImage?:(data:Buffer,signal:AbortSignal)=>Promise<Buffer|undefined>;
+}
 export type Reply = {
+  /** Set by the host after encoding. Omitted for raw transport calls. */
+  preparedMedia?:PreparedMedia;
   groupId: string;
   repeat?: true;
   /** Host-only origin for delayed results. A proactive notification must
@@ -128,4 +133,8 @@ export type Reply = {
 } & ({proactive?:false;replyToId:string;sequence?:1|2;reference?:string} |
      {proactive:true;replyToId?:never;sequence?:never;reference?:never});
 export interface Delivery { id:string; reference?:string; voiceFallback?:true; modelHidden?:true }
-export interface OutputAdapter { send(reply: Reply, signal: AbortSignal, beforeDelivery?:()=>void): Promise<void | Delivery> }
+// The host runs commit exactly once after outbound review. Transports
+// receive only the repeatable check, including after uploads/token refresh.
+export interface OutputAdapter {
+  send(reply:Reply,signal:AbortSignal,check?:()=>void,commit?:()=>void):Promise<void|Delivery>;
+}

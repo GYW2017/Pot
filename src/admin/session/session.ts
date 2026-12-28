@@ -140,6 +140,11 @@ export class ChatSession {
     }));
   }
 
+  updateLimits() {
+    (this.host??this.paused)?.updateLimits();
+    this.options.schedules.configure(this.options.config.background.parallel);
+  }
+
   get audioStats() { return this.media.speech?.snapshot(); }
 
   get voiceEnabled() {
@@ -265,10 +270,10 @@ export class ChatSession {
       detailReady:()=>!!images?.detailReady(),
       inspect:
         images
-          ? async (current, plan, signal) => {
+          ? async (current, plan, signal,sessionScope) => {
               if (!canReply(current.groupId)) return { status: 'unavailable', basis: '会话不允许回复' };
               if (!images.detailReady()) return { status: 'unavailable', basis: '原图解析器未就绪' };
-              return this.media.inspect(current, plan, signal);
+              return this.media.inspect(current, plan, signal,sessionScope);
             }
           : undefined,
       onReview,

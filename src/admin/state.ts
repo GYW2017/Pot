@@ -75,6 +75,7 @@ export function projectState(view:StateSources,includeMembers:boolean,cursor?:Po
       rows: timers.rows.map(({ group, ...r }) => ({ ...r, group: gateLabel(group) })),
     },
     personality: view.personality?.snapshot(),
+    queues:live?.queueStatus(),
     background: live?.delegations.snapshot(gateLabel) ?? [],
     managed: access.managed,
     archiveGroups: view.chat.archiveKeys(),

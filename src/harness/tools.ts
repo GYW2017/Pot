@@ -2,7 +2,7 @@ import { untilAborted } from '../shared/abort.js';
 import { z } from 'zod';
 import { BridgeError } from '../shared/errors.js';
 import { maxTurnTools, toolSpecSchema, type ToolSpec, type ToolCall } from '../shared/tool-contract.js';
-import type { TurnData } from './turn-data.js';
+import { optionFields,type OptionField,type TurnData } from './turn-data.js';
 import { permitted, type ToolPolicy } from './tool-policy.js';
 export { permitted, toolPolicy, type ToolPolicy } from './tool-policy.js';
 import type { Message, Segment } from './contracts.js';
@@ -23,7 +23,7 @@ export interface PreparedReply {
 export type ToolOutcome =
   | ({kind:'deliver'} & PreparedReply)
   | {kind:'feedback'; data:unknown}
-  | {kind:'defer'; agentKey?:string;valid?:()=>boolean; name:string; acknowledgement:string; acceptUpdates?:boolean; run:(signal:AbortSignal,progress:Progress)=>Promise<Segment[]>}
+  | {kind:'defer'; agentKey?:string;valid?:()=>boolean; name:string; acknowledgement:string; acceptUpdates?:boolean; run:(signal:AbortSignal,progress:Progress,execution?:import('./tasks/api.js').TaskExecution)=>Promise<Segment[]>}
   | {kind:'handled'; outcome:Outcome};
 
 export interface ToolExecutionContext<A = object> {
@@ -44,6 +44,7 @@ export interface ToolDefinition<T,A = object> {
   providerIds?: (sources:ProviderSources)=>readonly string[];
   title?: string;
   agent?:{reuse:boolean};
+  fields?:readonly OptionField[];
   name: string;
   description: string;
   schema: z.ZodType<T>;
@@ -62,6 +63,7 @@ export interface ToolDefinition<T,A = object> {
 export interface Invocation<A = object> {
   name: string;
   active: () => boolean;
+  registered?: () => boolean;
   invoke: (context:ToolExecutionContext<A>) => Promise<ToolOutcome>;
 }
 
@@ -69,6 +71,7 @@ type Registered<A> = {
   spec: ToolSpec;
   title?:string;
   agent?:{reuse:boolean};
+  fields?:readonly OptionField[];
   providers?: (sources:ProviderSources)=>readonly string[];
   hint?: string;
   internal: boolean;
@@ -94,7 +97,7 @@ export class ToolRegistry<A = object> {
     const spec = toolSpecSchema.parse({name,description,parameters});
     const backend=definition.execute;
     this.entries.set(name,{
-      spec, agent:definition.agent,title:definition.title, providers:definition.providerIds ??
+      spec, fields:definition.fields, agent:definition.agent,title:definition.title, providers:definition.providerIds ??
         (backend instanceof Providers ? ()=>backend.ids() : undefined), hint:promptHint,internal:!!definition.internal, available: (input,provider)=>{
         if (definition.execute instanceof Providers && !definition.execute.has(provider ?? 'default')) return false;
         if (definition.internal) return definition.isAvailable?.(input) ?? true;
@@ -107,9 +110,6 @@ export class ToolRegistry<A = object> {
         return (definition.phases ?? ['initial']).includes(phase) && (definition.isAvailable?.(input) ?? true);
       },
       bind(call,input,active,provider) {
-        const execute=definition.execute instanceof Providers
-          ? definition.execute.resolve(provider ?? 'default') : definition.execute;
-        if (!execute) invalidTool();
         const parsed=schema.safeParse(call.arguments);
         if (!parsed.success) invalidTool();
         let args=parsed.data;
@@ -132,20 +132,23 @@ export class ToolRegistry<A = object> {
           };
           const signal=deadline(context.signal);
           guard(signal);
+          const execute=backend instanceof Providers ? backend.resolve(provider??'default') : backend;
+          if (!execute) invalidTool();
+          guard(signal);
           const result=await untilAborted(signal,()=>execute(args,{...context,signal,triggers:input.triggers}));
           if (result.kind !== 'handled') guard(signal);
           if (result.kind !== 'defer') return result;
           // The worker owns cancellation once admitted. Waiting for the
           // acknowledgement and the queue consumes none of its runtime.
           let started=false;
-          return {...result,run:async (abort,progress)=>{
+          return {...result,run:async (abort,progress,execution)=>{
             if (started) invalidTool();
             started=true;
             const worker=deadline(abort);
             guard(worker);
             const segments=await untilAborted(worker,()=>result.run(worker,(stage,web)=>{
               if (!worker.aborted && active() && context.allowed()) progress(stage,web);
-            }));
+            },execution));
             guard(worker);
             return segments;
           }};
@@ -182,6 +185,9 @@ export class ToolRegistry<A = object> {
   }
 
   resolve(input: TurnData, policy: ToolPolicy, model: string | (()=>string), internal=false) {
+    // Preserve the grant phase even if a follow-up later adds web evidence
+    // to the caller's draft. Registration and policy remain live.
+    input={...input};
     const group=input.triggers[0]!.groupId;
     const eligible=(entry:Registered<A>)=>entry.internal===internal && (internal || (!input.textOnly && !input.toolFeedback && !input.web)) &&
       permitted(policy,group,entry.spec.name,typeof model==='function' ? model() : model) && entry.available(input,policy.providers[entry.spec.name]);
@@ -189,8 +195,11 @@ export class ToolRegistry<A = object> {
     if (!internal && entries.length>maxTurnTools)
       throw new BridgeError('TOOL_LIMIT','Too many tools enabled for this turn.');
     const specs=entries.map(e=>e.spec);
+    const fields=new Set(entries.flatMap(e=>e.fields??[]));
+    const options=Object.fromEntries(optionFields.map(key=>[key,fields.has(key)?input[key]:undefined])) as Pick<TurnData,OptionField>;
     const providers=new Map(specs.map(s=>[s.name,policy.providers[s.name]]));
     return {
+      options,
       specs:specs.length ? specs : undefined,
       hints:[...new Set(entries.flatMap(e=>e.hint ? [e.hint] : []))],
       has:(name:string)=>entries.some(e=>e.spec.name===name),
@@ -198,8 +207,8 @@ export class ToolRegistry<A = object> {
         const entry=entries.find(e=>e.spec.name===call.name);
         if (!entry) invalidTool();
         const selected=providers.get(call.name);
-        return entry.bind(call,input,()=>this.entries.get(call.name)===entry &&
-          eligible(entry) && policy.providers[call.name]===selected,selected);
+        const registered=()=>this.entries.get(call.name)===entry && eligible(entry);
+        return {...entry.bind(call,input,()=>registered() && policy.providers[call.name]===selected,selected),registered};
       },
     };
   }

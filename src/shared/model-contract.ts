@@ -6,13 +6,19 @@ export const modelSchema = z.strictObject({
   reasoning: z.enum(['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']).optional(),
   maxTokens: z.int().min(1).max(8192).default(1024),
 });
+export const target=modelSchema.extend({reasoning:modelSchema.shape.reasoning.unwrap()});
+export type ModelTarget=z.infer<typeof target>;
 export const maxFrameBytes = 4 * 1024 * 1024;
 export const maxParallelRequests = 4;
 // Chat, delegated jobs, media preparation and both drawing captions
 // have independent schedulers. Each can have one Pi call per running job.
 export const maxBackgroundRequests = 2;
 export const maxVisionRequests = 2;
-export const maxBridgeRequests = maxParallelRequests + maxBackgroundRequests + maxVisionRequests + 2;
+// Fixed wire ceiling; the live scheduler limits below it can change without
+// restarting the bridge. Both background classes leave space for chat.
+export const workerCeiling=8;
+export const mediaCeiling=4;
+export const maxBridgeRequests = maxParallelRequests + 2*workerCeiling + mediaCeiling + 2;
 // The bridge publishes model metadata only. Credentials and OAuth never cross JSONL.
 export const agentRole=z.enum(['main','interest','memory','rag','vision','detail','compact','mainCompact','draw','web','personality','outbound','stt','task']);
 export type AgentRole=z.infer<typeof agentRole>;

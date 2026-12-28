@@ -22,7 +22,7 @@ import type { DrawingQueues, DrawingProviders } from './drawings.js';
 // Integrations supplied at the composition boundary. Each handler depends
 // on a projection of this interface, never on the Harness itself.
 export interface HarnessPorts {
-  ledger?:import('./tasks/ledger.js').TaskLedger;
+  ledger?:import('./tasks/ledger.js').JobStore;
   taskTypes?:readonly import('./tasks/api.js').TaskType[];
   models: Pick<ModelRouter, 'taskStep'|'taskModelKey'|'mainModelKey' | 'ready' | 'availableModels' | 'roleReady' | 'ask' | 'drawingText' | 'refreshGroup' | 'rankHistory' | 'reviseSearch' | 'checkOutbound'>;
   onReview?: (code:Exclude<import('./models/outbound.js').ReviewVerdict,'allow'>|'unavailable') => void;
@@ -44,11 +44,13 @@ export interface HarnessPorts {
   openHistory?: (groupId: string, role: Timeline) => GateHistory;
   search?: SearchBackend;
   web?: (group: string, query: string, signal: AbortSignal) => Promise<WebEvidence>;
+  bindResearch?:(group:string,direct:boolean)=>import('./web.js').ResearchBinding;
   research?: (
     group: string,
     task: ResearchTask,
     signal: AbortSignal,
     progress: (value: WebProgress) => void,
+    binding?:import('./web.js').ResearchBinding,
   ) => Promise<WebEvidence>;
   cardAvailable?:()=>boolean;
   readCard?: (group:string,url:string,signal:AbortSignal)=>ReturnType<import('./web.js').WebAgent['readCard']>;
@@ -65,7 +67,7 @@ export interface HarnessPorts {
   };
   inputReady?:(kind:'image'|'audio')=>boolean|undefined;
   detailReady?:()=>boolean;
-  inspect?: (current: Message, plan: ImagePlan, signal: AbortSignal) => Promise<Detail | undefined>;
+  inspect?: (current: Message, plan: ImagePlan, signal: AbortSignal,sessionScope?:string) => Promise<Detail | undefined>;
   profileEnabled?: (groupId: string) => boolean;
   profileHint?: (message: Message) => void;
   onTask?: (task: Task) => void;

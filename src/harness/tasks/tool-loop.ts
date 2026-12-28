@@ -36,17 +36,24 @@ export async function toolLoop(model:TaskModel,session:string,mission:Mission,pr
   if (!catalog.length || tools.size!==catalog.length || tools.size>256 || tools.has(select.name)) throw invalid();
   const large=catalog.length>maxTurnTools || size(catalog.map(t=>t.spec))>32768;
   const directory=large ? catalog.map(t=>[t.spec.name,boundedText(t.spec.description,96)]) : undefined;
-  const content=JSON.stringify({...mission,previous,directory});
+  const content=JSON.stringify({directory,...mission,previous});
   const steps:TaskStep[]=[];
   const called=new Set<string>(),ids=new Set<string>();
   let choices=large ? [select] : catalog.map(t=>t.spec);
-  let used=false;
+  let used=false,attempts=0,selections=0,faults=0;
+  const soft=(step:TaskStep,message:string,code='TASK_RESULT')=>{
+    if (++faults>2) throw new BridgeError(code,'Task correction limit reached.');
+    step.isError=true;
+    step.text=message;
+  };
 
   // The host owns the step limit, dispatch and all side effects. Only
   // inference is inside ModelExecutor's retry boundary.
-  for (let n=0;n<=maxSteps;n++) {
+  // Selection has a separate budget. Even a one-call job can choose a
+  // tool first. Validation mistakes never spend the only execution slot.
+  for (;;) {
     check();
-    const offered=n<maxSteps ? choices : undefined;
+    const offered=attempts<maxSteps ? choices : undefined;
     progress('planning');
     const result=await model.taskStep({system,content,tools:offered,taskSteps:steps.slice(),
       cacheSessionId:session,signal},check);
@@ -60,37 +67,57 @@ export async function toolLoop(model:TaskModel,session:string,mission:Mission,pr
     if (!offered?.some(s=>s.name===call.name) || size(call.arguments)>8192 ||
         containsCredentials(JSON.stringify(call.arguments))) throw invalid();
     const key=JSON.stringify([call.name,canonical(call.arguments)]);
-    if (called.has(key)) throw new BridgeError('TASK_REPEAT','Repeated tool call.');
-    called.add(key);
     const id=result.callId??randomUUID();
     if (ids.has(id)) throw invalid();
     ids.add(id);
     const step=taskStep.parse({id,name:call.name,arguments:call.arguments,text:'',isError:false});
     if (large && call.name===select.name) {
+      if (++selections>4) throw new BridgeError('TASK_LIMIT','Too many catalog selections.');
       const names=call.arguments.names;
       if (!Array.isArray(names) || !names.length || names.length>12 ||
           names.some(id=>typeof id!=='string' || !tools.has(id))) throw invalid();
-      choices=[select,...[...new Set(names)].map(id=>tools.get(id)!.spec)];
+      choices=[...(selections<4?[select]:[]),...[...new Set(names)].map(id=>tools.get(id)!.spec)];
       if (size(choices)>65536) throw invalid();
       step.text='已选择 '+names.join('、');
     } else {
       const tool=tools.get(call.name);
-      if (!tool || !tool.accepts(step.arguments)) throw invalid();
-      check();
-      progress('external');
-      const output=await untilAborted(signal,()=>tool.invoke(step.arguments,signal,()=>{
-        if (!signal.aborted) progress('external');
-      }));
-      check();
-      used=true;
-      step.isError=!!output.isError;
-      const raw=typeof output.data==='string' ? output.data : JSON.stringify(output.data);
-      if (!raw) throw invalid();
-      step.text=boundedText(maskMentions(redactCredentials(raw)),6144);
+      if (!tool) throw invalid();
+      if (called.has(key)) soft(step,'该调用已经尝试过，不能重放。请依据已有证据总结或换用其他查询。','TASK_REPEAT');
+      else if (!tool.accepts(step.arguments)) soft(step,'参数不符合工具定义，尚未执行。请改正后再试。');
+      else {
+        check();
+        called.add(key);
+        attempts++;
+        progress('external');
+        let output:Awaited<ReturnType<TaskTool['invoke']>>|undefined;
+        try {
+          output=await untilAborted(signal,()=>tool.invoke(step.arguments,signal,()=>{
+            if (!signal.aborted) progress('external');
+          }));
+        } catch (error) {
+          signal.throwIfAborted();
+          check();
+          if (error instanceof BridgeError && ['QQ_DENIED','TOOL_POLICY_CHANGED','CANCELLED','DISABLED','AUTH_FAILED'].includes(error.code))
+            throw error;
+          // Unknown transport outcome. Do not issue another operation.
+          attempts=maxSteps;
+        }
+        check();
+        const raw=output && (typeof output.data==='string' ? output.data : JSON.stringify(output.data));
+        if (!raw) {
+          attempts=maxSteps;
+          step.isError=true;
+          step.text='工具结果未确认，不可重发或假定成功。请总结已经核实的部分。';
+        }
+        else {
+          const safe=maskMentions(redactCredentials(raw));
+          if (output?.isError) soft(step,boundedText(safe,512));
+          else {used=true;step.text=boundedText(safe,6144);}
+        }
+      }
     }
     steps.push(step);
     // Compact whole pairs only. Never leave a result without its call.
-    while (steps.length>1 && size(steps)>32768) steps.shift();
+    while (steps.length>24 || (steps.length>1 && size(steps)>32768)) steps.shift();
   }
-  throw invalid();
 }

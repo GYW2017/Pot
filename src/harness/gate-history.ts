@@ -342,6 +342,10 @@ export class GateHistory {
     return result;
   }
 
+  includeQuoteSources(ids:Set<string>) {
+    for (const row of this.rows) if (row.source && ids.has(row.id)) ids.add(row.source);
+  }
+
   collectLinks(links:MessageLinks) {
     for (const row of this.rows) links.add(row.id,row.reply,row.source);
   }

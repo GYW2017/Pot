@@ -6,6 +6,12 @@ import type { DrawAccess } from './commands.js';
 import type { Evidence, Message, Trigger, TopicOption } from './contracts.js';
 import type { InterestHint } from './topic-interest.js';
 
+// Only approved, model-safe option lists may be requested by a tool.
+// Missing grants remove the corresponding tail field on every turn.
+export const optionFields=['taskTypes','taskRecords','imageOptions','recentTopics','mentionOptions',
+  'profileMention','stickerMoods','drawOptions'] as const;
+export type OptionField=typeof optionFields[number];
+
 // Data that can affect tool availability or the serialized prompt. No execution services.
 export interface TurnData {
   kind: Trigger;

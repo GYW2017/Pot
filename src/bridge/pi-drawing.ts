@@ -4,7 +4,8 @@ import { BridgeError,piTargetFor,type DrawParams } from './protocol.js';
 import type { Runtime } from './provider-plugin.js';
 
 export function drawingAdapter(model:Model<string>) {
-  return drawingAdapters.find(adapter=>adapter.supports(model));
+  const matching=drawingAdapters.filter(adapter=>adapter.supports(model));
+  return matching.length===1 ? matching[0] : undefined;
 }
 
 export async function drawImage(pi:Runtime,dir:string,request:DrawParams,signal:AbortSignal) {

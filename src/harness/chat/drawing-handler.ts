@@ -32,18 +32,26 @@ export class DrawingHandler {
     }
   }
 
+  private allowed(group:string) {
+    return permitted(this.config.tools,group,'draw',this.ports.models.mainModelKey) &&
+      this.ports.gateOnly?.(group)===undefined && (this.ports.canDraw?.(group)??true);
+  }
+
   async retrieve(request: Message, access: DrawAccess | undefined, signal: AbortSignal): Promise<Outcome> {
     const { groupId, id } = request;
-    if (this.ports.canDraw?.(groupId) === false) return 'skipped';
-    const send = (segments: Segment[]) => this.ports.output.send(
-      { groupId, replyToId: id, sourceIds: [id], segments }, signal,
-    );
+    if (!this.allowed(groupId)) return 'skipped';
+    const send = (segments:Segment[],named=false)=>this.ports.output.send(
+      {groupId,replyToId:id,sourceIds:[id],segments},signal,()=>{
+        signal.throwIfAborted();
+        if (!this.allowed(groupId) || (named && !access?.registered()))
+          throw new BridgeError('QQ_DENIED','Drawing access revoked.');
+      });
     let delivered: { history: GateHistory; image: Buffer; receipt: Delivery | void; description?: string } | undefined;
-    const found = await this.queues.results.retrieve(request, access?.registered() ?? false, async image => {
+    const found = await this.queues.results.retrieve(request, access?.registered() ?? false, async (image,named) => {
       signal.throwIfAborted();
       const history = this.history.mainFor(groupId);
       const description = this.ports.drawingImages?.cachedDrawing(groupId, image);
-      const receipt = await send([{ type: 'image', data: image }]);
+      const receipt = await send([{ type: 'image', data: image }],named);
       delivered = { history, image, receipt, description };
     });
     // Consume the result upon delivery, even if later history enrichment fails.
@@ -65,7 +73,7 @@ export class DrawingHandler {
     delegation?: { ack: string; history: GateHistory; mode: 'generate' | 'edit'; trackReply: SelectedTurn['trackReply'] },
   ): Promise<Outcome> {
     signal.throwIfAborted();
-    if (!permitted(this.config.tools,request.groupId,'draw',this.ports.models.mainModelKey) || !(this.ports.canDraw?.(request.groupId) ?? true))
+    if (!this.allowed(request.groupId))
       return 'skipped';
     const originalProvider=this.config.tools.providers.draw;
     const usesDefault=!request.model;
@@ -89,11 +97,7 @@ export class DrawingHandler {
     checkWindow();
     const supportsReference=this.queues.acceptsReference(request);
     const loadReference = supportsReference ? access?.loadReference : undefined;
-    const allowed = () =>
-      permitted(this.config.tools,groupId,'draw',this.ports.models.mainModelKey) &&
-      this.ports.gateOnly?.(groupId) === undefined &&
-      (!model || !!access?.registered()) &&
-      (this.ports.canDraw?.(groupId) ?? true);
+    const allowed=()=>this.allowed(groupId) && (!model || !!access?.registered());
     const send = async (
       segments: Segment[], sequence: 1 | 2, abort: AbortSignal, quote = false, description?: string,
     ) => {
@@ -105,7 +109,7 @@ export class DrawingHandler {
         {replyToId:id,sequence,reference:quote ? access?.reference : undefined};
       const receipt = await this.ports.output.send(
         {groupId,...target,sourceIds:[id],segments},
-        abort,
+        abort,()=>{if (!allowed()) throw new BridgeError('QQ_DENIED','Drawing access revoked.');},
       );
 
       if (!delegation) return;
@@ -184,7 +188,7 @@ export class DrawingHandler {
         await send(segments, 2, abort, false, caption?.description);
       },
       delegation ? loadReference : undefined,
-      (abort,render)=>this.agents.run('draw',request,abort,render),
+      (abort,render)=>this.agents.run('draw',request,abort,(signal,run)=>render(signal,this.config.tools.reuse.draw===false?run?.session:undefined)),
     );
     if (ticket.status === 'cooldown') return 'skipped';
     if (ticket.status === 'unavailable') {

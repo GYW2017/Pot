@@ -1,3 +1,4 @@
+import { hash } from '../../../shared/storage.js';
 import { isAbsolute } from 'node:path';
 import { z } from 'zod';
 import type { ServicePlugin } from '../../../harness/service-plugin.js';
@@ -29,6 +30,7 @@ function prepare(raw:unknown):TaskSource {
   const approved=new Set(tools);
   if (tools.length!==approved.size) throw invalid();
   return {
+    serviceKey:hash(connection.transport==='http' ? new URL(connection.url).origin : JSON.stringify([connection.command,connection.args])),
     async open(signal) {
       signal.throwIfAborted();
       const [{McpClient,StdioTransport,StreamableHttpTransport,normalizeMcpInputSchema,isMcpInputSchemaDeclarable},
@@ -50,43 +52,59 @@ function prepare(raw:unknown):TaskSource {
       try {
         await untilAborted(signal,()=>client.connect(transport));
         let cached:TaskTool[]|undefined;
-        let closed=false;
-        client.onClose(()=>{closed=true;cached=undefined;});
-        client.onNotification('notifications/tools/list_changed',()=>{cached=undefined;});
+        let closed=false,generation=0;
+        const invalidate=()=>{generation++;cached=undefined;};
+        client.onClose(()=>{closed=true;invalidate();});
+        client.onNotification('notifications/tools/list_changed',invalidate);
         return {
           close,get closed(){return closed;},
           async discover(abort) {
             abort.throwIfAborted();
             if (cached) return cached;
+            const version=generation;
+            const current=()=>{
+              if (closed || generation!==version) throw new BridgeError('TOOL_POLICY_CHANGED','Tool catalog changed.');
+            };
             const offered=await client.listTools({signal:abort,timeoutMs});
+            current();
             const items:TaskTool[]=[];
-            const names=new Set<string>();
+            const counts=new Map<string,number>();
+            for (const t of offered) counts.set(t.name,(counts.get(t.name)??0)+1);
             for (const tool of offered) {
               if (!approved.has(tool.name)) continue;
-              if (names.has(tool.name)) throw invalid();
-              names.add(tool.name);
-              const rawSchema=JSON.stringify([tool.inputSchema,tool.outputSchema]);
-              if (Buffer.byteLength(rawSchema)>32768 || containsCredentials(rawSchema) ||
-                  !isMcpInputSchemaDeclarable(tool.inputSchema)) throw invalid();
-              const parameters=normalizeMcpInputSchema(tool.inputSchema);
-              const input=compile(parameters);
-              const output=tool.outputSchema && compile(tool.outputSchema);
-              // Use local aliases for provider APIs that reject punctuation.
-              const spec=toolSpecSchema.parse({name:'op_'+tools.indexOf(tool.name),
-                description:redactCredentials([tool.name,tool.description].filter(Boolean).join(' · ')).slice(0,512),
-                parameters});
-              items.push({spec,accepts:input.check,async invoke(args,signal,progress) {
-                signal.throwIfAborted();
-                if (!input.check(args)) throw invalid();
-                const result=await client.callTool(tool.name,args,{signal,timeoutMs,onProgress:()=>progress()});
-                if (result.isError) return {isError:true,data:'工具未完成请求'};
-                if (output && !output.check(result.structuredContent)) throw invalid();
-                const data=result.structuredContent!==undefined ? result.structuredContent :
-                  result.content.flatMap(item=>item.type==='text'?[item.text]:[]).join('\n');
-                if (data==='') throw invalid();
-                return {data};
-              }});
+              try {
+                if (counts.get(tool.name)!==1) throw invalid();
+                const rawSchema=JSON.stringify([tool.inputSchema,tool.outputSchema]);
+                if (Buffer.byteLength(rawSchema)>32768 || containsCredentials(rawSchema) ||
+                    !isMcpInputSchemaDeclarable(tool.inputSchema)) throw invalid();
+                const parameters=normalizeMcpInputSchema(tool.inputSchema);
+                const input=compile(parameters);
+                const output=tool.outputSchema && compile(tool.outputSchema);
+                // Use local aliases for provider APIs that reject punctuation.
+                const spec=toolSpecSchema.parse({name:'op_'+tools.indexOf(tool.name),
+                  description:redactCredentials([tool.name,tool.description].filter(Boolean).join(' · ')).slice(0,512),
+                  parameters});
+                items.push({spec,accepts:input.check,async invoke(args,signal,progress) {
+                  signal.throwIfAborted();
+                  current();
+                  if (!input.check(args)) throw invalid();
+                  const result=await client.callTool(tool.name,args,{signal,timeoutMs,onProgress:()=>progress()});
+                  current();
+                  if (result.isError) {
+                    const message=result.content.flatMap(c=>c.type==='text'?[c.text]:[]).join(' ');
+                    // Never relay raw server exceptions, private endpoints, or credentials.
+                    const safe=redactCredentials(message).replace(/https?:\/\/\S+|[\r\n\t]+/gu,' ').trim();
+                    return {isError:true,data:safe.slice(0,240)||'工具未完成请求'};
+                  }
+                  if (output && !output.check(result.structuredContent)) throw invalid();
+                  const data=result.structuredContent!==undefined ? result.structuredContent :
+                    result.content.flatMap(item=>item.type==='text'?[item.text]:[]).join('\n');
+                  if (data==='') throw invalid();
+                  return {data};
+                }});
+              } catch {console.warn('MCP 工具定义无效，已跳过授权列表中第 '+(tools.indexOf(tool.name)+1)+' 项。');}
             }
+            current();
             if (!items.length) throw invalid();
             return cached=items.sort((a,b)=>a.spec.name.localeCompare(b.spec.name));
           },

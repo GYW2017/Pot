@@ -45,16 +45,11 @@ export function createChatModel(
       (item.generated && tools.has('document_send')));
     if (tools) input = {
       ...input,toolHints:tools.hints,
-      taskRecords:tools.has('task_control') ? input.taskRecords : undefined,
-      taskTypes:tools.has('delegate_task') ? input.taskTypes : undefined,
-      imageOptions:tools.has('inspect_image')?input.imageOptions:undefined,
-      recentTopics:tools.has('recall_memory')?input.recentTopics:undefined,
-      mentionOptions:tools.has('reply_mention') ? input.mentionOptions : undefined,
-      profileMention:tools.has('profile_read') && input.profileMention,
-      stickerMoods:tools.has('reply_sticker') && input.stickerMoods?.length ? input.stickerMoods : undefined,
+      ...tools.options,
+      stickerMoods:tools.options.stickerMoods?.length ? tools.options.stickerMoods : undefined,
       documentOptions:documentOptions?.length ? documentOptions : undefined,
       voiceEnabled:tools.has('reply_voice'),
-      drawEnabled:tools.has('draw'),drawOptions:tools.has('draw') ? input.drawOptions : undefined,
+      drawEnabled:tools.has('draw'),
       researchEnabled:tools.has('web_research') || (!!input.web && input.researchEnabled),
       scheduleEnabled:tools.specs?.some(t=>t.name.startsWith('schedule_')),
     };
@@ -115,6 +110,7 @@ export function createChatModel(
     }
     if (compaction && !rebuilt && start!==stamp()) return ask(role,original,signal,gateGroup,true);
     check();
+    if (role==='main') input.capture?.(content,timeline);
     return engine.run(
       budget,
       {
@@ -125,7 +121,7 @@ export function createChatModel(
         tools:tools?.specs,
         historyLayout: prepared.historyLayout,
         timeoutMs: engine.config.timeoutMs,
-        cacheSessionId: timeline?.cacheSessionId ?? engine.session(role, input.triggers[0]?.groupId),
+        cacheSessionId: timeline?.cacheSessionId ?? engine.session(role,role==='rag' && input.retrievalScope || input.triggers[0]?.groupId),
       },
       ({ text, toolCall, declaredTools }, attempt) => {
         check();

@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { sharedText, userText } from '../../shared/content.js';
 import { isGroup } from '../../shared/channel.js';
 import type { LookupHost,LookupRequest } from '../tools/host.js';
@@ -16,11 +17,11 @@ import { includesPage } from './page-targets.js';
 import type { HarnessPorts, SelectedTurn } from '../ports.js';
 import { type ResearchTask } from '../web.js';
 
-type RetrievalPorts = Pick<HarnessPorts, 'models' | 'archive' | 'readCard' | 'search' | 'profiles' | 'web' | 'inspect' | 'research' | 'researchAvailable' | 'stickers'>;
+type RetrievalPorts = Pick<HarnessPorts, 'models' | 'archive' | 'readCard' | 'search' | 'profiles' | 'web' | 'inspect' | 'research' | 'bindResearch' | 'researchAvailable' | 'stickers'>;
 interface Continuation {
   history: GateHistory;
   updates: LookupUpdates;
-  send: (segments: Segment[], abort: AbortSignal, sequence?: 1 | 2, replyToId?:string, beforeDelivery?:()=>void) => Promise<void>;
+  send: (segments: Segment[], abort: AbortSignal, sequence?: 1 | 2, replyToId?:string, beforeDelivery?:()=>void,commit?:()=>void) => Promise<void>;
   ask: (
     history: GateHistory,
     abort: AbortSignal,
@@ -71,13 +72,13 @@ export class Retrieval {
         progress('image');
         await this.images.prepareOnce(plan.message,abort);
         check();
-        context.detail=await this.ports.inspect(last,plan,abort);
+        context.detail=await this.ports.inspect(last,plan,abort,this.policy.reuse.inspect_image===false?randomUUID():undefined);
         check();
       }
       if (!request.memory) return;
       progress('memory');
       if (search && search.available?.(groupId)!==false && models.roleReady('rag')) {
-        const retrieval=await models.ask('rag',context,abort);
+        const retrieval=await models.ask('rag',this.policy.reuse.recall_memory===false ? {...context,retrievalScope:randomUUID()} : context,abort);
         check();
         const query=retrieval.text.trim().slice(0,256);
         if (query) context.evidence=await search.search(groupId,query,abort);
@@ -127,11 +128,18 @@ export class Retrieval {
     };
     const delegate = (agentKey:string,name:string, acknowledgement:string, web?:ResearchTask, request?:LookupRequest,active=allowed) => {
       const provider=this.policy.providers.web_research ?? 'pi';
+      // Capture the real endpoint/model before acknowledging. A stable
+      // configuration alias does not guarantee a stable implementation.
+      const scope=()=>this.policy.reuse.web_research===false ? randomUUID() : groupId;
+      const binding=web && this.ports.bindResearch?.(scope(),!!web.url);
+      const switched=()=>!!web && ((!web.url && provider!==(this.policy.providers.web_research??'pi')) ||
+        binding?.valid()===false);
+      let writing=false;
       const view = history.fork(context.triggers);
       return this.delegations.submit(
         {
           ...assignment,agentKey,
-          allowed:()=>active() && (!request?.image || permittedNow('inspect_image')) &&
+          allowed:()=>allowed() && active() && (!writing || !switched()) && (!request?.image || permittedNow('inspect_image')) &&
             (!request?.memory || permittedNow('recall_memory')) && (!web || permittedNow('web_research')),
           updates,
           name,
@@ -141,24 +149,25 @@ export class Retrieval {
               await gather(request,abort,progress);
               for (const m of context.triggers) view.refresh(m);
             }
-            const research = async (task: ResearchTask,active=abort) => {
-              active.throwIfAborted();
-              if (!allowed() || !eligible(task) || (!task.url && provider!==(this.policy.providers.web_research ?? 'pi')))
+            const research = async (task: ResearchTask,signal=abort) => {
+              signal.throwIfAborted();
+              if (!allowed() || !active() || switched() || !eligible(task) || (!task.url && provider!==(this.policy.providers.web_research ?? 'pi')))
                 return { status: 'blocked' as const, sources: [] };
               progress(task.url ? 'fetch' : 'search');
-              if (!this.ports.research) return this.ports.web!(groupId,task.prompt,active);
-              return this.ports.research!(groupId, task, active, value=>{
-                if (!active.aborted) progress(value.stage, value);
-              });
+              if (!this.ports.research) return this.ports.web!(groupId,task.prompt,signal);
+              const pinned=binding??this.ports.bindResearch?.(scope(),!!task.url);
+              return this.ports.research(groupId,task,signal,value=>{
+                if (!signal.aborted) progress(value.stage,value);
+              },pinned && {...pinned,valid:()=>active() && permittedNow('web_research') && pinned.valid()});
             };
             // Never forward a previously acknowledged query to a newly selected service.
-            if (web && !web.url && provider!==(this.policy.providers.web_research ?? 'pi'))
+            if (switched())
               return [{type:'text',text:'搜索服务已切换，这次查询已取消。需要的话请重新发起。'}];
             // The URL is already fixed. Keep its fetch and apply any new
             // constraints in the final answer rather than restarting it.
             if (web?.url) context.web=await research(web);
             else if (web) context.web = await updates.search(abort,active=>research(web,active),async()=>{
-              if (!allowed() || !eligible(web)) return {status:'blocked' as const,sources:[]};
+              if (!allowed() || switched() || !eligible(web)) return {status:'blocked' as const,sources:[]};
               progress('search');
               let prompt;
               try {prompt=await models.reviseSearch(web.prompt,updates.notes,abort);}
@@ -171,6 +180,8 @@ export class Retrieval {
               }
               return prompt ? research({...web,prompt}) : {status:'blocked' as const,sources:[]};
             });
+            if (switched()) return [{type:'text',text:'搜索服务已切换，这次查询已取消。需要的话请重新发起。'}];
+            writing=true;
             progress('writing');
             let final = await askMain(view, abort, true);
             // Main can refine an image or memory question with one public lookup.

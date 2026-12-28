@@ -1,3 +1,4 @@
+import { abbreviated,aggregate } from './dependencies.js';
 import { randomBytes } from 'node:crypto';
 import { existsSync,mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
@@ -13,6 +14,7 @@ interface Protector {
 }
 export type TaskOwner=Pick<Message,'groupId'|'userId'>;
 export type Ticket={id:string;tool:string;state:string;delivery:string;available:boolean};
+export type JobStore=Pick<TaskLedger,'begin'|'mark'|'list'|'read'|'link'|'inherit'|'present'|'claimed'|'revoke'|'beforeSend'>;
 type Phase='queued'|'running'|'failed'|'cancelled'|'sent'|'unconfirmed';
 const day=86400000;
 const owner=(m:TaskOwner)=>sourceKey(m.groupId,m.userId);
@@ -36,7 +38,20 @@ export class TaskLedger {
         "CREATE INDEX IF NOT EXISTS job_sources ON task_sources(job);"+
         "UPDATE tasks SET state='interrupted' WHERE state IN ('acknowledging','queued','running');"+
         "UPDATE tasks SET delivery='unconfirmed' WHERE delivery='sending';");
-      const prune=()=>db.prepare('DELETE FROM tasks WHERE updated<?').run(Date.now()-day);
+      if (!db.prepare('PRAGMA user_version').get()?.user_version)
+        db.exec("BEGIN IMMEDIATE; INSERT OR IGNORE INTO task_sources SELECT '@aggregate',id FROM tasks WHERE result IS NOT NULL; PRAGMA user_version=1; COMMIT;");
+      const prune=()=>{
+        const cutoff=Date.now()-day;
+        db.exec('BEGIN IMMEDIATE');
+        try {
+          // A retained child must still fail closed on recall after its
+          // parent has aged out. Never extend the parent's retention.
+          db.prepare("INSERT OR IGNORE INTO task_sources SELECT ?,s.job FROM tasks t "+
+            "JOIN task_sources s ON s.source='@parent:'||t.id WHERE t.updated<?").run(aggregate,cutoff);
+          db.prepare('DELETE FROM tasks WHERE updated<?').run(cutoff);
+          db.exec('COMMIT');
+        } catch (error) {db.exec('ROLLBACK');throw error;}
+      };
       prune();
       this.sweep=setInterval(()=>{try{prune();}catch{this.warn();}},3600000).unref();
       return this.db=db;
@@ -60,6 +75,16 @@ export class TaskLedger {
     const db=this.open();
     db.prepare('INSERT OR IGNORE INTO task_sources SELECT value,? FROM json_each(?) WHERE EXISTS(SELECT 1 FROM tasks WHERE id=?)')
       .run(id,JSON.stringify(keys),id);
+  }
+  present(id:string) {
+    return !!this.open().prepare('SELECT 1 FROM tasks WHERE id=?').get(id);
+  }
+  // One edge per reusable summary. Do not materialize the transitive
+  // closure on every turn. Only a prior ticket with the same owner fits.
+  inherit(id:string,parent:string) {
+    const prior=this.open().prepare('SELECT 1 FROM tasks p JOIN tasks t USING(room,owner,tool) '+
+      'WHERE p.id=? AND t.id=? AND p.rowid<t.rowid').get(parent,id);
+    this.link(id,[prior?'@parent:'+parent:aggregate]);
   }
   mark(id:string,phase:Phase) {
     try {
@@ -96,11 +121,15 @@ export class TaskLedger {
       .run(id,owner(m),hash(m.groupId));
   }
   revoke(group:string,keys?:readonly string[]) {
+    if (keys && !keys.length) return true;
     if (!this.db && !existsSync(this.file)) return true;
     try {
       if (!keys) this.open().prepare('DELETE FROM tasks WHERE room=?').run(hash(group));
-      else this.open().prepare('DELETE FROM tasks WHERE room=? AND id IN (SELECT job FROM task_sources WHERE source IN (SELECT value FROM json_each(?)))')
-        .run(hash(group),JSON.stringify(keys));
+      else this.open().prepare('WITH RECURSIVE affected(job) AS ('+
+        'SELECT job FROM task_sources JOIN tasks ON tasks.id=job WHERE room=? AND source IN (SELECT value FROM json_each(?)) '+
+        "UNION SELECT s.job FROM affected a JOIN task_sources s ON s.source='@parent:'||a.job) "+
+        'DELETE FROM tasks WHERE room=? AND id IN (SELECT job FROM affected)')
+        .run(hash(group),JSON.stringify([aggregate,...keys,...keys.map(abbreviated)]),hash(group));
       return true;
     } catch {this.warn();return false;}
   }

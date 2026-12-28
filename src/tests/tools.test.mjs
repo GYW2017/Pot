@@ -37,12 +37,12 @@ test('the generic JSONL contract rejects legacy flags, duplicate, excessive and 
 });
 
 test('one registered schema survives a supplier change, validates scoped calls and rejects old, cancelled or duplicate dispatch',async()=>{
-  const executions=[];
+  const executions=[],created=[];
   const backends=new Providers();
-  for (const name of ['first','next']) backends.register(name,()=>async(args,ctx)=>{
+  for (const name of ['first','next']) backends.register(name,()=>{created.push(name);return async(args,ctx)=>{
     executions.push([name,args.value,ctx.groupId]);
     return {kind:'deliver',segments:[{type:'text',text:name}]};
-  });
+  };});
   const registry=new ToolRegistry().register({...definition,title:'示例',execute:backends});
   assert.equal(registry.titles().demo,'示例');
   assert.deepEqual(registry.providerChoices({}).demo,['first','next']);
@@ -51,6 +51,7 @@ test('one registered schema survives a supplier change, validates scoped calls a
   const first=resolve();
   assert.throws(()=>first.bind({...call,arguments:{value:'bad',groupId:'another'}}),{code:'INVALID_MAIN_SCHEMA'});
   const once=first.bind(call);
+  assert.deepEqual(created,[]);
   await once.invoke(controller());
   await assert.rejects(once.invoke(controller()),{code:'INVALID_MAIN_SCHEMA'});
   const stale=first.bind(call);
@@ -70,6 +71,7 @@ test('one registered schema survives a supplier change, validates scoped calls a
   delete policy.byModel.model;
   policy.providers.demo='missing';
   assert.equal(resolve().specs,undefined);
+  assert.deepEqual(created,['first','next']);
   assert.deepEqual(executions,[['first','hello',groupId],['next','hello',groupId]]);
 });
 

@@ -45,7 +45,9 @@ try {
     const from = 'bin/node_modules/' + dep;
     cpSync(from, stage + '/' + from, {
       recursive: true,
-      filter: file => !/\.d\.(ts|cts)$|\.map$/.test(file)
+      verbatimSymlinks: true,
+      filter: file => !file.replaceAll('\\','/').endsWith('/node_modules/.bin')
+        && !/\.d\.(ts|cts)$|\.map$/.test(file)
         && !(dep === 'zod' && /[/\\](src|v3)$|\.cjs$/.test(file)),
     });
   }

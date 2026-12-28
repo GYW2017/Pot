@@ -7,7 +7,7 @@ import { lookup, type MainToolRegistry } from './host.js';
 
 export function registerProfile(tools:MainToolRegistry) {
   tools.register({
-    agent:{reuse:true},name:'profile_read',title:'画像 · 更新并重读指定成员',
+    agent:{reuse:true},name:'profile_read',fields:['profileMention'],title:'画像 · 更新并重读指定成员',
     description:'本群任何人可请求查看或重读一名成员的画像，先更新再读。target 填 me（本人）、mentioned（有 profileTarget 的真实 @）或提问中明确写出的群名片、昵称、成员短 ID。只作交流参考，不公开画像。',
     schema:z.strictObject({target:z.string().min(1).max(96).refine(validInlineText).trim()}),
     phases:['initial','followUp'],
@@ -21,10 +21,10 @@ export function registerProfile(tools:MainToolRegistry) {
       const view=host.view();
       return {
         kind:'defer',name:'画像重读',acknowledgement:'我核对一下最近的发言，等我一下',
-        run:async(signal,progress)=>{
+        run:async(signal,progress,execution)=>{
           const allowed=()=>{host.check(name,signal);return ctx.allowed();};
           progress('memory');
-          const result=await read(signal,allowed);
+          const result=await read(signal,allowed,execution?.freshScope);
           host.check(name,signal);
           if (!('guidance' in result)) return [{type:'text',text:readFailure[result.status]}];
           const {isCurrent,...feedback}=result;

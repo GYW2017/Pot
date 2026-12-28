@@ -1,6 +1,6 @@
 import { BridgeError } from '../shared/errors.js';
 import { GateOutputError, type GateIssue } from '../shared/model-diagnostics.js';
-import { maxParallelRequests } from '../shared/model-contract.js';
+import { maxParallelRequests,workerCeiling } from '../shared/model-contract.js';
 import type { Trigger } from './contracts.js';
 
 export type Outcome = 'skipped' | 'observed' | 'replied' | 'proposed' | 'deferred';
@@ -22,6 +22,7 @@ interface Entry {
   controller: AbortController;
   complete: (task: Task) => void;
   resource?: symbol;
+  external?:boolean;
   captured?: boolean;
   prepared?: Promise<void>;
   failed?: { error: unknown };
@@ -35,11 +36,49 @@ export class Scheduler {
   private scheduled = false;
   private readonly waiting = new Set<() => void>();
 
-  constructor(private readonly notify: (task: Task) => void = () => {},
-      private readonly parallel = maxParallelRequests) {
-    if (!Number.isInteger(parallel) || parallel < 1 || parallel > maxParallelRequests) {
+  constructor(private readonly notify:(task:Task)=>void=()=>{},
+      private parallel=maxParallelRequests,private external=0) {
+    this.validate(parallel,external);
+  }
+
+  private validate(parallel:number,external:number) {
+    if (!Number.isInteger(parallel) || parallel<1 || parallel>(external ? workerCeiling : maxParallelRequests) ||
+        !Number.isInteger(external) || external<0 || external>workerCeiling)
       throw new RangeError('Invalid conversation concurrency.');
+  }
+
+  configure(parallel:number,external=0) {
+    this.validate(parallel,external);
+    this.parallel=parallel;
+    this.external=external;
+    this.kick();
+  }
+
+  occupancy(external=false) {
+    const include=(e:Entry)=>!e.resource && !!e.external===external;
+    const running=[...this.active.values()].filter(include).length;
+    const waiting=Object.values(this.queues).reduce((n,q)=>n+q.filter(include).length,0);
+    return {running,waiting,limit:external ? this.external : this.parallel};
+  }
+
+  // Project direct admissions, including unconfirmed receipts. A free
+  // worker cannot start a second job from an already occupied room.
+  canAdmit(group:string,external:boolean,limit:number,reserved:readonly {groupId:string;external?:boolean}[]) {
+    let slots=(external?this.external:this.parallel)-this.occupancy(external).running;
+    const blocked=new Set(this.active.keys());
+    let waiting=0;
+    const consider=(id:string,other=false)=>{
+      const ready=!blocked.has(id) && slots>0;
+      blocked.add(id);
+      if (other!==external) return;
+      if (ready) slots--;
+      else waiting++;
+    };
+    for (const entry of [...this.queues.command,...this.queues.direct]) {
+      if (!entry.resource) consider(entry.task.groupId,entry.external);
     }
+    for (const job of reserved) consider(job.groupId,job.external);
+    return (!blocked.has(group) && slots>0) || waiting<limit;
   }
 
   get pendingCount() {
@@ -68,11 +107,12 @@ export class Scheduler {
 
   // done always resolves with a terminal state, including cancellation before start.
   schedule(kind: Trigger, groupId: string, sourceIds: string[], run: Run,
-      {prepare,resource,captured}: {prepare?:Prepare; resource?:symbol; captured?:boolean} = {}) {
+      {prepare,resource,captured,external}: {prepare?:Prepare; resource?:symbol; captured?:boolean;external?:boolean} = {}) {
+    if (external && (!this.external || resource)) throw new RangeError('Invalid external queue.');
     const task: Task = { id: String(++this.sequence), kind, groupId, sourceIds, state: 'queued' };
     let complete!: (task: Task) => void;
     const done = new Promise<Task>(resolve => { complete = resolve; });
-    const entry: Entry = { task, run, controller: new AbortController(), complete, resource, captured };
+    const entry: Entry = { task, run, controller: new AbortController(), complete, resource, captured, external };
     this.queues[kind].push(entry);
     if (prepare) this.prepare(entry, prepare);
     this.notify(task);
@@ -143,18 +183,26 @@ export class Scheduler {
       const blocked = new Set(this.active.keys());
       // A dedicated serial resource (drawing admission or speech) has its own slot.
       // It must never consume the last interactive conversation slot.
-      let groups=[...this.active.values()].filter(entry=>!entry.resource).length;
+      const used=[0,0];
+      for (const entry of this.active.values()) if (!entry.resource) {
+        const slot=entry.external?1:0;
+        used[slot]=used[slot]!+1;
+      }
       for (const queue of Object.values(this.queues)) {
         for (let i = 0; i < queue.length;) {
           const entry = queue[i]!;
           const key = entry.resource ?? entry.task.groupId;
-          if (blocked.has(key) || (!entry.resource && groups>=this.parallel)) {
+          // Pool capacity and same-conversation exclusion are different
+          // constraints. Never replace a group key with a worker ID.
+          const slot=entry.external?1:0;
+          if (blocked.has(key) || (!entry.resource && used[slot]! >= (entry.external?this.external:this.parallel))) {
+            blocked.add(key);
             i++;
             continue;
           }
           queue.splice(i, 1);
           blocked.add(key);
-          if (!entry.resource)groups++;
+          if (!entry.resource) used[slot]=used[slot]!+1;
           this.active.set(key, entry);
           void this.execute(entry);
         }

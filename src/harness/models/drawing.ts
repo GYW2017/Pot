@@ -1,4 +1,3 @@
-import { taskSession } from '../tasks/agent.js';
 import { bindTool } from './bindings.js';
 import { z } from 'zod';
 import { BridgeError } from '../../shared/errors.js';
@@ -31,10 +30,10 @@ export function createDrawingModel(engine: DrawingExecutor) {
     return {
       supportsReference: true,
       available: binding.available,
-      generate: async ({ prompt, referenceImage, groupId }, signal) => {
+      generate: async ({ prompt, referenceImage, groupId }, signal,session) => {
         const bindings = binding.acquire(signal);
         const started = performance.now();
-        const id = taskSession('draw',engine.session('draw', groupId)),
+        const id = session??engine.session('draw', groupId),
           routing = engine.routing(target, id);
         let usage: UsageEvent['usage'],
           failed = true,

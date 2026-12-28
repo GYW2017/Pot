@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import { catalog } from '../../plugin/content/catalog.js';
-import { contentConfig,defaults } from './config.js';
+import { contentConfig,defaults,readContentConfig } from './config.js';
 import type { Capabilities,ContentPlugin,Resolvers,Senders,ContentModels } from './plugin.js';
 
 const kinds=['image','detail','document','card','audio'] as const;
@@ -48,6 +48,10 @@ export class ContentRegistry {
     const id=this.config.senders?.[kind];
     return id ? this.active.providers.get(id)?.send?.[kind] : undefined;
   }
+  get retryImage() {
+    const id=this.config.senders?.image;
+    return id ? this.active.providers.get(id)?.retryImage : undefined;
+  }
   get choices() { return this.active.choices; }
   controls(plugin:string) { return this.plugins.find(p=>p.id===plugin)?.controls; }
   get<K extends Kind>(kind:K):Resolvers[K]|undefined {
@@ -68,5 +72,14 @@ export class ContentRegistry {
       this.active=next;
       for (const listener of this.listeners) listener();
     };
+  }
+}
+
+export function openContentRegistry(models:ContentModels,file:string,warn:()=>void) {
+  try {return new ContentRegistry(models,readContentConfig(file));}
+  catch {
+    warn();
+    return new ContentRegistry(models,{...defaults,providers:{},senders:{audio:null,image:null,document:null},
+      resolvers:{image:null,detail:null,document:null,card:null}});
   }
 }

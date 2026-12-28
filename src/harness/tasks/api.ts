@@ -15,7 +15,14 @@ export interface TaskConnection {
   discover(signal:AbortSignal):Promise<readonly TaskTool[]>;
   close():Promise<void>;
 }
+export interface TaskExecution {
+  session:string;
+  freshScope?:string;
+  perform?:(mission:import('./tool-loop.js').Mission,ids:readonly string[],signal:AbortSignal,
+    progress:import('../delegations.js').Progress,allowed:()=>boolean)=>Promise<string>;
+}
 export interface TaskSource {
+  readonly serviceKey?:string;
   open(signal:AbortSignal):Promise<TaskConnection>;
 }
 export type TaskFactory=(options:unknown)=>TaskSource;

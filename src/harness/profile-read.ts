@@ -23,7 +23,7 @@ type ReadSnapshot = {
   isCurrent:()=>boolean;
 };
 
-export type ProfileReadPlan = (signal:AbortSignal,allowed:()=>boolean)=>Promise<ProfileReadResult>;
+export type ProfileReadPlan = (signal:AbortSignal,allowed:()=>boolean,sessionScope?:string)=>Promise<ProfileReadResult>;
 
 // The model receives a small communication guide, never the editor view,
 // unverified drafts, event text, evidence, or identifiers from the database.

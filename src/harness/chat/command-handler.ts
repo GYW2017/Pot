@@ -48,7 +48,7 @@ export class CommandHandler {
             toolStatus:()=>this.status(message,drawAccess),
             schedules: this.ports.schedules,
             onlineSince: this.ports.onlineSince?.() ?? this.startedAt,
-            drawingConfigured: this.drawing.queues.configured,
+            drawingConfigured: this.drawing.queues.configured,drawingHelp:this.drawing.queues.help,
             endpoints: this.drawing.queues.endpoints,
             drawAccess,
           },
@@ -89,7 +89,10 @@ export class CommandHandler {
     const send = async (segments: Segment[], abort: AbortSignal, sequence?: 1 | 2) => {
       abort.throwIfAborted();
       if (!allowed()) throw new BridgeError('QQ_DENIED', 'Permission revoked.');
-      await this.ports.output.send({ groupId, replyToId: id, sourceIds, segments, sequence }, abort);
+      await this.ports.output.send({groupId,replyToId:id,sourceIds,segments,sequence},abort,()=>{
+        abort.throwIfAborted();
+        if (!allowed()) throw new BridgeError('QQ_DENIED','Permission revoked.');
+      });
     };
     const request = /^personality\s+([\s\S]+)$/i.exec(argument)?.[1]?.trim();
     if (

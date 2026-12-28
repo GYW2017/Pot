@@ -646,3 +646,37 @@ test('FTN HTTP honors a configured proxy while retaining host, absolute URI, siz
   await assert.rejects(download('http://example.invalid/private',undefined,signal()),/ONEBOT_FILE_URL/);
   assert.deepEqual(seen,[['gzc-download.ftn.qq.com',url]]);
 });
+
+test('revocation during document encoding reaches the transport guard, with a single registration',async t=>{
+  const {sessionDelivery}=await import('../../bin/admin/session/delivery.js');
+  const cfg=config(),store=new SessionDocuments(async()=>Buffer.alloc(0)),posted=[];
+  const models=new ModelRouter(cfg,'deepseek',{deepseek:{async complete({role}){
+    return role==='interest'?{text:'{"reply":true,"reason":"直接请求","interestScore":9}'}:
+      tool('document_create',{title:'说明',format:'txt',content:'示例文档'});
+  }}});
+  const create=t.mock.method(store,'create');
+  const transport={async send(reply,signal,check){check();check();posted.push(reply);return {id:'ok'};}};
+  let revoked=true,encodings=0;
+  const encode=async bytes=>{
+    encodings++;
+    await Promise.resolve();
+    if(revoked) cfg.tools.disabled=['document_send'];
+    return bytes;
+  };
+  const output=sessionDelivery({official:true,managed:true,content:{sender:()=>encode},adapter:()=>transport,
+    events:{counts:{replies:0,sent:0},changed(){},record(){}},canReply:()=>true,
+    archive:{sent:(_,out)=>out},media:{}});
+  const host=new Harness(cfg,{models,documents:store,output});
+  t.after(()=>host.stop());
+  host.receive(msg('first'));
+  await host.flush();
+  assert.equal(encodings,1);
+  assert.deepEqual(posted,[]);
+  assert.equal(create.mock.callCount(),1);
+  revoked=false;
+  cfg.tools.disabled=[];
+  host.receive(msg('second'));
+  await host.flush();
+  assert.equal(posted.length,1);
+  assert.equal(create.mock.callCount(),2);
+});

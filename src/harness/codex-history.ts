@@ -62,6 +62,6 @@ export class HistoryPrefixes {
     if (!instructionsChanged && headTools===before.headTools)
       while (matched < blocks.length && before.blocks[matched]===blocks[matched]) matched++;
     return {blocks:blocks.length, matched, settingsChanged:instructionsChanged || toolsChanged,
-      ...(toolsChanged && {toolsChanged}), ...(instructionsChanged && {instructionsChanged}), ...placement};
+      ...(toolsChanged && {toolsChanged,toolPlacement:headTools===before.headTools?'tail' as const:'head' as const}), ...(instructionsChanged && {instructionsChanged}), ...placement};
   }
 }

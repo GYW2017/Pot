@@ -1,14 +1,20 @@
 import { sourceKey } from '../shared/storage.js';
-import type { TaskLedger } from './tasks/ledger.js';
+import type { JobStore,Ticket } from './tasks/ledger.js';
 import { isModelUnavailable } from './models/failures.js';
 import { BridgeError, ImageUploadRejected, MaterialUploadRejected } from '../shared/errors.js';
-import { maxBackgroundRequests } from '../shared/model-contract.js';
+import { taskLimits,type TaskLimits } from './tasks/limits.js';
 import type { Message, Segment, VoiceProvider } from './contracts.js';
 import { Scheduler, type Outcome, type Task } from './scheduler.js';
 import type { WebProgress } from './web.js';
-import type { PreparedReply } from './tools.js';
+import type { PreparedReply,ToolOutcome } from './tools.js';
 import type { LookupUpdates } from './chat/lookup-updates.js';
 
+function recheck(allowed:()=>boolean,signal:AbortSignal) {
+  return ()=>{
+    signal.throwIfAborted();
+    if (!allowed()) throw new BridgeError('QQ_DENIED','Task revoked.');
+  };
+}
 const speech = Symbol('speech');
 const maxSpeechJobs = 3;
 const stages = {
@@ -20,11 +26,12 @@ const stages = {
 type Stage = keyof typeof stages;
 export type Progress = (stage:Stage, web?:WebProgress)=>void;
 type Job = {
-  groupId:string;userId:string;name:string;stage:Stage;web?:WebProgress;
+  groupId:string;userId:string;name:string;stage:Stage;external?:boolean;web?:WebProgress;
   started:number;updated:number;steps?:number;ticket?:string;workId?:string;cancelled?:boolean;
   lookup?:{updates:LookupUpdates;source:string;id?:string;cancelled:boolean;allowed:()=>boolean};
 };
 interface Assignment {
+  dependencies?:ReadonlySet<string>;
   agentKey?:string;
   updates?:LookupUpdates;
   message:Message;
@@ -32,8 +39,8 @@ interface Assignment {
   name:string;
   acknowledgement:string;
   allowed:()=>boolean;
-  send:(segments:Segment[],signal:AbortSignal,sequence?:1|2,replyToId?:string,beforeDelivery?:()=>void)=>Promise<void>;
-  run:(signal:AbortSignal,progress:Progress)=>Promise<Segment[] | PreparedReply>;
+  send:(segments:Segment[],signal:AbortSignal,sequence?:1|2,replyToId?:string,beforeDelivery?:()=>void,commit?:()=>void)=>Promise<void>;
+  run:(signal:AbortSignal,progress:Progress,execution?:import('./tasks/api.js').TaskExecution)=>Promise<Segment[] | PreparedReply>;
   settled?:()=>void;
 }
 
@@ -46,8 +53,18 @@ export class Delegations {
   private readonly jobs=new Set<Job>();
   private readonly latest=new Map<string,string>();
   constructor(notify?:(task:Task)=>void,private readonly changed:()=>void=()=>{},
-      readonly agents?:import('./tasks/agent.js').TaskAgents,readonly ledger?:TaskLedger) {
-    this.scheduler=new Scheduler(task=>notify?.({...task,id:'background-'+task.id}),maxBackgroundRequests);
+      readonly agents?:import('./tasks/agent.js').TaskAgents,readonly ledger?:JobStore,
+      private readonly limits:TaskLimits=taskLimits.parse({})) {
+    this.scheduler=new Scheduler(task=>notify?.({...task,id:'background-'+task.id}),limits.parallel,limits.external);
+  }
+
+  get accepted(){return this.jobs.size;}
+
+  private full(group:string,external:boolean) {
+    const jobs=[...this.jobs];
+    if (jobs.length>=this.limits.maxJobs || jobs.filter(j=>j.groupId===group).length>=this.limits.maxPerGroup) return true;
+    return !this.scheduler.canAdmit(group,external,this.limits.maxWaiting,
+      jobs.filter(job=>job.stage==='acknowledging'));
   }
 
   snapshot(label:(groupId:string)=>string) {
@@ -60,6 +77,21 @@ export class Delegations {
   current({groupId,userId}:Message) {
     return [...this.jobs].filter(job=>job.groupId===groupId && job.userId===userId)
       .map(job=>job.name+' · '+stages[job.stage]+(job.web?' · 已读 '+job.web.pages+' 页':''));
+  }
+
+  control(last:Message,row:Ticket|undefined,action:'cancel'|'result',active:()=>boolean):ToolOutcome {
+    const ledger=this.ledger;
+    const allowed=()=>active() && !!row && (!row.tool.startsWith('task.') ||
+      this.agents?.allowed(last.groupId,row.tool.slice(5)));
+    const reply=(value:string)=>({kind:'deliver' as const,segments:text(value)});
+    if (!row || !ledger || !allowed()) throw new BridgeError('QQ_DENIED','Task revoked.');
+    if (action==='cancel') return reply(this.cancel(last,row.id)
+      ? '已停止等待这项任务，正在外部执行的操作可能仍会完成。':'这项任务当前无法取消。');
+    const value=ledger.read(last,row.id);
+    if (!value) return reply('这项任务没有可补领的文字结果。');
+    return {...reply(value),beforeDelivery:()=>{
+      if (!allowed() || ledger.read(last,row.id)!==value) throw new BridgeError('QQ_DENIED','Task revoked.');
+    },delivered:()=>ledger.claimed(last,row.id)};
   }
 
   cancel(requester:Message,ticket:string) {
@@ -116,9 +148,10 @@ export class Delegations {
     if (!task.allowed()) return 'skipped';
     const {groupId,userId}=task.message;
     const tooLong = [...transcript].length > 120;
-    if (tooLong || this.jobs.size>=8 || [...this.jobs].filter(j=>j.name==='语音回复').length>=maxSpeechJobs) {
+    if (tooLong || this.jobs.size>=this.limits.maxJobs ||
+        [...this.jobs].filter(job=>job.groupId===groupId).length>=this.limits.maxPerGroup || [...this.jobs].filter(j=>j.name==='语音回复').length>=maxSpeechJobs) {
       fallback?.(groupId, tooLong ? '语音过长' : '后台繁忙');
-      await task.send(text(transcript),signal);
+      await task.send(text(transcript),signal,undefined,undefined,recheck(task.allowed,signal));
       return 'replied';
     }
     const job:Job={groupId,userId,name:'语音回复',stage:'queued',started:Date.now(),updated:Date.now()};
@@ -139,7 +172,7 @@ export class Delegations {
       }
       if (!valid()) return 'skipped';
       job.stage='sending'; job.updated=Date.now(); this.changed();
-      await task.send(segments,abort);
+      await task.send(segments,abort,undefined,undefined,recheck(task.allowed,abort));
       return 'replied';
     }, {resource:speech});
     void work.done.then(()=>{this.jobs.delete(job);this.changed();});
@@ -150,19 +183,23 @@ export class Delegations {
     const {groupId,userId}=task.message;
     signal.throwIfAborted();
     if(!task.allowed())return 'skipped';
-    if (this.jobs.size>=8 || [...this.jobs].filter(job=>job.groupId===groupId).length>=3) {
+    const external=!!task.agentKey?.startsWith('task.');
+    if (this.full(groupId,external)) {
       await task.send(text('手上的任务还没做完，这次没接下，稍后再试吧。'),signal);
       return 'replied';
     }
     let ticket:string|undefined;
     if (task.agentKey && this.ledger) {
-      try {ticket=this.ledger.begin(task.message,task.agentKey,task.sourceIds);}
+      try {
+        ticket=this.ledger.begin(task.message,task.agentKey,task.sourceIds);
+        if (task.dependencies) this.ledger.link(ticket,[...task.dependencies]);
+      }
       catch {
         await task.send(text('后台任务暂时无法登记，这次没有开始执行。'),signal);
         return 'replied';
       }
     }
-    const job:Job={groupId,userId,ticket,name:task.name,stage:'acknowledging',started:Date.now(),updated:Date.now()};
+    const job:Job={groupId,userId,ticket,external,name:task.name,stage:'acknowledging',started:Date.now(),updated:Date.now()};
     // Register the source before the receipt leaves. A cancellation while
     // sending prevents admission without replaying or aborting the receipt.
     if (task.updates) job.lookup={updates:task.updates,source:task.message.id,cancelled:false,allowed:task.allowed};
@@ -179,7 +216,7 @@ export class Delegations {
     const remove=()=>{this.jobs.delete(job);this.changed();};
     let scheduled=false;
     try {
-      await task.send(text(task.acknowledgement),signal,1);
+      await task.send(text(task.acknowledgement),signal,1,undefined,recheck(task.allowed,signal));
       signal.throwIfAborted();
       if(job.cancelled || job.lookup?.cancelled || !task.allowed())return 'replied';
       if (ticket) this.ledger!.mark(ticket,'queued');
@@ -189,6 +226,12 @@ export class Delegations {
         if (ticket) this.ledger!.mark(ticket,'running');
         // Only preparation failures are safe to acknowledge. An adapter
         // failure below may mean the message already reached the chat.
+        const permitted=recheck(task.allowed,abort);
+        const guard=(check?:()=>void)=>()=>{
+          permitted();
+          if (ticket && !this.ledger!.present(ticket)) throw new BridgeError('QQ_DENIED','Task sources withdrawn.');
+          check?.();
+        };
         const preparationFailed=async(error:unknown,check?:()=>void):Promise<never>=>{
           const denied=error instanceof BridgeError && ['QQ_DENIED','TOOL_POLICY_CHANGED','OUTBOUND_BLOCKED'].includes(error.code);
           if(!denied && !abort.aborted && task.allowed()){
@@ -196,15 +239,18 @@ export class Delegations {
             progress('sending');
             const message=isModelUnavailable(error) ? '模型暂时不可用，这次没能完成，稍后再试吧'
               : '刚才的'+task.name+'没能完成，稍后再试吧。';
-            await task.send(text(message),abort,2,undefined,check);
+            await task.send(text(message),abort,2,undefined,guard(check));
           }
           throw error;
         };
         let result:Segment[] | PreparedReply;
         try {
-          const run=(signal:AbortSignal)=>task.run(signal,progress);
+          const run=(signal:AbortSignal,execution?:import('./tasks/api.js').TaskExecution)=>task.run(signal,progress,execution);
           result=task.agentKey && this.agents
-            ? await this.agents.run(task.agentKey,task.message,abort,run,keys=>{if(ticket)this.ledger!.link(ticket,keys);})
+            ? await this.agents.run(task.agentKey,task.message,abort,run,{
+                ticket,dependencies:task.dependencies,allowed:task.allowed,
+                inherit:parent=>{if(ticket)this.ledger!.inherit(ticket,parent);},
+              })
             : await run(abort);
         } catch(error) {
           return preparationFailed(error);
@@ -215,22 +261,19 @@ export class Delegations {
         progress('sending');
         const reply:PreparedReply=Array.isArray(result) ? {segments:result} : result;
         let prepared=false;
-        const commit=(segments:Segment[],check?:()=>void)=>{
-          abort.throwIfAborted();
-          if (!task.allowed()) throw new BridgeError('QQ_DENIED','Task revoked.');
-          check?.();
+        const commit=(segments:Segment[])=>{
           if (!ticket || prepared) return;
           const first=segments[0];
           // Only an approved text result of an external task may be reclaimed.
           // Never persist chat evidence, generated media or tool arguments.
           const text=task.agentKey?.startsWith('task.') && segments.length===1 && first?.type==='text'
             ? first.text : undefined;
-          this.ledger!.link(ticket,(task.updates?.ids??[]).map(id=>sourceKey(groupId,id)));
+          this.ledger!.link(ticket,[...(task.dependencies??[]),...(task.updates?.ids??[]).map(id=>sourceKey(groupId,id))]);
           if (!this.ledger!.beforeSend(ticket,text)) throw new BridgeError('QQ_DENIED','Task revoked.');
           prepared=true;
         };
         try {
-          await task.send(reply.segments,abort,2,undefined,()=>commit(reply.segments,reply.beforeDelivery));
+          await task.send(reply.segments,abort,2,undefined,guard(reply.beforeDelivery),()=>commit(reply.segments));
         } catch (error) {
           const fallback=reply.fallback;
           const rejectedSticker=(error instanceof ImageUploadRejected || error instanceof MaterialUploadRejected) && reply.segments.some(s=>s.type==='image' && s.sticker);
@@ -245,12 +288,12 @@ export class Delegations {
             return preparationFailed(failure,fallback.check);
           }
           progress('sending');
-          await task.send(replacement,abort,2,undefined,()=>commit(replacement,fallback.check));
+          await task.send(replacement,abort,2,undefined,guard(fallback.check),()=>commit(replacement));
           return 'replied';
         }
         reply.delivered?.();
         return 'replied';
-      });
+      },{external});
       scheduled=true;
       job.workId=work.id;
       if (job.lookup) job.lookup.id=work.id;

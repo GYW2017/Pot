@@ -1383,6 +1383,11 @@ test('feature settings isolate model permissions and hot reload TTS, search and 
   const change=(key,patch,base)=>api('feature-settings',payload(key,patch,base));
   const rejected=async body=>assert.equal((await raw('feature-settings',body)).status,400);
   await rejected(payload('timing',{gateOutputRetries:7}));
+  await rejected(payload('background',{external:0}));
+  const limits=await change('background',{parallel:3,external:4,media:1,maxJobs:16});
+  assert.equal(limits.featureSettings.background.values.external,4);
+  assert.equal(JSON.parse(readFileSync(cwd+'/config/harness.json')).background.maxJobs,16);
+  await rejected(payload('background',{maxWaiting:1}));
   assert.equal(first.featureSettings.history.values.ambient,4);
   await rejected(payload('history',{ambient:17}));
   assert.equal(first.featureSettings.history.values.ambientMinutes,15);

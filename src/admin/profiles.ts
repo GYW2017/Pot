@@ -197,7 +197,7 @@ export class ProfileManager {
     if (!host || !store) return async()=>({status:'unavailable'});
     if (!initial) return async()=>({status:'empty'});
     const through=initial.seq;
-    return async(signal,allowed)=>{
+    return async(signal,allowed,sessionScope)=>{
       const valid=()=>!signal.aborted && allowed() && this.hooks.host()===host &&
         this.active(group) && this.stores.get(group)===store;
       let charged=false;
@@ -216,7 +216,7 @@ export class ProfileManager {
             if (receipt!==true) return {status:receipt==='limited'?'limited':'unavailable'};
             charged=true;
           }
-          const outcome=await this.refreshSlice(group,store,work,signal,valid);
+          const outcome=await this.refreshSlice(group,store,work,signal,valid,sessionScope);
           signal.throwIfAborted();
           if (outcome==='stale') return {status:'unavailable'};
         }
@@ -235,14 +235,14 @@ export class ProfileManager {
     };
   }
 
-  private async refreshSlice(group:string,store:GroupProfiles,work:Work,signal:AbortSignal,valid:()=>boolean) {
+  private async refreshSlice(group:string,store:GroupProfiles,work:Work,signal:AbortSignal,valid:()=>boolean,sessionScope?:string) {
     const {actor,key}=work;
     const trusted=()=>!actor || !this.roleSeen.has(actor) || ['owner','admin'].includes(this.roleSeen.get(actor)!);
     if (!valid() || !trusted()) return 'stale';
     let raw:string|undefined;
     if (work.input) {
       if (!this.models.ready || !this.models.roleReady('memory')) return 'stale';
-      raw=await this.models.refreshProfile(work.input,signal,store.scope,{
+      raw=await this.models.refreshProfile(work.input,signal,sessionScope??store.scope,{
         member:key,
         beforeAttempt:()=>{
           if (!valid() || !trusted()) throw new BridgeError('PROFILE_STALE','Profile request no longer active.');

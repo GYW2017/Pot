@@ -14,7 +14,8 @@ export const sttDefault={
   thinkingLevel:fallback && fallback.reasoning!=='none' ? fallback.reasoning : 'off' as const,
 };
 export function speechAdapter(model:Model<string>) {
-  return speechAdapters.find(adapter=>adapter.supports(model));
+  const matching=speechAdapters.filter(adapter=>adapter.supports(model));
+  return matching.length===1 ? matching[0] : undefined;
 }
 
 export function withSpeech(request:Completion,model:Model<string>,native:boolean) {

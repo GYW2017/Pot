@@ -30,8 +30,7 @@ async function send(host:ChatHost,file:string|DocumentSegment,signal:AbortSignal
   check();
   try {
     const outgoing=typeof file==='string' ? store.generated(last,file) : file;
-    await host.send([outgoing],signal,undefined,undefined,()=>{
-      check();
+    await host.send([outgoing],signal,undefined,undefined,check,()=>{
       // Keep new bytes private to this invocation until outbound review passes.
       key??=store.create(last,host.turn.context.triggers,outgoing);
     });

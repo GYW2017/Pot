@@ -2,8 +2,7 @@ import { loadTaskTypes } from './tasks/catalog.js';
 import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { prepareDelivery } from './content/outgoing.js';
-import { ContentRegistry } from './content/registry.js';
-import { readContentConfig } from './content/config.js';
+import { ContentRegistry,openContentRegistry } from './content/registry.js';
 import { createInterface } from 'node:readline';
 import { parseArgs } from 'node:util';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -70,6 +69,8 @@ async function run() {
     group => destinations.has(group), () => emit({type:'error',code:'MESSAGE_ARCHIVE'}),config.groupArchive.retentionDays) : undefined;
   const schedules=values.onebot && !receiveOnly ?
     new ScheduledTasks(resolve(dirname(values.onebot),'scheduled-tasks.local.sqlite')) : undefined;
+  schedules?.configure(config.background.parallel);
+  let host:Harness|undefined;
   archive?.maintain();
   try {
     const models = new ModelRouter(config, profile, {
@@ -78,10 +79,12 @@ async function run() {
     models.onUsage(event => meter.record(event));
     const knowledge = new InMemoryKnowledge();
     const path=resolve(dirname(file),'content.local.json');
-    const content=onebot && !receiveOnly ? new ContentRegistry(models,existsSync(path) ? readContentConfig(path) : undefined) : undefined;
+    const content=onebot && !receiveOnly ? existsSync(path)
+      ? openContentRegistry(models,path,()=>emit({type:'error',code:'CONTENT_SETTINGS'}))
+      : new ContentRegistry(models) : undefined;
     const documents=content && new SessionDocuments(downloadDocument,Date.now,content);
     let onlineSince=Date.now();
-    const bot = new Harness(config, {
+    const bot = host = new Harness(config, {
       onlineSince:()=>onlineSince,
       taskTypes:receiveOnly ? [] : loadTaskTypes(resolve(dirname(file),'task-agents.local.json')),
       archive, models, schedules, stickers, memory: knowledge, search: knowledge,
@@ -164,7 +167,6 @@ async function run() {
         process.off('SIGTERM', stop);
         if (values['stop-on-eof']) { process.stdin.off('end',stop);process.stdin.pause(); }
         schedules?.bind([]);
-        await bot.stop();
       }
       return;
     }
@@ -180,6 +182,7 @@ async function run() {
     }
     await bot.flush();
   } finally {
+    await host?.stop();
     const { session } = meter.snapshot();
     emit({ type: 'usage', session });
     archive?.stopMaintenance();

@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { mkdtempSync, readlinkSync, readdirSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, join } from 'node:path';
+import { basename, join, isAbsolute, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { pdf, zip } from '../tests/document-fixtures.mjs';
 
@@ -11,6 +11,11 @@ const dir = mkdtempSync(join(tmpdir(), 'pot-lite-'));
 try {
   const file = fileURLToPath(new URL('../../bin/pot-lite.tar.gz', import.meta.url));
   execFileSync('tar', ['-xzf', file, '-C', dir]);
+  for (const entry of readdirSync(dir,{recursive:true,withFileTypes:true})) {
+    if (!entry.isSymbolicLink()) continue;
+    const link=join(entry.parentPath,entry.name);
+    assert.ok(!isAbsolute(readlinkSync(link)) && realpathSync(link).startsWith(realpathSync(dir)+sep),link);
+  }
   const packages = readdirSync(join(dir,'bin/node_modules'),{recursive:true,withFileTypes:true});
   assert.ok(!packages.some(entry => basename(entry.parentPath)==='@napi-rs' && /^canvas(?:-|$)/.test(entry.name)),
     'Lite must not include the optional Canvas renderer or its native binaries');

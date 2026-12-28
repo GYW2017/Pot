@@ -16,11 +16,12 @@ export function createResearchModel(
     // provider call, independent of interactive chat latency.
     const timeoutMs = 180000;
     const tools: ResearchTools = {
+      valid:binding.available,
       fetch: async (url, signal, options) => {
         binding.acquire(signal);
         return provider.webFetch!({ url, format: 'markdown', timeout: 10, ...options }, signal);
       },
-      summarize: (prompt, pages, signal, onProgress) =>
+      summarize: (prompt, pages, signal, onProgress, check) =>
         engine.run(
           budget,
           {
@@ -47,13 +48,14 @@ export function createResearchModel(
             }),
           },
           (r) => r.text.trim().slice(0, 1600),
-          {beforeAttempt:()=>binding.acquire(signal)},
+          {beforeAttempt:()=>{check?.();binding.acquire(signal);}},
         ),
     };
-    const profile=searchProfiles.find(item=>item.provider===target.provider &&
+    const matches=searchProfiles.filter(item=>item.provider===target.provider &&
       (!selected?.searchPlugin || selected.searchPlugin===item.id));
+    const profile=matches.length===1 ? matches[0] : undefined;
     if (profile?.mode==='hosted' && selected?.search) {
-      tools.search = (prompt, signal, onProgress) =>
+      tools.search = (prompt, signal, onProgress, check) =>
         engine.run(
           budget,
           {
@@ -70,7 +72,7 @@ export function createResearchModel(
             if (!r.sources) throw new BridgeError('WEB_SEARCH_RESPONSE', 'Missing hosted search result.');
             return r.sources;
           },
-          {beforeAttempt:()=>binding.acquire(signal)},
+          {beforeAttempt:()=>{check?.();binding.acquire(signal);}},
         );
     } else if (profile?.mode==='direct' && (selected?.search ?? profile.legacy) && provider.search) {
       tools.search = async (prompt, signal) => {

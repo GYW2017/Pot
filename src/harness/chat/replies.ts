@@ -1,3 +1,4 @@
+import { captureContext } from '../tasks/dependencies.js';
 import { resultTarget } from '../qq-reply.js';
 import { prepareReply } from './capabilities.js';
 import { LookupUpdates } from './lookup-updates.js';
@@ -51,7 +52,10 @@ export class ChatReplies {
     private readonly timers: Pick<ScheduledReplies, 'handle'>,
   ) {}
 
-  async respond(turn: SelectedTurn, signal: AbortSignal): Promise<Outcome> {
+  async respond(selection: SelectedTurn, signal: AbortSignal): Promise<Outcome> {
+    // Keep the gate's selection fixed. Only the reply draft accumulates
+    // tool results and mutable grants for follow-up calls.
+    const turn={...selection,context:{...selection.context}};
     const { last, context, allowed, suggest, repeated } = turn;
     const { groupId } = last;
     const { models, output } = this.ports;
@@ -63,7 +67,11 @@ export class ChatReplies {
     const sourceIds = context.triggers.map((m) => m.id);
     const updates=new LookupUpdates(context.triggers);
     const types=this.delegations.agents!.available(groupId);
-    if (types.length) context.taskTypes=types;
+    const dependencies=new Set<string>();
+    if (types.length) {
+      context.taskTypes=types;
+      context.capture=(content,view)=>captureContext(groupId,content,view,dependencies);
+    }
     const records=this.delegations.ledger?.list(last).filter(t=>
       !t.tool.startsWith('task.') || this.delegations.agents!.allowed(groupId,t.tool.slice(5)))??[];
     if (records.length) context.taskRecords=records.map(({id,...record},index)=>({index,...record}));
@@ -75,7 +83,7 @@ export class ChatReplies {
       context.documentReadEnabled=this.ports.documents.canRead;
       context.documentOptions=this.ports.documents.options(last,context.triggers);
     }
-    const send = async (segments: Segment[], abort: AbortSignal, sequence?: 1 | 2, selectedId?:string, beforeDelivery?:()=>void) => {
+    const send = async (segments: Segment[], abort: AbortSignal, sequence?: 1 | 2, selectedId?:string, beforeDelivery?:()=>void,commit?:()=>void) => {
       abort.throwIfAborted();
       if (!allowed()) throw new BridgeError('QQ_DENIED', 'Reply no longer permitted.');
       const replyToId=selectedId ?? last.id;
@@ -89,7 +97,7 @@ export class ChatReplies {
           sourceIds: replyToId === last.id ? [...sourceIds,...updates.ids] : [replyToId],
           segments,
         },
-        abort,beforeDelivery,
+        abort,beforeDelivery,commit,
       );
       const text = deliveredText(segments);
       if (receipt?.id && segments[0]?.type==='document') this.ports.documents?.confirm(segments[0],receipt.id);
@@ -171,10 +179,12 @@ export class ChatReplies {
       return 'replied';
     }
     const active=()=>allowed() && invocation.active();
+    const registered=()=>allowed() && (invocation.registered?.()??invocation.active());
     const host: ChatHost = {
-      phase:'initial',agents:this.delegations.agents!,jobs:this.delegations,records,...lookupHost(()=>history.fork(context.triggers)),
+      phase:'initial',prepareTask:type=>this.delegations.agents!.prepare(last,type),
+      controlTask:(index,action)=>this.delegations.control(last,records[index],action,active),...lookupHost(()=>history.fork(context.triggers)),
       sourceIds,history,live,send,active,eligible,
-      delegate:(name,ack,web)=>delegate(invocation.name,name,ack,web),
+      delegate:(name,ack,web)=>delegate(invocation.name,name,ack,web,undefined,registered),
       lookup:request=>lookup(invocation.name,request,active),
       stickers:this.ports.stickers,
       documents:this.ports.documents,
@@ -188,13 +198,16 @@ export class ChatReplies {
     if (result.kind==='handled') return result.outcome;
     if (result.kind==='defer') return this.delegations.submit({
       ...assignment,...result,agentKey:result.agentKey??invocation.name,
+      dependencies:result.agentKey?.startsWith('task.') ? dependencies : undefined,
       allowed:()=>active() && (result.valid?.()??true),updates:result.acceptUpdates ? updates : undefined,
     },signal);
     if (result.kind==='feedback') {
       setFeedback(context,invocation.name,result.data);
       const final=await askMain(history,signal,true);
       if (final.tool || !final.text) throw new BridgeError('INVALID_MAIN_SCHEMA','Expected a final reply.');
-      await send([{type:'text',text:final.text}],signal);
+      await send([{type:'text',text:final.text}],signal,undefined,undefined,()=>{
+        if (!active()) throw new BridgeError('QQ_DENIED','Tool revoked.');
+      });
     } else {
       await send(result.segments,signal,undefined,undefined,result.beforeDelivery);
       result.delivered?.();

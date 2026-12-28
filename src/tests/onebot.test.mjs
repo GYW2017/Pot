@@ -197,7 +197,7 @@ test('bounded message store evicts old IDs, preserves group order and respects c
   assert.equal(store.append({ id: '4', groupId: 'a' }), false);
 });
 
-async function openPeer(t, send) {
+async function openPeer(t, send,brokenContent=false) {
   const dir = mkdtempSync(root + 'tmp/onebot-test-');
   const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
   await once(server, 'listening');
@@ -206,6 +206,7 @@ async function openPeer(t, send) {
   const {personaFile, ...defaults} = JSON.parse(readFileSync(root+'config/harness.defaults.json','utf8'));
   const harness = dir + '/harness.json';
   writeFileSync(harness,JSON.stringify({...defaults,persona:'OneBot transport fixture',directWindowMs:0}));
+  if (brokenContent) writeFileSync(dir+'/content.local.json','{"private":"broken"');
   const args = ['bin/harness/cli.js', '--config', harness, '--onebot', path, '--stop-on-eof'];
   if (send) args.push('--onebot-send', '--enable-deepseek');
   const connected = once(server, 'connection');
@@ -233,18 +234,30 @@ async function openPeer(t, send) {
     const fail = action.params.message[0].data.id === '-7';
     socket.send(JSON.stringify({ echo: action.echo, status: fail ? 'failed' : 'ok', retcode: fail ? 100 : 0 }));
   });
+  const errors=[];
   async function next(type, state) {
     for (;;) {
       const { value } = await lines.next();
       assert.ok(value, 'End of output before ' + type);
       assert.doesNotMatch(value, /fake-key/);
       const e = JSON.parse(value);
+      if(e.type==='error')errors.push(e.code);
       if (e.type === type && (!state || e.state === state)) return e;
     }
   }
   assert.equal((await next('onebot')).send, send);
-  return { actions, socket, server, next, closed, proc, push: event => socket.send(JSON.stringify(event)) };
+  return { errors,actions, socket, server, next, closed, proc, push: event => socket.send(JSON.stringify(event)) };
 }
+
+test('a corrupt content registry disables media but leaves OneBot text replies usable',{timeout:10000},async t=>{
+  const peer=await openPeer(t,true,true);
+  peer.push(group([at(900),text('你好')]));
+  assert.equal((await peer.next('task','completed')).outcome,'replied');
+  assert.deepEqual(peer.errors,['CONTENT_SETTINGS']);
+  assert.equal(peer.actions[0].params.message[1].data.text,'PI 你好');
+  peer.proc.stdin.end();
+  assert.equal((await peer.closed)[0],0);
+});
 
 test('OneBot CLI only receives by default and sends no actions', { timeout: 10000 }, async t => {
   const peer = await openPeer(t, false);

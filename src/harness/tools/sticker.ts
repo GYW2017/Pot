@@ -20,7 +20,7 @@ function companion(text:string) {
 
 export function registerSticker(tools:MainToolRegistry) {
   tools.register({
-    name:'reply_sticker',title:'表情包回复',
+    name:'reply_sticker',fields:['stickerMoods'],title:'表情包回复',
     description:'用表情包接梗、吐槽或表达情绪，不必等人要图。mood 优先选本轮 stickerMoods 中贴切的情绪，也可填具体场景。可以只发图，配文放 text，不另写正文。明确需要多图时可用 additionalMoods 追加至多3张不同的表情包，默认单张。认真提问或已接单时先答清楚。',
     phases:['initial','followUp'],
     schema:z.strictObject({mood,additionalMoods:z.array(mood).max(3).optional(),text:caption.optional()}),

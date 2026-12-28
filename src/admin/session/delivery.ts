@@ -49,7 +49,8 @@ export function sessionDelivery(options:DeliveryOptions):OutputAdapter {
         events.record('log','note',gateLabel(reply.groupId) + ' · 语音转文字回复 · ' + error.code);
         voiceFallback = true;
         reply = {...reply,segments:[{type:'text',text:audio.transcript}]};
-        delivered = await transport.send(reply,signal);
+        recheck?.();
+        delivered = await transport.send(reply,signal,recheck);
       }
       const receipt = adapter() === transport
         ? archive.sent(reply, delivered) : delivered;

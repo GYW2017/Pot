@@ -20,10 +20,15 @@ export const today = () => new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Shang
 export type ResearchTask = {prompt:string;url?:string};
 export type WebStage = 'search'|'fetch'|'summary';
 export type WebProgress = {stage:WebStage; candidates:number; attempted:number; pages:number};
+export interface ResearchBinding {
+  readonly tools:ResearchTools|undefined;
+  valid():boolean;
+}
 export interface ResearchTools {
-  search?: (prompt:string,signal:AbortSignal,progress:()=>void)=>Promise<WebLink[]>;
+  valid?:(direct:boolean)=>boolean;
+  search?: (prompt:string,signal:AbortSignal,progress:()=>void,check?:()=>void)=>Promise<WebLink[]>;
   fetch: PageFetch;
-  summarize: (prompt:string,pages:WebFetchResult[],signal:AbortSignal,progress:()=>void)=>Promise<string>;
+  summarize: (prompt:string,pages:WebFetchResult[],signal:AbortSignal,progress:()=>void,check?:()=>void)=>Promise<string>;
 }
 
 export function cancelledLookup(error:unknown) {
@@ -60,6 +65,11 @@ export class WebAgent {
   constructor(private readonly tools:(scope:string)=>ResearchTools|undefined,
       readonly providerIds:()=>string[]=()=>[],readonly available:(direct?:boolean)=>boolean=()=>true,
       private readonly content=new ContentRegistry()) {}
+
+  bind(scope:string,direct:boolean):ResearchBinding {
+    const tools=this.tools(scope);
+    return {tools,valid:()=>!!tools && (direct || !!tools.search) && (tools.valid?.(direct)??true)};
+  }
 
   get cardAvailable() { return !!this.content.get('card'); }
 
@@ -103,8 +113,9 @@ export class WebAgent {
   }
 
   async run(scope:string,task:ResearchTask,signal:AbortSignal,allowed:()=>boolean,
-      report:(result:SearchLog)=>void, notify?:(progress:WebProgress)=>void):Promise<WebEvidence> {
-    const tools=this.tools(scope);
+      report:(result:SearchLog)=>void, notify?:(progress:WebProgress)=>void,
+      binding=this.bind(scope,!!task.url)):Promise<WebEvidence> {
+    const {tools}=binding;
     const prompt=webQuery.safeParse(task.prompt).data;
     const direct=task.url===undefined?undefined:publicPage.safeParse(task.url).data;
     const pages:WebFetchResult[]=[];
@@ -117,18 +128,18 @@ export class WebAgent {
       return {status,stage,summary,sources:links.map(link=>({...link,site:new URL(link.url).hostname,summary:''}))};
     };
     signal.throwIfAborted();
-    if (!tools || !allowed() || !prompt || (task.url!==undefined && !direct)) return finish('blocked');
+    if (!tools || !allowed() || tools.valid?.(!!direct)===false || !prompt || (task.url!==undefined && !direct)) return finish('blocked');
     this.stats.calls++;
     const taskLimit=webDeadline(signal,240000);
     const {signal:deadline,abort}=taskLimit;
     let idle:NodeJS.Timeout|undefined;
     const check=()=>{
-      if (!allowed()) abort('WEBFETCH_BLOCKED');
+      if (!allowed() || !binding.valid()) abort('WEBFETCH_BLOCKED');
       deadline.throwIfAborted();
     };
     const progress=()=>{
       if (deadline.aborted) return;
-      if (!allowed()) return abort('WEBFETCH_BLOCKED');
+      if (!allowed() || !binding.valid()) return abort('WEBFETCH_BLOCKED');
       clearTimeout(idle);
       idle=setTimeout(()=>abort('WEB_IDLE'),60000);
       notify?.({stage,candidates,attempted,pages:pages.length});
@@ -147,7 +158,8 @@ export class WebAgent {
         if(!tools.search)return finish('failed',undefined,'SEARCH_DISABLED');
         this.stats.searches++;
         progress();
-        const found=await wait(tools.search(prompt,deadline,progress));
+        check();
+        const found=await wait(tools.search(prompt,deadline,progress,check));
         urls=[...new Set(found.flatMap(r=>{
           const url=publicPage.safeParse(r.url).data;
           return url?[url]:[];
@@ -163,6 +175,7 @@ export class WebAgent {
         attempted++;
         progress();
         try {
+          check();
           const page=await wait(tools.fetch(url,deadline));
           if(!page.content.trim())throw new BridgeError('WEBFETCH_EMPTY','Empty page.');
           if (!pages.some(p=>p.url===page.url)) pages.push(page);
@@ -173,7 +186,8 @@ export class WebAgent {
       check();
       stage='summary';
       progress();
-      const summary=(await wait(tools.summarize(prompt,pages,deadline,progress))).trim();
+      check();
+      const summary=(await wait(tools.summarize(prompt,pages,deadline,progress,check))).trim();
       if(!summary)return finish('failed',undefined,'SUMMARY_EMPTY');
       if(summary==='NONE')return finish('empty',undefined,'NO_EVIDENCE');
       return finish(error?'partial':'found',summary,error);

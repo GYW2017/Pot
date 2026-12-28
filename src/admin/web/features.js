@@ -6,7 +6,7 @@ const features={
     tools:['reply_mention'],settings:['timing'],related:['interest','兴趣阈值']},
   images:{name:'图片与绘图',icon:'image',title:'识图、补查与绘图',description:'分别选择图片摘要、原图核对和绘图使用的服务。',
     roles:{vision:'图片摘要',detail:'原图补查',draw:'普通绘图'},tasks:['image','detail'],
-    tools:['inspect_image','draw','reply_sticker'],settings:['drawing','comfy','originals'],related:['draw','绘图授权']},
+    tools:['inspect_image','draw','reply_sticker'],settings:['drawing','originals'],related:['draw','绘图授权']},
   speech:{name:'语音',icon:'mic',title:'语音收发',description:'收到语音时转写为文字。发送语音时由本机合成服务朗读回复。',
     roles:{stt:'转写插件的模型',main:'回复决策'},tasks:['audio'],tools:['reply_voice'],settings:['voice']},
   web:{name:'联网与卡片',icon:'globe',title:'搜索、网页与分享链接',description:'主模型决定何时搜索。联网模型负责查找和归纳。',
@@ -17,7 +17,7 @@ const features={
     roles:{memory:'画像与记忆',rag:'检索排序',compact:'门控压缩',mainCompact:'主回复压缩'},
     tools:['history_exact','history_fuzzy','recall_memory','profile_lookup','profile_read'],settings:['history'],related:['sessions','成员画像']},
   workers:{name:'后台任务',icon:'layers',title:'后台任务与 MCP',description:'主回复只选择任务类型。工具目录、参数和中间结果仅在后台使用。',
-    roles:{task:'任务执行与工具选择'},tools:['delegate_task','task_control']},
+    roles:{task:'任务执行与工具选择'},tools:['delegate_task','task_control'],settings:['background']},
   tasks:{name:'定时任务',icon:'clock',title:'定时任务',description:'群友只能管理本人在当前会话创建的任务。已创建的任务按原计划执行。',
     roles:{main:'任务编排与执行'},tools:['schedule_create','schedule_list','schedule_update','schedule_cancel','schedule_result'],related:['tasks','任务列表']},
 };
@@ -30,15 +30,17 @@ const editors={
   search:['SearXNG','启用后可在工具的执行服务中选择 SearXNG。本机服务需要开启 JSON 输出。',{
     enabled:['启用本机搜索','check'],port,
   }],
-  comfy:['ComfyUI 服务','更改本机服务连接与渲染参数，现有模型和工作流保留。',{
-    port,timeoutSeconds:['超时（秒）',10,3600],baseScale:['起始倍率',0.01,1,0.01],
-    refineScale:['精修倍率',1,2,0.01],refineDenoise:['精修降噪',0,1,0.01],upscale:['放大倍率',1,4,0.01],
-  }],
   originals:['原图存储','存储达到容量后优先淘汰最久未使用的原图。保留时间从入库起算。',{
     maxMiB:['容量（MiB）',32,4096],hours:['最长保留（小时）',1,168],
   }],
   drawing:['绘图队列','等待队列与发起绘图的冷却时间。',{
     maxWaiting:['最大等待数',0,100],cooldownSeconds:['冷却（秒）',0,3600],
+  }],
+  background:['后台并发与接单','普通后台包括查图、查记忆、画像刷新和定时 Agent。外部任务单独调度。自动识图与语音转写共用媒体并发。自动更新不计入委派总数。同一会话的普通和外部任务依次执行。调低上限不会中断已接任务。',{
+    parallel:['普通后台并发',1,8],external:['外部任务并发',1,8],media:['媒体预处理并发',1,4],
+    maxJobs:['委派总上限（含回执和排队）',1,128],maxPerGroup:['每会话委派上限',1,128],
+    maxWaiting:['每类委派最多等待数',0,128],connections:['外部连接总上限',1,64],
+    perService:['每个服务连接上限',1,64],reuseTurns:['复用摘要最多连续任务数',1,128],
   }],
   timing:['消息窗口与重试','更改应用于后续的消息窗口和模型请求。',{
     directWindowMs:['同人补充窗口（毫秒）',0,60000],maxDirectWaitMs:['补充最长等待（毫秒）',1,60000],
@@ -52,8 +54,8 @@ const editors={
   }],
 };
 
-function editor(id,act) {
-  const [title,hint,schema]=editors[id];
+function editor(id,act,definition=editors[id]) {
+  const [title,hint,schema]=definition;
   const form=element('form','','card featureForm');
   const head=element('div','','cardTitle'),status=element('span','','chip end');
   head.append(element('h2',title),status);
@@ -193,7 +195,16 @@ export function featurePage(client,pi,tools,content) {
     $('workerPanel').hidden=active!=='workers';
     if (active==='workers') {
       const rows=data.background??[];
-      $('workerCount').textContent=rows.length+' 项';
+      $('workerCount').textContent=rows.length+' 项委派'+(data.queues ?
+        ' · '+data.queues.connections+' 个外部连接' : '');
+      const queues=data.queues;
+      $('workerLimits').replaceChildren(...(queues ? [['普通后台',queues.ordinary],['外部任务',queues.external],
+        ['自动识图与转写',queues.media]].map(([title,counts])=>{
+        const box=element('div','','taskType');
+        box.append(element('b',title),element('span',counts.running+' / '+counts.limit+' 执行中'),
+          element('small',counts.waiting+' 项等待'));
+        return box;
+      }):[]));
       $('workerRows').replaceChildren(...rows.map(job=>{
         const row=element('div','','featureRole'),copy=element('div','');
         copy.append(element('b',job.name+' · '+job.group),element('small',job.stage+' · 已用 '+
@@ -217,7 +228,13 @@ export function featurePage(client,pi,tools,content) {
     const names=data.toolSettings.names.filter(name=>name.startsWith('task.') ? active==='workers' :
       feature.tools.includes(name)||active==='chat'&&!known.has(name));
     tools.filter(names,active==='chat');
-    for (const [id,update] of forms) update(data.featureSettings,feature.settings?.includes(id));
+    for (const [id,item] of Object.entries(data.featureSettings??{})) {
+      const ui=item.editor;
+      if (ui && !forms.some(([key])=>key===id))
+        forms.push([id,editor(id,client.act,[ui.title,ui.hint,ui.fields])]);
+    }
+    for (const [id,update] of forms) update(data.featureSettings,
+      feature.settings?.includes(id) || data.featureSettings?.[id]?.editor?.section===active);
     const key=JSON.stringify([active,data.agentModels,data.piWeb]);
     if (key===modelKey) return;
     modelKey=key;

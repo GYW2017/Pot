@@ -3,8 +3,8 @@ import { updateConfig } from '../shared/config-store.js';
 import { hash } from '../shared/storage.js';
 import { InputError } from '../shared/errors.js';
 import { manifests } from '../plugin/content/manifests.js';
-import { ContentRegistry } from '../harness/content/registry.js';
-import { cacheHours,contentConfig,defaults,selection,senderSelection,upgradeContent,readContentConfig } from '../harness/content/config.js';
+import { ContentRegistry,openContentRegistry } from '../harness/content/registry.js';
+import { cacheHours,contentConfig,selection,senderSelection,upgradeContent,readContentConfig } from '../harness/content/config.js';
 import type { ContentModels } from '../harness/content/plugin.js';
 
 const descriptors=new Map(manifests.map(item=>[item.id,item]));
@@ -24,12 +24,9 @@ export class ContentSettings {
   readonly registry:ContentRegistry;
   private warning='';
   constructor(private readonly file:string,models:ContentModels) {
-    try { this.registry=new ContentRegistry(models,readContentConfig(file)); }
-    catch {
+    this.registry=openContentRegistry(models,file,()=>{
       this.warning='内容解析配置无效，请检查 content.local.json 后重新载入。';
-      this.registry=new ContentRegistry(models,{...defaults,providers:{},senders:{audio:null,image:null,document:null},
-        resolvers:{image:null,detail:null,document:null,card:null}});
-    }
+    });
   }
   snapshot() {
     const {config,choices,senderChoices}=this.registry;

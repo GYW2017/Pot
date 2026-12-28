@@ -6,6 +6,7 @@ import { references } from './references.js';
 import { translate } from './parser/index.js';
 import { displayName, openid } from './parser/schema.js';
 import type { QQImage } from './images.js';
+import { standardMedia } from './media-policy.js';
 import { encodeContent } from './codec/outgoing.js';
 import { Materials, putMaterial, type MaterialUpload } from './codec/materials.js';
 import { ReplyTargets } from './codec/targets.js';
@@ -296,6 +297,7 @@ export class QQGateway implements OutputAdapter {
     };
     try {
       const {body,materials}=await encodeContent(reply,{
+        media:reply.preparedMedia ?? {audio:standardMedia.send.audio,retryImage:standardMedia.retryImage},
         member,materials:this.materials,signal:abort,put:this.transport.putMaterial ?? putMaterial,
         check:()=>{checkReply();recheck?.();},post,upload:payload=>post(base+'/files',payload,abort),
         rejected:error=>error instanceof QQFailure && error.apiCode===850019,

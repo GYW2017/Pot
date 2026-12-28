@@ -8,6 +8,7 @@
   "maxDirectWaitMs": 9000,
   "maxWaitMs": 15000,
   "scheduling": { "parallelGroups": 4, "maxBatchAgeMs": 60000 },
+  "background": { "parallel": 2, "external": 2, "media": 2, "maxJobs": 8, "maxPerGroup": 3, "maxWaiting": 6, "connections": 8, "perService": 4, "reuseTurns": 16 },
   "profileRefresh": { "hours": 6, "mentionDailyRequests": 8, "retentionDays": 7, "recentDays": 7 },
   "groupArchive": { "retentionDays": 0 },
   "drawing": { "maxWaiting": 5, "cooldownSeconds": 60 },

@@ -13,17 +13,28 @@ const type=z.strictObject({
   reuse:z.boolean().default(false),idleMinutes:z.int().min(1).max(1440).default(15),
   maxSteps:z.int().min(1).max(24).default(8),timeoutMs:z.int().min(1000).max(900000).default(180000),
 });
-const config=z.strictObject({types:z.record(id,type).refine(map=>Object.keys(map).length<=24)});
+const config=z.strictObject({types:z.record(z.string(),z.unknown()).refine(map=>Object.keys(map).length<=24)});
 
 // This runs on local configuration only. Factories validate but must
 // never launch a process, perform discovery or send network requests here.
 export function taskCatalog(raw:unknown,plugins:readonly ServicePlugin[]=services):TaskType[] {
-  return Object.entries(config.parse(raw).types).flatMap(([id,{enabled,options,...item}])=>{
-    if (!enabled) return [];
-    const factory=plugins.find(p=>p.id===item.provider)?.tasks;
-    if (!factory) throw Error('Unknown task provider.');
-    return [{id,...item,source:factory(options)}];
-  });
+  const entries=Object.entries(config.parse(raw).types);
+  const accepted:TaskType[]=[];
+  let invalid=0;
+  for (const [index,[key,input]] of entries.entries()) {
+    try {
+      const {enabled,options,...item}=type.parse(input);
+      if (!enabled) continue;
+      const factory=plugins.find(p=>p.id===item.provider)?.tasks;
+      if (!factory) throw Error('Unknown task provider.');
+      accepted.push({id:id.parse(key),...item,source:factory(options)});
+    } catch {
+      invalid++;
+      console.warn('后台任务类型配置无效，已跳过第 '+(index+1)+' 项。');
+    }
+  }
+  if (invalid && !accepted.length) throw Error('No valid task providers.');
+  return accepted;
 }
 
 export function loadTaskTypes(file:string) {

@@ -1,4 +1,3 @@
-import { taskSession } from '../tasks/agent.js';
 import { IdleCache, hour } from '../../shared/idle-cache.js';
 import { randomUUID } from 'node:crypto';
 import { connectionDelay } from './failures.js';
@@ -163,9 +162,6 @@ export class ModelExecutor {
     options: RunOptions = {},
   ): Promise<T> {
     const { role, signal } = original;
-    if (original.cacheSessionId && role!=='task') {
-      original={...original,cacheSessionId:taskSession(role,original.cacheSessionId)};
-    }
     const bindings = this.current;
     target = bindings.assigned(role, target);
     let retryCause: string | undefined;

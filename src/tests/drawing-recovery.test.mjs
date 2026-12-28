@@ -162,3 +162,34 @@ test('active drawing results survive unrelated jobs and an unsuccessful manual r
   assert.equal(await results.retrieve(person(0),true,async bytes=>assert.deepEqual(bytes,Buffer.of(0))),true);
   assert.equal(await results.retrieve(person(0),true,async()=>assert.fail()),false);
 });
+
+test('draw reclaim checks group, model and last-mile policy without consuming a denied result',async t=>{
+  const cfg=structuredClone(config),models=directRouter(cfg);
+  const drawings=new DrawingQueues(cfg.drawing,{codex:{async generate(){assert.fail('no regeneration');}}});
+  const submitted=[],attempted=[];
+  const host=new Harness(cfg,{models,drawings,output:{async send(r,signal,guard){
+    attempted.push(r.replyToId);
+    if (r.replyToId==='late') cfg.tools.disabled=['draw'];
+    guard();
+    submitted.push(r);
+    return {id:'delivered'};
+  }}});
+  t.after(()=>host.stop());
+  drawings.results.issue(task,'delivery',Error(),png);
+  const claim=async id=>{
+    host.receive({groupId,userId,id,timestamp:Date.now(),text:'/draw result'});
+    await host.flush();
+  };
+  cfg.tools.byGroup[groupId]={deny:['draw']};
+  await claim('room');
+  delete cfg.tools.byGroup[groupId];
+  cfg.tools.byModel[models.mainModelKey]={deny:['draw']};
+  await claim('model');
+  delete cfg.tools.byModel[models.mainModelKey];
+  await claim('late');
+  assert.deepEqual(attempted,['late']);
+  assert.equal(submitted.length,0);
+  cfg.tools.disabled=[];
+  await claim('allowed');
+  assert.deepEqual(submitted.map(r=>r.segments[0].data),[png]);
+});

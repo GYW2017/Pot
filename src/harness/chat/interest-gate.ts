@@ -167,7 +167,7 @@ export class InterestGate {
       if (topics?.length) context.recentTopics=topics;
     }
     const snapshot=snapshotTurn(context,decision,sources);
-    return this.reply({...snapshot,context:{...snapshot.context},access,repeated,last,allowed,suggest,
+    return this.reply({...snapshot,access,repeated,last,allowed,suggest,
       inference:turn.inference,trackReply:message=>interest.delivered(shortId(message.id,groupId))},signal);
   }
 }

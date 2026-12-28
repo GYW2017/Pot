@@ -1,12 +1,12 @@
 import { lstatSync,readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { z } from 'zod';
-import { settings as comfySettings } from '../plugin/comfyui/workflow.js';
 import { configSchema,historyWindows,type Config } from '../harness/contracts.js';
 import { updateConfig } from '../shared/config-store.js';
 import { InputError } from '../shared/errors.js';
 import { hash } from '../shared/storage.js';
-import { services } from '../harness/service-catalog.js';
+import { services,localSearch } from '../harness/service-catalog.js';
+import { taskLimits } from '../harness/tasks/limits.js';
 import { voiceSettings,voiceProtocols } from './local-voice.js';
 
 const port=z.int().min(1).max(65535);
@@ -16,7 +16,6 @@ const speech=z.strictObject({
   model:z.string().trim().max(128),timeoutSeconds:z.int().min(1).max(180),
 });
 const search=z.strictObject({enabled:z.boolean(),port});
-const comfy=comfySettings.pick({port:true,timeoutSeconds:true,baseScale:true,refineScale:true,refineDenoise:true,upscale:true});
 const drawing=configSchema.shape.drawing.unwrap();
 const timing=configSchema.pick({directWindowMs:true,maxDirectWaitMs:true,windowMs:true,maxWaitMs:true,maxBatch:true,
   timeoutMs:true,gateOutputRetries:true,outputRetries:true,connectionRetries:true});
@@ -84,7 +83,7 @@ export class FeatureSettings {
       Object.assign(d,v,active,{profiles});
       voiceSettings.parse(d);
     },()=>reload('voice'));
-    const local=services.find(s=>s.localSearch);
+    const local=localSearch;
     if (local) add('search',join(root,'search.local.json'),search,d=>{
       const service=z.object({port}).nullable().parse(d[local.id]);
       return {enabled:!!service,port:service?.port??port.optional().parse(d.disabledPort)??local.localSearch!.defaultPort};
@@ -93,10 +92,9 @@ export class FeatureSettings {
       if (v.enabled) delete d.disabledPort;
       else d.disabledPort=v.port;
     },()=>reload('search'));
-    add('comfy',join(root,'comfyui.json'),comfy,d=>{
-      const {models,modelsDir,...settings}=comfySettings.parse(d);
-      return settings;
-    },(d,v)=>Object.assign(d,v));
+
+    add('background',harness,taskLimits,d=>taskLimits.parse(d.background??{}),
+      (d,v)=>{d.background=v;},v=>Object.assign(config.background,v));
     add('drawing',harness,drawing,d=>configSchema.shape.drawing.parse(d.drawing),
       (d,v)=>{d.drawing=v;},v=>Object.assign(config.drawing,v));
     add('timing',harness,timing,d=>timing.strip().parse(d),
@@ -115,6 +113,13 @@ export class FeatureSettings {
       const {maxMiB,hours}=configSchema.shape.imageCache.parse(d.imageCache);
       return {maxMiB,hours};
     },(d,v)=>{d.imageCache=v;});
+    for (const {settings} of services) {
+      if (!settings) continue;
+      const {key,file,schema,project,editor}=settings;
+      if (this.editors.has(key)) throw Error('Duplicate service editor.');
+      add(key,join(root,file),schema,project,(d,v)=>Object.assign(d,v));
+      this.editors.get(key)!.view.editor=editor;
+    }
   }
 
   snapshot() { return Object.fromEntries([...this.editors].map(([name,item])=>[name,item.view])); }

@@ -38,10 +38,7 @@ export function initLocalConfig(folder: string) {
   createMissing(resolve(folder,'task-agents.local.json'),{types:{}});
   createMissing(resolve(folder,'search.local.json'), Object.fromEntries(services.filter(s=>s.localSearch).map(s=>[s.id,null])));
   createMissing(resolve(folder, 'qq-network.json'), { proxy: 'direct' });
-  createMissing(resolve(folder, 'comfyui.json'), {
-    port: 8188, timeoutSeconds: 600, baseScale: 1, refineScale: 1.25,
-    refineDenoise: 0.3, upscale: 1.5, models: {},
-  });
+  for (const {settings} of services) if (settings) createMissing(resolve(folder,settings.file),settings.defaults);
 }
 
 const manifest=personaSchema.omit({persona:true}).extend({

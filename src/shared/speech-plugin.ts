@@ -1,4 +1,4 @@
-import type { ModelTarget } from '../harness/contracts.js';
+import type { ModelTarget } from './model-contract.js';
 
 // Public, credential-free contract. A bridge adapter owns its wire format.
 // Only the isolated Pi subprocess can authenticate and perform the request.

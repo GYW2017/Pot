@@ -33,5 +33,9 @@ jobs:
         env:
           POT_TEST_CPP: '1'
         run: npm --prefix config test
+      - name: Check module boundaries and upgrade builds
+        run: |
+          node --experimental-vm-modules src/ci/check-imports.mjs
+          node src/ci/check-upgrade.mjs
       - name: Verify PDF and DOCX extraction from an unpacked Lite installation
-        run: npm --prefix config run pack:lite && node src/ci/check-lite.mjs
+        run: node src/ci/check-lite.mjs

@@ -309,6 +309,9 @@ test('Astra declares only current tools after the same stable history on the rea
   }
   assert.equal(session.main.prefixResets,0);
   assert.equal(session.main.prefixToolChanges,2);
+  assert.equal(session.main.prefixHeadChanges,0);
+  assert.equal(session.main.prefixTailChanges,2);
+  assert.equal(session.main.prefixFirst,1);
   assert.equal(session.main.cacheRead,0,'matching local blocks is not a remote cache hit');
 });
 

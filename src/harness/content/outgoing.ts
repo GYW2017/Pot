@@ -8,10 +8,13 @@ import type { Senders } from './plugin.js';
 // permissions, credentials and the actual post stay with the transport.
 export async function prepareDelivery(registry:ContentRegistry,reply:Reply,signal:AbortSignal,check:()=>void) {
   const parts:Segment[]=[];
+  const retryImage=registry.retryImage;
   const selected=new Map<keyof Senders,unknown>();
   const guard=()=>{
     signal.throwIfAborted();
     check();
+    if (selected.has('image') && retryImage!==registry.retryImage)
+      throw new BridgeError('QQ_DENIED','Image compatibility encoder changed.');
     for (const [kind,encoder] of selected) if (!encoder || registry.sender(kind)!==encoder)
       throw new BridgeError('QQ_DENIED','Outgoing media disabled or changed.');
   };
@@ -32,5 +35,5 @@ export async function prepareDelivery(registry:ContentRegistry,reply:Reply,signa
     if (!Buffer.isBuffer(data) || !data.length) throw new BridgeError('QQ_MEDIA','Empty outgoing media.');
     parts.push({...segment,data});
   }
-  return {reply:{...reply,segments:parts},guard};
+  return {reply:{...reply,segments:parts,preparedMedia:{retryImage:selected.has('image') ? retryImage : undefined}},guard};
 }

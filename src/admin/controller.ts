@@ -138,6 +138,7 @@ export class Controller {
         );
       else events.changed();
     });
+    this.schedules.configure(config.background.parallel);
     this.research = new Research(events, models, webAgent, web);
     const taskTypes=configFile ? loadTaskTypes(join(dirname(configFile),'task-agents.local.json')) : [];
     this.chat = new ChatSession({
@@ -197,7 +198,7 @@ export class Controller {
           events.record('log','system','已取消后台任务。');
         },
         ...this.stickers.actions,
-        ...(features && {'feature-settings':(body:unknown)=>{features.save(body);events.changed();}}),
+        ...(features && {'feature-settings':(body:unknown)=>{features.save(body);this.chat.updateLimits();events.changed();}}),
         ...(content && {
           'content-senders':(body:unknown)=>{content.senders(body);events.changed();},
           'content-options':(body:unknown)=>{content.options(body);events.changed();},

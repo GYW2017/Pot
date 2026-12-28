@@ -105,7 +105,7 @@ export class SessionMedia {
       this.quotes.remember(reply.groupId, receipt.reference, receipt.id, reply.replyToId, digest);
   }
 
-  async inspect(current: Message, plan: ImagePlan, signal: AbortSignal): Promise<Detail | undefined> {
+  async inspect(current: Message, plan: ImagePlan, signal: AbortSignal,sessionScope?:string): Promise<Detail | undefined> {
     const title = '原图补查 · ' + gateLabel(current.groupId) + ' · ';
     if (plan.action === 'skip') {
       this.events.record('live', 'note', title + '门控未请求补查');
@@ -119,7 +119,7 @@ export class SessionMedia {
       result = await this.images!.detail(current, plan, signal, (method, count) => {
         via =
           source + '图 ' + indices + ' · ' + (method === 'cache' ? '复用结果' : '解析器核对 ' + count + ' 张');
-      });
+      },sessionScope);
     } else {
       const reasons = {
         clarify: { status: 'ambiguous', basis: '门控无法确定目标，请指明图片。' },

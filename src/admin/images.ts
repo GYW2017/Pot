@@ -367,7 +367,7 @@ export class ImageCache {
   }
 
   async detail(current:Message, plan:Extract<ImagePlan,{action:'inspect'}>,signal:AbortSignal,
-      report:(via:'cache'|'model',count:number)=>void):Promise<Detail> {
+      report:(via:'cache'|'model',count:number)=>void,sessionScope?:string):Promise<Detail> {
     const resolver=this.content.get('detail');
     if (!resolver) return {status:'unavailable',basis:'当前不支持原图补查。'};
     const missing:Finding={status:'missing',basis:'无法在当前会话定位原图，请重新引用或发送图片。'};
@@ -402,7 +402,7 @@ export class ImageCache {
         const scope=recognitionScope(current.groupId);
         if (!resolver.ready()) throw Error('Detail unavailable.');
         const images=digests.map(digest=>({digest,read:async()=>(await this.read(digest)).bytes}));
-        results=await resolver.inspect(images,query,signal,scope);
+        results=await resolver.inspect(images,query,signal,sessionScope??scope);
         signal.throwIfAborted();
         if (this.closed || results.length!==digests.length ||
             digests.some(d=>(this.items.get(d)?.created ?? -Infinity)+this.lifetime<=Date.now()))

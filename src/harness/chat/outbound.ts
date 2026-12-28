@@ -33,7 +33,7 @@ async function review(ports:Ports, text:string, signal:AbortSignal, document:boo
 // repeat, timers and the transcript used by QQ's voice-to-text fallback.
 export function reviewedOutput(policy:ToolPolicy, ports:Ports):OutputAdapter {
   return {
-    async send(reply,signal,beforeDelivery) {
+    async send(reply,signal,beforeDelivery,commit) {
       signal.throwIfAborted();
       const text=policy.outboundReview ? outgoingText(reply.segments) : '';
       if (text.trim()) {
@@ -51,11 +51,8 @@ export function reviewedOutput(policy:ToolPolicy, ports:Ports):OutputAdapter {
         }
       }
       beforeDelivery?.();
-      // Live chat guards can run again after uploads. A scheduled commit
-      // callback must only run once, even if a custom tool supplies media.
-      const recheck=!!beforeDelivery && !!reply.sourceIds?.length && reply.segments.some(
-        s=>s.type==='mention' || (s.type==='image' && s.sticker));
-      return ports.output.send(reply,signal,recheck ? beforeDelivery : undefined);
+      commit?.();
+      return ports.output.send(reply,signal,beforeDelivery);
     },
   };
 }

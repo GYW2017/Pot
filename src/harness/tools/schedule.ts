@@ -37,8 +37,10 @@ export function registerSchedule(tools:MainToolRegistry) {
         if (!context.scheduleEnabled || !host.schedule || !actionSource(sender) ||
             sender.userId!==last.userId || sender.id!==host.sourceIds[tool.source])
           throw new BridgeError('CAPABILITY_DENIED','Invalid schedule source.');
-        const text=await host.schedule(sender,tool,context,host.history,ctx.signal,ctx.allowed);
-        await host.send([{type:'text',text}],ctx.signal,undefined,sender.id);
+        const text=await host.schedule(sender,tool,context,host.history,ctx.signal,host.active);
+        await host.send([{type:'text',text}],ctx.signal,undefined,sender.id,()=>{
+          if (!host.active()) throw new BridgeError('QQ_DENIED','Schedule access revoked.');
+        });
         return {kind:'handled',outcome:'replied'};
       },
     });

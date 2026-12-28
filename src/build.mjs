@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { copyFileSync, cpSync, readdirSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, cpSync, readdirSync, renameSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 process.chdir(fileURLToPath(new URL('../', import.meta.url)));
@@ -74,12 +74,32 @@ contentCatalog('vision-adapters','bridge','visionAdapters','VisionAdapter','../.
 contentCatalog('vision-catalog','vision','visionFactories','VisionFactory','../../harness/models/vision.js');
 contentCatalog('speech-catalog','speech','speechAdapters','SpeechAdapter','../../shared/speech-plugin.js');
 copyFileSync('config/tsconfig.json', stage + '/tsconfig.json');
-run(process.execPath, [stage + '/node_modules/typescript/bin/tsc', '-p', stage, ...(check ? ['--noEmit'] : [])]);
+const compiled=stage+'/compiled';
+if (!check) rmSync(compiled,{recursive:true,force:true});
+run(process.execPath, [stage + '/node_modules/typescript/bin/tsc', '-p', stage, ...(check ? ['--noEmit'] : ['--outDir',compiled])]);
 if (!check) {
+  cpSync('src/admin/web', compiled + '/admin/web', { recursive: true });
+  cpSync('src/bridge/web', compiled + '/bridge/web', { recursive: true });
+  copyFileSync('src/bridge/check-deepseek.mjs', compiled + '/bridge/check-deepseek.mjs');
   prepare(output, false);
+  // Replace generated directories only after successful compilation. Never
+  // merge removed workers, plugin entrypoints or web assets into a new build.
+  const backup=stage+'/previous';
+  rmSync(backup,{recursive:true,force:true});
+  mkdirSync(backup);
+  const moved=[];
+  const move=(from,to)=>{ renameSync(from,to); moved.push([from,to]); };
+  try {
+    for (const name of ['bridge','harness','admin','network','shared','plugin']) {
+      const target=output+'/'+name;
+      if (existsSync(target)) move(target,backup+'/'+name);
+      move(compiled+'/'+name,target);
+    }
+  } catch (error) {
+    for (const [from,to] of moved.reverse()) renameSync(to,from);
+    throw error;
+  }
+  rmSync(backup,{recursive:true,force:true});
   const { initLocalConfig } = await import('../bin/harness/config.js');
   initLocalConfig('config');
-  cpSync('src/admin/web', output + '/admin/web', { recursive: true });
-  cpSync('src/bridge/web', output + '/bridge/web', { recursive: true });
-  copyFileSync('src/bridge/check-deepseek.mjs', output + '/bridge/check-deepseek.mjs');
 }

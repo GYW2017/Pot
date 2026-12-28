@@ -10,7 +10,7 @@ import type { ScheduleTool } from '../timing.js';
 import type { ResearchTask, WebAgent } from '../web.js';
 import { invalidTool, type ToolOutcome, type ToolRegistry } from '../tools.js';
 
-type Send = (segments:Segment[], signal:AbortSignal, sequence?:1|2, replyToId?:string,beforeDelivery?:()=>void)=>Promise<void>;
+type Send = (segments:Segment[], signal:AbortSignal, sequence?:1|2, replyToId?:string,beforeDelivery?:()=>void,commit?:()=>void)=>Promise<void>;
 interface ToolTurn {
   context:TurnData;
   last:Message;
@@ -41,9 +41,8 @@ export type LookupRequest={
 
 export type ChatHost = LookupHost & {
   phase:'initial';
-  agents:import('../tasks/agent.js').TaskAgents;
-  records:readonly import('../tasks/ledger.js').Ticket[];
-  jobs:Delegations;
+  prepareTask:(type:string)=>{valid:()=>boolean};
+  controlTask:(index:number,action:'cancel'|'result')=>ToolOutcome;
   sourceIds:string[];
   history:GateHistory;
   live:GateHistory;

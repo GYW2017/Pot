@@ -22,6 +22,7 @@ export interface DrawingProviders {
   codex?:DrawingProvider;
   endpoints?:ReadonlyMap<string,DrawingProvider>;
   memory?:DrawingMemory;
+  help?:string;
 }
 type LaneName='regular'|'named';
 type Job={
@@ -30,7 +31,7 @@ type Job={
   controller:AbortController;
   finish:(image:Buffer|undefined,signal:AbortSignal)=>Promise<void>;
   loadReference?:(signal:AbortSignal)=>Promise<Buffer|undefined>;
-  run?:(signal:AbortSignal,render:(signal:AbortSignal)=>Promise<void>)=>Promise<void>;
+  run?:(signal:AbortSignal,render:(signal:AbortSignal,session?:string)=>Promise<void>)=>Promise<void>;
   acknowledged:boolean;
   provider:DrawingProvider;
 };
@@ -128,6 +129,7 @@ export class DrawingQueues {
     return this.catalog.ids().filter(id=>!!this.availableProvider(id));
   }
   get endpoints(){return [...this.named.keys()];}
+  get help(){return this.providers.help;}
   get configured(){return !!(this.catalog.resolve(this.defaultId) || this.named.size);}
 
   snapshot() {
@@ -187,7 +189,7 @@ export class DrawingQueues {
     if(this.paused || (lane===this.lanes.named && this.maintenance))return;
     const job=lane.queue[0];
     if(lane.worker || !job?.acknowledged)return;
-    const render=(signal:AbortSignal)=>this.render(job,signal);
+    const render=(signal:AbortSignal,session?:string)=>this.render(job,signal,session);
     const work=job.run ? job.run(job.controller.signal,render) : render(job.controller.signal);
     lane.worker=work.catch(error=>{
       if (!job.controller.signal.aborted && job.active()) this.results.issue(job.request,'render',error);
@@ -201,7 +203,7 @@ export class DrawingQueues {
     this.changed();
   }
 
-  private async render(job:Job,signal:AbortSignal) {
+  private async render(job:Job,signal:AbortSignal,session?:string) {
     let image:Buffer|undefined;
     let stage: DrawingIssue['stage'] = 'render';
     try {
@@ -216,7 +218,7 @@ export class DrawingQueues {
         if (!job.request.referenceImage) throw new BridgeError('DRAW_NO_IMAGE', 'Missing drawing reference.');
       }
       stage = 'render';
-      const data=await provider.generate(job.request,signal);
+      const data=await provider.generate(job.request,signal,session);
       if (!Buffer.isBuffer(data) || !['image/png','image/jpeg'].includes(imageType(data)??'')) {
         throw new BridgeError('DRAW_FORMAT', 'Invalid generated image.');
       }

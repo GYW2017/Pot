@@ -320,12 +320,19 @@ export class ScheduledTasks {
     }
   }
 
+  private parallel=maxBackgroundRequests;
+  configure(parallel:number) {
+    if (this.parallel===parallel) return;
+    this.parallel=parallel;
+    this.arm();
+  }
+
   private canStart(row:Row) {
-    if(this.running.size>=4 || this.pendingRecall.has(row.scope) || !this.targets.has(row.scope) || this.running.has(row.id))return false;
+    if(this.running.size>=this.parallel+2 || this.pendingRecall.has(row.scope) || !this.targets.has(row.scope) || this.running.has(row.id))return false;
     if(row.kind==='reminder')return true;
     // Leave room for clock-only reminders while long searches are in progress.
     const agents=[...this.running.values()].filter(w=>w.kind==='agent');
-    return agents.length<maxBackgroundRequests && agents.every(w=>w.scope!==row.scope);
+    return agents.length<this.parallel && agents.every(w=>w.scope!==row.scope);
   }
 
   private pending(){
@@ -346,7 +353,7 @@ export class ScheduledTasks {
   private arm(){
     clearTimeout(this.timer);
     if(this.paused)return;
-    if(this.running.size>=4)return;
+    if(this.running.size>=this.parallel+2)return;
     try{
       const next=this.pending()[0]?.due;
       if(this.warning && this.runner && this.targets.size) {
@@ -365,7 +372,7 @@ export class ScheduledTasks {
     try{
       const now=Date.now();
       for(const item of this.pending()){
-        if(!this.runner || this.running.size>=4 || item.due!>now)break;
+        if(!this.runner || this.running.size>=this.parallel+2 || item.due!>now)break;
         if(!this.canStart(item))continue;
         const db=this.open();
         const row=db.prepare('SELECT * FROM jobs WHERE id=? AND due=?').get(item.id,item.due) as unknown as Row|undefined;

@@ -126,7 +126,7 @@ test('an external catalog can be replaced without changing the Main tool. Large 
     offers.push(r.tools?.map(s=>s.name));
     return offers.length===1 ? tool('select_tools',{names:['op_35']}) :
       offers.length===2 ? tool('op_35',{q:'x'}) : {text:'done'};
-  }},'id',{goal:'query',type:type.id,original:'request'},undefined,entries,2,AbortSignal.timeout(1000),()=>{},()=>{});
+  }},'id',{goal:'query',type:type.id,original:'request'},undefined,entries,1,AbortSignal.timeout(1000),()=>{},()=>{});
   assert.equal(result,'done');
   assert.deepEqual(offers,[['select_tools'],['select_tools','op_35'],undefined]);
 });
@@ -266,13 +266,23 @@ test('an expired QQ result goes proactive once, persists only encrypted fallback
 });
 
 test('per-tool reuse can turn off the existing WebFetch session without affecting Main',async t=>{
-  const config=cfg(),requests=[];
-  const models=new ModelRouter(config,'deepseek',{deepseek:{async complete(req){
-    if (req.role==='interest') return gate(true,'直接请求',false,10);
-    requests.push(req.cacheSessionId);
-    return JSON.parse(req.content).web?answer('ok'):tool('web_research',{prompt:'node docs'});
-  }}});
-  const host=new Harness(config,{models,research:async()=>({status:'empty',sources:[]}),output:{async send(){}}});
+  const {Research}=await import('../../bin/admin/session/research.js');
+  const {WebAgent}=await import('../../bin/harness/web.js');
+  const config=cfg(),requests=[],summaries=[];
+  let searches=0,fetches=0;
+  const url='https://example.org/guide';
+  const models=new ModelRouter(config,'deepseek',{deepseek:{
+    async search(){searches++;return [{url,title:'guide'}];},
+    async webFetch(){fetches++;return {url,title:'guide',content:'verified text',truncated:false};},
+    async complete(req){
+      if (req.role==='interest') return gate(true,'直接请求',false,10);
+      if (req.role==='web') {summaries.push(req.cacheSessionId);return {text:'summary [1]'};}
+      requests.push(req.cacheSessionId);
+      return JSON.parse(req.content).web?answer('ok'):tool('web_research',{prompt:'node docs'});
+    }}});
+  const agent=new WebAgent(scope=>models.researchTools(scope));
+  const web=new Research({record(){}},models,agent);
+  const host=new Harness(config,{models,...web.forSession(true,()=>true),output:{async send(){}}});
   t.after(()=>host.stop());
   for (let i=0;i<4;i++) {
     if (i===2) config.tools.reuse.web_research=false;
@@ -281,7 +291,10 @@ test('per-tool reuse can turn off the existing WebFetch session without affectin
   assert.equal(requests.length,8);
   assert.equal(new Set([requests[0],requests[2],requests[4],requests[6]]).size,1);
   assert.equal(requests[1],requests[3]);
-  assert.notEqual(requests[5],requests[7]);
+  assert.equal(requests[5],requests[7]);
+  assert.deepEqual([searches,fetches,summaries.length],[4,4,4]);
+  assert.equal(summaries[0],summaries[1]);
+  assert.notEqual(summaries[2],summaries[3]);
 });
 
 test('local configuration stays out of the control snapshot and tool reuse survives reload',async t=>{
@@ -328,4 +341,20 @@ test('interrupted work is not replayed, revocation removes dependent results and
       calls++;return {data:'ok'};
     }}],4,AbortSignal.timeout(1000),()=>{},()=>{}),{code:'TASK_REPEAT'});
   assert.equal(calls,1);
+});
+
+test('MCP ignores stale discovery, isolates a malformed schema and redacts tool errors over real stdio',async t=>{
+  const {raw}=local(t);
+  raw.types.weather.options.connection.args.push('revision');
+  const [type]=taskCatalog(raw);
+  const signal=AbortSignal.timeout(6000);
+  const conn=await type.source.open(signal);
+  t.after(()=>conn.close());
+  await assert.rejects(conn.discover(signal),{code:'TOOL_POLICY_CHANGED'});
+  const fresh=await conn.discover(signal);
+  assert.deepEqual(fresh.map(tool=>tool.spec.name),['op_0']);
+  const result=await fresh[0].invoke({q:'first'},signal,()=>{});
+  assert.equal(result.isError,true);
+  assert.match(result.data,/invalid request/);
+  assert.doesNotMatch(result.data,/example|private/);
 });

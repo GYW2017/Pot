@@ -176,9 +176,9 @@ test('QQ retries only explicit image format rejections before delivery and prese
     allowReply:()=>allowed,imageRejected:(...args)=>issues.push(args),
   });
   t.after(()=>gateway.close());
-  const send=(scenario,data)=>{
+  const send=(scenario,data,preparedMedia)=>{
     mode=scenario; allowed=true; uploads.length=sent.length=0;
-    return gateway.send({groupId:'qq:123:group:G',replyToId:'a',sourceIds:['a'],reference:'ref-A',
+    return gateway.send({preparedMedia,groupId:'qq:123:group:G',replyToId:'a',sourceIds:['a'],reference:'ref-A',
       segments:[{type:'text',text:'配文'},{type:'image',sticker:{digest:'0'.repeat(64)},data}]},AbortSignal.timeout(5000));
   };
   for (const [data,format,pages] of [[still,'png',1],[motion,'gif',2]]){
@@ -195,6 +195,13 @@ test('QQ retries only explicit image format rejections before delivery and prese
       message_reference:{message_id:'ref-A'}}]);
     assert.deepEqual(issues.at(-1),['qq:123:group:G','image/webp','image/'+format]);
   }
+  await assert.rejects(send('once',still,{}),{code:'QQ_UPLOAD_850019'});
+  assert.deepEqual([uploads.length,sent.length],[1,0]);
+  let conversions=0;
+  const alternate=await sharp(still).png().toBuffer();
+  await send('once',still,{retryImage:async()=>{conversions++;return alternate;}});
+  assert.equal(conversions,1);
+  assert.deepEqual(Buffer.from(uploads[1].file_data,'base64'),alternate);
   for(const [scenario,code,files,messages] of [['message','QQ_SEND_850019',1,1],['other','QQ_SEND_850031',1,0],
     ['denied','QQ_DENIED',1,0],['always','QQ_UPLOAD_850019',2,0]]){
     await assert.rejects(send(scenario,still),{code});

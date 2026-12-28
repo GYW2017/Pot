@@ -1,8 +1,9 @@
+import { taskLimits } from './tasks/limits.js';
 import { z } from 'zod';
 import { repeatSettings } from './repeat-settings.js';
 import { localInterest, thresholds } from './interest-policy.js';
 import { toolPolicy } from './tool-policy.js';
-import { maxParallelRequests, modelSchema } from '../shared/model-contract.js';
+import { maxParallelRequests, target } from '../shared/model-contract.js';
 import { mediaMaxHours } from '../shared/media.js';
 import { type TokenUsage } from '../shared/errors.js';
 import { type WebFetchTask, type WebFetchResult, type WebLink, type WebResult } from '../shared/web-contract.js';
@@ -13,9 +14,6 @@ export type { EmbeddedMessage, AssetRef, Message, Segment, Reply, Delivery, Outp
 
 export type Trigger = 'command' | 'direct' | 'batch' | 'memory';
 
-const target = modelSchema.extend({
-  reasoning: modelSchema.shape.reasoning.unwrap(),
-});
 const routes = z.strictObject({ main: target, interest: target, rag: target, memory: target });
 export type Role = keyof z.infer<typeof routes>;
 export type ModelTarget = z.infer<typeof target>;
@@ -57,6 +55,7 @@ export const historyWindows = z.strictObject({
 export const configSchema = personaSchema.extend({
   botId: id,
   tools: toolPolicy,
+  background:taskLimits.prefault({}),
   repeat: repeatSettings,
   windowMs: z.int().min(1).max(60000), maxBatch: z.int().min(1).max(64),
   directWindowMs: z.int().min(0).max(60000).default(3000),
@@ -128,7 +127,7 @@ export interface ModelResult {
   // Local comparison only. The provider's reported cache reads remain authoritative.
   historyPrefix?: {
     blocks:number; matched?:number; settingsChanged?:boolean;
-    toolsChanged?:boolean; instructionsChanged?:boolean; tailTools?:boolean;
+    toolPlacement?:'head'|'tail'; toolsChanged?:boolean; instructionsChanged?:boolean; tailTools?:boolean;
   };
   sources?: WebLink[];
   samples?: number;

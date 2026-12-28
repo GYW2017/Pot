@@ -19,7 +19,8 @@ export class Research {
   forSession(
     chatEnabled: boolean,
     canReply: (group: string) => boolean,
-  ): Pick<HarnessPorts, 'web' | 'cardAvailable' | 'readCard' | 'research' | 'researchInChat' | 'researchAvailable'> {
+  ): Pick<HarnessPorts, 'web' | 'bindResearch' | 'cardAvailable' | 'readCard' | 'research' | 'researchInChat' | 'researchAvailable'> {
+    const agent=this.webAgent;
     return {
       researchInChat: chatEnabled,
       cardAvailable:()=>this.webAgent?.cardAvailable!==false,
@@ -33,9 +34,10 @@ export class Research {
             '',undefined,undefined,{search});
         });
       } : undefined,
+      bindResearch:agent?.bind ? (scope,direct)=>agent.bind(scope,direct) : undefined,
       researchAvailable:direct=>!!this.webAgent && this.webAgent.available(direct),
       research: this.webAgent
-        ? (group, task, signal, progress) => {
+        ? (group, task, signal, progress, binding) => {
             const allowed = () => !signal.aborted && canReply(group);
             return this.webAgent!.run(
               group,
@@ -64,7 +66,7 @@ export class Research {
                   { search },
                 );
               },
-              progress,
+              progress,binding,
             );
           }
         : undefined,

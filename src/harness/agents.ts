@@ -3,7 +3,7 @@ import { fitAmbient } from './chat/ambient.js';
 import { channelFor } from '../shared/channel.js';
 import { BridgeError } from '../shared/errors.js';
 import { today } from './web.js';
-import { shortId } from './gate-history.js';
+import { shortId,type GateHistory } from './gate-history.js';
 import { beijing } from './timing.js';
 import type { Config, Evidence, Message, Role } from './contracts.js';
 import type { TurnData } from './turn-data.js';
@@ -14,6 +14,8 @@ import { systemPrompt } from './models/prompts.js';
 export { answerSchema, decisionSchema, structured } from './models/output.js';
 
 export interface ContextInput extends TurnData {
+  retrievalScope?:string;
+  capture?:(content:string,history?:GateHistory)=>void;
   tools?: import('./main-tools.js').MainToolRegistry;
 }
 

@@ -45,10 +45,11 @@ export class Harness {
   ) {
     ports = {...ports,output:reviewedOutput(config.tools,ports)};
     this.conversations = new Conversations(config.botId, ports);
-    this.agents=new TaskAgents(config.tools,ports.models,ports.taskTypes??[],(ports.tools??mainTools).agentDefaults());
-    this.delegations = new Delegations(ports.onTask,ports.onProgress,this.agents,ports.ledger);
+    this.agents=new TaskAgents(config.tools,ports.models,ports.taskTypes??[],(ports.tools??mainTools).agentDefaults(),config.background);
+    this.delegations = new Delegations(ports.onTask,ports.onProgress,this.agents,ports.ledger,config.background);
     this.drawings = ports.drawings ?? new DrawingQueues(config.drawing, ports.draw);
     this.images = new ImagePreparation(this.conversations, ports.onTask);
+    this.images.scheduler.configure(config.background.media);
     this.timers = new ScheduledReplies(ports, this.background, this.conversations,this.agents);
     const drawing = new DrawingHandler(config, ports, this.drawings, this.conversations, this.images,this.agents);
     this.commands = new CommandHandler(ports, drawing, this.delegations,
@@ -70,6 +71,18 @@ export class Harness {
     );
     this.batches = new MessageBatches(config, ports, this.conversations, this.images,
       (turn,signal)=>gate.run(turn,signal));
+  }
+
+  updateLimits() {
+    const {parallel,external,media}=this.config.background;
+    this.agents.resize();
+    this.background.configure(parallel,external);
+    this.images.scheduler.configure(media);
+  }
+
+  queueStatus() {
+    return {accepted:this.delegations.accepted,connections:this.agents.connections,ordinary:this.background.occupancy(),
+      external:this.background.occupancy(true),media:this.images.scheduler.occupancy()};
   }
 
   get messages() {

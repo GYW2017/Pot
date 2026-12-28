@@ -45,19 +45,26 @@ export function toolProviders(root:string, config:Config, router:ModelRouter, en
   const webAgent=enableSearch ? new WebAgent(scope=>{
     const tools=router.researchTools(scope);
     if (!tools) return;
-    const search:Search|undefined=sources.get(selectedSearch())?.(tools);
-    return {...tools,search};
+    const id=selectedSearch();
+    const resolve=sources.get(id);
+    const search:Search|undefined=resolve?.(tools);
+    const valid=(direct:boolean)=>(tools.valid?.(direct)??true) &&
+      (direct || (id===selectedSearch() && resolve===sources.get(id)));
+    return {...tools,search,valid};
   },searchIds,direct=>direct ? !!router.researchTools('availability')?.fetch
     : searchIds().includes(selectedSearch()),content) : undefined;
 
   const providers=new Providers<DrawingProvider>();
   const named=new Map<string,string>();
+  const help:string[]=[];
   let memory:DrawingProviders['memory'];
   for (const {id,draw} of services) {
     if (!draw) continue;
     const bundle=draw(root,router);
     if (bundle.create) providers.register(id,bundle.create);
+    if (bundle.memory && memory) throw Error('Ambiguous drawing memory manager.');
     if (bundle.memory) memory=bundle.memory;
+    if (bundle.help) help.push(bundle.help([...(bundle.endpoints?.keys()??[])]));
     for (const [model,provider] of bundle.endpoints??[]) {
       const key=id+'.'+model;
       if (named.has(model)) throw Error('Duplicate named drawing endpoint.');
@@ -65,6 +72,6 @@ export function toolProviders(root:string, config:Config, router:ModelRouter, en
       named.set(model,key);
     }
   }
-  const drawings:DrawingProviders={providers,named,memory,get defaultId(){return config.tools.providers.draw??defaultDraw;}};
+  const drawings:DrawingProviders={providers,named,memory,help:help.join(''),get defaultId(){return config.tools.providers.draw??defaultDraw;}};
   return {voice,webAgent,drawings,reload};
 }

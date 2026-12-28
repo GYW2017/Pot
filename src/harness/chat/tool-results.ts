@@ -1,5 +1,6 @@
 import { inlineText } from '../../shared/reply-content.js';
 import { BridgeError } from '../../shared/errors.js';
+import type { TaskExecution } from '../tasks/api.js';
 import type { ContextInput } from '../agents.js';
 import type { Segment } from '../contracts.js';
 import type { Progress } from '../delegations.js';
@@ -20,21 +21,24 @@ export async function backgroundTool(
   allowed: () => boolean, host: ToolHost, progress: Progress = () => {},
   agents?:import('../tasks/agent.js').TaskAgents,
 ): Promise<PreparedReply | undefined> {
-  const run=(abort:AbortSignal)=>executeInWorker(tool,context,abort,allowed,host,progress);
+  const run=(abort:AbortSignal,execution?:TaskExecution)=>executeInWorker(tool,context,abort,allowed,host,progress,execution);
   if (agents && !context.scheduled) return agents.run(tool.name,context.triggers.at(-1)!,signal,run);
   return run(signal);
 }
 
 async function executeInWorker(
   tool:Invocation<ToolHost>,context:ContextInput,signal:AbortSignal,
-  allowed:()=>boolean,host:ToolHost,progress:Progress,
+  allowed:()=>boolean,host:ToolHost,progress:Progress,execution?:TaskExecution,
 ):Promise<PreparedReply|undefined> {
   const result=await tool.invoke({
     groupId:context.triggers[0]!.groupId,triggers:context.triggers,signal,allowed,host,
   });
   switch (result.kind) {
     case 'deliver': return result;
-    case 'defer': return {segments:await result.run(signal,progress)};
+    case 'defer': return {segments:await result.run(signal,progress,execution),beforeDelivery:()=>{
+      if (!allowed() || !tool.active() || result.valid?.()===false)
+        throw new BridgeError('QQ_DENIED','Background result revoked.');
+    }};
     case 'feedback': setFeedback(context,tool.name,result.data); return;
     case 'handled':
       if (result.outcome==='observed' && context.web) return;

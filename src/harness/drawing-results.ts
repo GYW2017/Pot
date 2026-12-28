@@ -65,7 +65,7 @@ export class DrawingResults {
     this.prune();
   }
 
-  async retrieve(request: Owner, registered: boolean, send: (image: Buffer) => Promise<void>) {
+  async retrieve(request: Owner, registered: boolean, send: (image: Buffer,named:boolean) => Promise<void>) {
     this.prune();
     const key = owner(request);
     const entry = this.entries.find(e => e.owner === key && (!e.named || registered));
@@ -73,7 +73,7 @@ export class DrawingResults {
     entry.lastUsed=Date.now();
     this.prune();
     try {
-      await send(entry.image);
+      await send(entry.image,entry.named);
     } catch (err) {
       this.report({ stage:'retrieve', groupId:request.groupId, id:entry.id, retained:this.entries.includes(entry),
         code:err instanceof BridgeError && known.test(err.code) ? err.code : 'DRAW_FAILED' });

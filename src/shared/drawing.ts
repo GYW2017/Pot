@@ -14,7 +14,7 @@ export interface DrawingProvider {
   prepare?(value:string, signal:AbortSignal,withReference?:boolean):Promise<{
     size:{width:number;height:number};prompt:string;referenceMode?:DrawingRequest['referenceMode'];
   }|{error:string}>;
-  generate(request:DrawingRequest,signal:AbortSignal):Promise<Buffer>;
+  generate(request:DrawingRequest,signal:AbortSignal,session?:string):Promise<Buffer>;
 }
 export type MemoryReport={
   mode:'vram'|'all';status:'done'|'busy'|'failed';time:number;

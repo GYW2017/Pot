@@ -1,4 +1,4 @@
-import { taskSession,type TaskAgents } from '../tasks/agent.js';
+import type { TaskAgents } from '../tasks/agent.js';
 import { userText } from '../../shared/content.js';
 import { backgroundTool, deliveredText } from './tool-results.js';
 import type { MainAnswer } from '../models/output.js';
@@ -127,7 +127,7 @@ export class ScheduledReplies {
 
   // Scheduled turns have no authority to impersonate a new QQ message.
   // Only explicitly scheduled tools can run, followed by a text-only result if needed.
-  private async timedAnswer(job: TimedJob, signal: AbortSignal, beginEffect:()=>void):Promise<PreparedReply> {
+  private async timedAnswer(job: TimedJob, signal: AbortSignal, beginEffect:()=>void,session?:string):Promise<PreparedReply> {
     const message = messageSchema.parse({
       id: job.id,
       groupId: job.groupId,
@@ -135,7 +135,7 @@ export class ScheduledReplies {
       text: job.prompt ?? job.text,
     });
     const mainHistory = new GateHistory('main');
-    mainHistory.cacheSessionId=taskSession('scheduled')??mainHistory.cacheSessionId;
+    if (session) mainHistory.cacheSessionId=session;
     mainHistory.append(message);
     const context: ContextInput = {
       kind: 'direct',
@@ -151,7 +151,12 @@ export class ScheduledReplies {
       return result.answer ?? structured(result.text, answerSchema, true);
     };
     let answer = await ask();
+    let beforeDelivery:(()=>void)|undefined;
     if (answer.tool) {
+      const invocation=answer.tool;
+      beforeDelivery=()=>{
+        if (!invocation.active()) throw new BridgeError('QQ_DENIED','Scheduled capability revoked.');
+      };
       beginEffect();
       const allowed=()=>this.ports.gateOnly?.(job.groupId)===undefined && (this.ports.canReply?.(job.groupId) ?? true);
       const reply=await backgroundTool(answer.tool,context,signal,allowed,{
@@ -165,11 +170,12 @@ export class ScheduledReplies {
       });
       if (reply) return reply;
       if (!allowed()) throw new BridgeError('QQ_DENIED','Scheduled delivery no longer permitted.');
+      beforeDelivery();
       answer = await ask();
     }
     if (!answer.text || answer.tool)
       throw new BridgeError('INVALID_MAIN_SCHEMA', 'Invalid scheduled response.');
-    return {segments:[{type:'text',text:answer.text}]};
+    return {segments:[{type:'text',text:answer.text}],beforeDelivery};
   }
 
   async run(job: TimedJob, signal: AbortSignal, save: (text: string) => void, beginEffect:()=>void=()=>{}) {
@@ -187,7 +193,7 @@ export class ScheduledReplies {
         // Timers are scoped by their persisted job ID, never an artificial
         // shared chat user, even when recurring executions opt into reuse.
         reply=await this.agents.run('schedule_create',{groupId,userId:job.id},AbortSignal.any([signal,abort]),
-          active=>this.timedAnswer(job,active,beginEffect));
+          (active,execution)=>this.timedAnswer(job,active,beginEffect,execution?.session));
         return 'observed';
       });
       const stop = () => this.background.cancel(work.id);
@@ -210,9 +216,9 @@ export class ScheduledReplies {
         : { proactive: true as const };
     const history = this.history.mainFor(groupId);
     const receipt = await this.ports.output.send({ groupId, ...target, sourceIds: [], segments }, signal, () => {
+      check();
       reply.beforeDelivery?.();
-      save(content);
-    });
+    },()=>save(content));
     reply.delivered?.();
     this.history.delivered(groupId, history, receipt, content, target.replyToId,
       segments.flatMap(s=>s.type==='asset' ? [s.asset] : []));

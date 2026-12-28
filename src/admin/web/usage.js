@@ -129,6 +129,9 @@ export function usagePanel({ scopeTitle }) {
       if (row.retries) name.append(element('small', recent ? '重试' : '含重试 ' + row.retries + ' 次'));
       if (!recent && row.retryTokens) name.append(element('small','重试用量 '+number.format(row.retryTokens)+
         ' · 非缓存输入 '+number.format(row.retryUncached)));
+      if (!recent && (row.prefixFirst || row.prefixHeadChanges || row.prefixTailChanges))
+        name.append(element('small','首次分段 '+(row.prefixFirst??0)+' 次 · 头部工具变化 '+(row.prefixHeadChanges??0)+
+          ' 次 · 仅尾部工具变化 '+(row.prefixTailChanges??0)+' 次（新记录）'));
       if (!recent && row.prefixChecks) name.append(element('small','指令或工具变化 '+row.prefixChanges+' / '+row.prefixChecks+' 次对比'+
         ' · 工具变化 '+(row.prefixToolChanges??0)+' 次 · 首段不匹配 '+(row.prefixResets??0)+' 次'));
       const values = [
