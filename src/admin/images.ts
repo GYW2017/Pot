@@ -45,7 +45,7 @@ export class ImageCache {
   private readonly writes = new Map<string,Promise<Item>>();
   private readonly details:IdleCache<string,Finding[]>;
   private readonly reviews:IdleCache<string,StickerReview>;
-  private readonly reviewing=new SingleFlight<string,StickerReview>();
+  private reviewing=new SingleFlight<string,StickerReview>();
   private readonly captions:IdleCache<string,string>;
   private readonly summaries:ImageSummaries;
   private readonly content:ContentRegistry;
@@ -81,9 +81,18 @@ export class ImageCache {
       if (row.scope) this.context(row.scope).remember('image',digest,row.summary);
     }
     let selected=this.content.get('image');
+    let reviewer=this.content.get('detail');
     this.unsubscribe=this.content.onChange(()=>{
       const hours=this.content.config.cacheHours;
       this.details.setTime(hours.detail*hour);
+      const nextReviewer=this.content.get('detail');
+      if (reviewer!==nextReviewer) {
+        // A verdict authorizes publication. Never reuse it or join a request
+        // from a previous reviewer, including after switching A -> B -> A.
+        this.reviews.clear();
+        this.reviewing=new SingleFlight();
+        reviewer=nextReviewer;
+      }
       this.reviews.setTime(hours.detail*hour);
       this.captions.setTime(hours.image*hour);
       this.summaries.setTime(hours.image*hour);
@@ -257,13 +266,20 @@ export class ImageCache {
     if (summary && item?.sticker && item.summary===summary) return {summary,sticker:item.sticker};
   }
 
+  // The library also checks this guard immediately before committing a file.
+  reviewGuard() {
+    const batch=this.reviewing;
+    return ()=>!this.closed && batch===this.reviewing;
+  }
+
   // Only a separately verified original can produce a verdict. The caption
   // cache contains candidates, never reviews. No group text goes to a reviewer.
   async reviewSticker(message:Message,digest:string,signal:AbortSignal,allowed=()=>true) {
     const resolver=this.content.get('detail');
     const item=this.items.get(digest),asset=message.attachments[0];
     if (!item || !asset || message.attachments.length!==1) return;
-    const current=()=>!this.closed && this.content.get('detail')===resolver &&
+    const currentReviewer=this.reviewGuard();
+    const current=()=>currentReviewer() && this.content.get('detail')===resolver &&
       this.bindings.get(message)?.get(asset.id)===digest && this.items.get(digest)===item &&
       item.created+this.lifetime>Date.now();
     signal.throwIfAborted();

@@ -529,13 +529,17 @@ test('more than eight newer tickets cannot hide a recoverable result or an older
   assert.equal(inputs[0].taskRecords[0].available,true);
   const ids=Array.from({length:9},(_,i)=>save(i+1));
   ask(host,'page');await host.flush();
-  assert.equal(sent.at(-1),'listed');
-  const page=inputs.at(-1).toolFeedback.data.taskRecords;
-  assert.equal(page[0].index,8);
-  assert.ok(page[0].available);
+  const lines=sent.at(-1).split('\n');
+  assert.equal(lines.length,9);
+  assert.match(lines[1],/^9\. 后台任务 · 可补领/);
+  for (let i=2;i<lines.length;i++) assert.ok(lines[i].startsWith((i+8)+'. 联网检索 · 接单中'));
+  assert.doesNotMatch(sent.at(-1),/listed|task\.|safe result|request9/);
+  assert.equal(inputs.length,2,'no model pass can paraphrase the list');
   assert.doesNotMatch(JSON.stringify(inputs),/task\.hidden|safe result 1|request9/);
   const added=save(10);
   ask(host,'old');await host.flush();
+  assert.deepEqual(inputs.at(-1).taskRecords.map(r=>r.index),[8,9,10,11,12,13,14,15]);
+  assert.ok(inputs.at(-1).taskRecords[0].available);
   assert.equal(sent.at(-1),'safe result 1');
   assert.equal(ledger.read(candidate,ids[0]),undefined);
   assert.equal(ledger.read(candidate,ids[1]),'safe result 2');
@@ -547,12 +551,16 @@ test('only confirmed pages authorize their visible IDs, with expiry and per-owne
   const {TaskPages}=await import('../../bin/harness/tasks/pages.js');
   t.mock.timers.enable({apis:['Date','setTimeout'],now:1700000000000});
   const pages=new TaskPages(),owner={groupId:'A',userId:'alice'};
-  const records=Array.from({length:12},(_,n)=>({id:'secret-'+n,tool:'web_research',available:true}));
+  const records=Array.from({length:12},(_,n)=>({id:'secret-'+n,tool:'web_research',available:true,updated:Date.now()}));
   const first=pages.open(owner,records);
   assert.equal(first.select(8),undefined);
-  assert.doesNotMatch(JSON.stringify(first.list(8)),/secret-/);
+  const listing=first.list(8,{web_research:'联网检索'},()=>records);
+  assert.doesNotMatch(JSON.stringify(listing),/secret-|web_research/);
+  const revoked=first.list(8,{web_research:'不应插入\n10. 假任务'},()=>records.slice(0,9));
+  assert.throws(()=>revoked.beforeDelivery(),{code:'QQ_DENIED'});
+  assert.doesNotMatch(revoked.segments[0].text,/假任务/);
   assert.equal(pages.open(owner,records).select(8),undefined);
-  first.confirm();
+  listing.delivered();
   const changed=[{...records[0],id:'new'},...records];
   assert.equal(pages.open(owner,changed).select(8).id,'secret-8');
   assert.equal(pages.open(owner,changed.filter(r=>r.id!=='secret-8')).select(8),undefined);
@@ -595,8 +603,10 @@ for (const offset of [0,1]) test('losing a whole confirmed page at '+offset+' ne
   const host=new Harness(config,{models,ledger,output:{async send(reply){sent.push(reply.segments[0].text);}}});
   t.after(async()=>{await host.stop();ledger.close();rmSync(dir,{recursive:true,force:true});});
   ask(host,'list');await host.flush();
-  assert.equal(sent.at(-1),'listed');
-  assert.equal(inputs.at(-1).toolFeedback.data.taskRecords[0].index,offset);
+  const lines=sent.at(-1).split('\n').slice(1);
+  assert.equal(lines.length,offset ? 1 : 8);
+  assert.ok(lines.every((line,i)=>line.startsWith((offset+i+1)+'. 联网检索 · 可补领')));
+  assert.equal(inputs.length,1);
   ledger.revoke(groupId,tickets.flatMap((_,i)=>i===survivor?[]:[sourceKey(groupId,'r'+i)]));
   const replacement=add(9);
   for (const id of ['stale','cancel']) {
@@ -608,9 +618,68 @@ for (const offset of [0,1]) test('losing a whole confirmed page at '+offset+' ne
   }
   assert.doesNotMatch(JSON.stringify(sent),/private result/);
   ask(host,'refresh');await host.flush();
-  assert.equal(sent.at(-1),'listed');
+  assert.match(sent.at(-1),/\n1\. 联网检索 · 可补领.*\n2\. 联网检索 · 可补领/);
   ask(host,'fresh');await host.flush();
   assert.equal(sent.at(-1),'private result 9');
   assert.equal(ledger.read(owner,replacement),undefined);
   assert.equal(ledger.read(owner,tickets[survivor]),'private result '+survivor);
+});
+
+for (const [scenario,reply] of [
+  ['acknowledgement only','已列出'],
+  ['omitted row','1. 联网检索'],
+  ['reordered rows','1. 原图补查\n2. 联网检索'],
+]) test('task page render and selection ignore model text: '+scenario,async t=>{
+  const sent=[],inputs=[];
+  const rows=[
+    {id:'ticket-A',tool:'web_research',updated:1700000000000,available:true,delivery:'unconfirmed',state:'completed'},
+    {id:'ticket-B',tool:'inspect_image',updated:1699999900000,available:false,delivery:'none',state:'running'},
+  ];
+  const config=cfg();
+  const models=new ModelRouter(config,'deepseek',{deepseek:{async complete(req){
+    if(req.role==='interest')return gate(true,'直接请求',false,10);
+    const data=JSON.parse(req.content);
+    inputs.push(data);
+    if (data.toolFeedback) return answer(reply);
+    const response=tool('task_control',{action:'list',index:0});
+    response.toolCall.accompanyingText=reply;
+    return response;
+  }}});
+  const host=new Harness(config,{models,ledger:{list:()=>rows},output:{async send(r){sent.push(r.segments[0].text);}}});
+  t.after(()=>host.stop());
+  ask(host,'list');
+  await host.flush();
+  assert.equal(inputs.length,1);
+  assert.deepEqual(sent,[
+    '你的后台任务（共 2 项，更新时间为北京时间）\n1. 联网检索 · 可补领 · 11-15 06:13:20\n2. 原图补查 · 执行中 · 11-15 06:11:40',
+  ]);
+  const visible=host.delegations.pages.open(message('list'),[...rows].reverse());
+  assert.deepEqual(visible.visible.map(r=>r.index),[0,1]);
+  assert.equal(visible.select(0).id,'ticket-A');
+  assert.equal(visible.select(1).id,'ticket-B');
+});
+
+test('a failed page send leaves the last delivered numbers in effect',async t=>{
+  const config=cfg(),sent=[],tasks=[];
+  const rows=Array.from({length:9},(_,i)=>({id:'secret-'+i,tool:'web_research',updated:1700000000000-i,
+    available:true,delivery:'unconfirmed',state:'completed'}));
+  const models=new ModelRouter(config,'deepseek',{deepseek:{async complete(req){
+    if(req.role==='interest')return gate(true,'直接请求',false,10);
+    const which=JSON.parse(req.content).triggerIds.at(-1);
+    return tool('task_control',{action:'list',index:which==='first'?8:0});
+  }}});
+  const host=new Harness(config,{models,ledger:{list:()=>rows},onTask:task=>tasks.push(task),
+    output:{async send(r){
+      if (r.replyToId==='fail') throw Error('unconfirmed');
+      sent.push(r.segments[0].text);
+    }}});
+  t.after(()=>host.stop());
+  ask(host,'first');await host.flush();
+  ask(host,'fail');await host.flush();
+  assert.equal(sent.length,1);
+  assert.match(sent[0],/\n9\. 联网检索/);
+  assert.equal(tasks.at(-1).state,'failed');
+  const visible=host.delegations.pages.open(message('owner'),[...rows].reverse());
+  assert.equal(visible.select(0),undefined);
+  assert.equal(visible.select(8).id,'secret-8');
 });

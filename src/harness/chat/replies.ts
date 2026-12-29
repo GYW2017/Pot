@@ -1,3 +1,4 @@
+import { mainTools } from '../main-tools.js';
 import { taskPageSize } from '../tasks/ledger.js';
 import { captureContext } from '../tasks/dependencies.js';
 import { resultTarget } from '../qq-reply.js';
@@ -73,8 +74,9 @@ export class ChatReplies {
       context.taskTypes=types;
       context.capture=(content,view)=>captureContext(groupId,content,view,dependencies,context.topicSources);
     }
-    const records=this.delegations.ledger?.list(last).filter(t=>
+    const listRecords=()=>this.delegations.ledger?.list(last).filter(t=>
       !t.tool.startsWith('task.') || this.delegations.agents!.allowed(groupId,t.tool.slice(5)))??[];
+    const records=listRecords();
     const page=this.delegations.pages.open(last,records);
     if (records.length) {
       context.taskRecords=page.visible;
@@ -200,7 +202,7 @@ export class ChatReplies {
     const host: ChatHost = {
       phase:'initial',prepareTask:type=>this.delegations.agents!.prepare(last,type),
       controlTask:(index,action)=>action==='list'
-        ? {kind:'feedback',data:{taskRecords:page.list(index),taskRecordCount:records.length}}
+        ? {kind:'deliver',...page.list(index,(this.ports.tools??mainTools).titles(),()=>active()?listRecords():[])}
         : this.delegations.control(last,page.select(index),action,active),
       ...lookupHost(()=>history.fork(context.triggers)),
       sourceIds,history,live,send,active,eligible,
@@ -228,7 +230,6 @@ export class ChatReplies {
       await send([{type:'text',text:final.text}],signal,undefined,undefined,()=>{
         if (!active()) throw new BridgeError('QQ_DENIED','Tool revoked.');
       });
-      page.confirm();
     } else {
       await send(result.segments,signal,undefined,undefined,result.beforeDelivery);
       result.delivered?.();

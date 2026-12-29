@@ -199,8 +199,13 @@ export class ScheduledTasks {
           for (const id of liveIds) legacy.add(hash(scope,String(row.owner),id));
       }
       const previous=JSON.stringify([...legacy]);
-      const rows=db.prepare(`UPDATE jobs SET due=NULL,status='cancelled',last=?,body='',prompt=NULL,result=NULL,reply=NULL
-        WHERE scope=? AND (? IS NULL OR owner=?) AND status<>'cancelled' AND (archive_source IN (SELECT value FROM json_each(?))
+      // A cancelled attempt can still have a next occurrence and a saved
+      // result. Only a fully scrubbed withdrawal is safe to skip on replay.
+      const rows=db.prepare(`UPDATE jobs SET due=NULL,status='cancelled',last=?,body='',prompt=NULL,result=NULL,reply=NULL,
+          expires=NULL,scheduled_due=NULL,retry_count=0
+        WHERE scope=? AND (? IS NULL OR owner=?)
+        AND (status<>'cancelled' OR due IS NOT NULL OR body<>'' OR prompt IS NOT NULL OR result IS NOT NULL)
+        AND (archive_source IN (SELECT value FROM json_each(?))
         OR prompt_archive_source IN (SELECT value FROM json_each(?)) OR body_archive_source IN (SELECT value FROM json_each(?))
         OR source IN (SELECT value FROM json_each(?)) OR prompt_source IN (SELECT value FROM json_each(?))
         OR body_source IN (SELECT value FROM json_each(?)))
@@ -247,11 +252,12 @@ export class ScheduledTasks {
 
   private summary(row:Row){
     if (row.status==='needs_confirmation') return label(row.kind)+' · 旧任务来源无法验证，已暂停。请重新指定时间和完整内容，或取消。';
+    if (row.status==='cancelled' && !row.body) return label(row.kind)+' · 原消息已撤回，已停止';
     const when=readRule(row.rule);
     if (!when) return [label(row.kind),'时间规则无效',clean(row.body)].join(' · ');
     const status=this.status(row);
     const progress=status==='waiting'?'':status==='sent'?'已发送':status==='running'?'执行中':
-      status==='retrying'?'等待重试':status==='interrupted'?'上次中断':row.result?'发送未确认，可查结果':'执行失败';
+      status==='cancelled'?'本次已停止':status==='retrying'?'等待重试':status==='interrupted'?'上次中断':row.result?'发送未确认，可查结果':'执行失败';
     return [label(row.kind),frequency(when),row.due?beijing(row.due):'',progress,clean(row.body)].filter(Boolean).join(' · ');
   }
 

@@ -414,3 +414,59 @@ test('HTTP sticker review receives only the original, rejects ordinary results a
   registry.prepare({...config,resolvers:{...config.resolvers,detail:null}})();
   assert.equal(await cache.reviewSticker(m,digest,signal()),undefined);
 });
+
+for (const inFlight of [false,true]) test('switching detail services isolates '+(inFlight?'in-flight':'cached')+
+  ' sticker verdicts for the same room and original',{timeout:8000},async t=>{
+  const {verdict}=await import('./sticker-fixtures.mjs');
+  const started=Promise.withResolvers(),release=Promise.withResolvers();
+  const counts=[0,0],endpoints=[];
+  for (const index of [0,1]) {
+    const server=createServer(async(req,res)=>{
+      for await (const _ of req) {}
+      counts[index]++;
+      if (index===0 && counts[0]===1 && inFlight) {
+        started.resolve();
+        await release.promise;
+      }
+      const review=index===0?{suitable:false}:verdict({reusable:true,mood:'无奈',scene:'朋友再次忘记带伞'});
+      res.end(JSON.stringify({review}));
+    });
+    server.listen(0,'127.0.0.1');
+    await once(server,'listening');
+    endpoints.push('http://127.0.0.1:'+server.address().port+'/review');
+    t.after(()=>{release.resolve();server.close();});
+  }
+  const config=serviceConfig(endpoints[0]);
+  config.providers.second={plugin:'http-vision',options:{endpoint:endpoints[1],tasks:['detail']}};
+  const registry=new ContentRegistry(vision,config);
+  const cache=new ImageCache(temp(t),limits,registry,async()=>bytes);
+  t.after(()=>cache.close());
+  async function source(id) {
+    const m={...message(),id};
+    await cache.original(m,'img',[{id:'img'}],signal());
+    return m;
+  }
+  const first=await source('first'),second=await source('next');
+  const check=m=>cache.reviewSticker(m,digest,AbortSignal.timeout(5000));
+  const initial=cache.reviewGuard();
+  const pending=check(first);
+  if (inFlight) await started.promise;
+  else assert.equal((await pending).suitable,false);
+  const swap={...config,resolvers:{...config.resolvers,detail:'second'}};
+  registry.prepare(swap)();
+  assert.equal(initial(),false);
+  const fresh=check(second);
+  release.resolve();
+  if (inFlight) assert.equal(await pending,undefined);
+  assert.equal((await fresh).suitable,true);
+  const guard=cache.reviewGuard();
+  registry.prepare({...swap,cacheHours:{...swap.cacheHours,detail:1}})();
+  assert.equal(guard(),true);
+  assert.equal((await check(first)).suitable,true);
+  assert.deepEqual(counts,[1,1]);
+  registry.prepare(config)();
+  assert.equal(guard(),false);
+  assert.equal(initial(),false,'returning to A cannot revive an old permission to publish');
+  assert.equal((await check(first)).suitable,false);
+  assert.deepEqual(counts,[2,1]);
+});

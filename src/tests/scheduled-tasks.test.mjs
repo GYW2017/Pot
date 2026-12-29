@@ -966,3 +966,52 @@ test('verified conversion and saved one-shot results survive reopen and still fo
   t.mock.timers.tick(31000);await after.idle();
   assert.deepEqual(sent,[]);
 });
+
+test('a withdrawn reminder is stopped in the console, list, result and /tasks without revealing its body',async t=>{
+  const {tasks}=fixture(t);
+  let calls=0;
+  tasks.bind([room],async()=>{calls++;});
+  const id=tasks.invoke(sender('original'),create({afterSeconds:10},'reminder','不应再次展示的正文')).id;
+  tasks.withdraw(room,'original','alice');
+  const row=tasks.snapshot().rows.find(r=>r.id===id);
+  assert.equal(row.status,'cancelled');
+  assert.equal(row.due,null);
+  for(const message of [
+    tasks.invoke(sender('check'),op('list')).message,
+    tasks.invoke(sender('check'),op('result',id)).message,
+    tasks.execute(sender('check'),op('list')),
+  ]) {
+    assert.match(message,/原消息已撤回，已停止/);
+    assert.doesNotMatch(message,/执行失败|不应再次展示/);
+  }
+  t.mock.timers.tick(11000);await tasks.idle();
+  assert.equal(calls,0);
+});
+
+test('withdrawal stops the whole recurrence even when the most recent individual run was cancelled',async t=>{
+  const {tasks}=fixture(t);
+  const started=Promise.withResolvers();
+  let calls=0;
+  tasks.bind([room],async(job,signal,save)=>{
+    calls++;
+    save('旧结果');
+    started.resolve();
+    await new Promise((_,reject)=>signal.addEventListener('abort',()=>reject(signal.reason),{once:true}));
+  });
+  const id=tasks.invoke(sender('original'),create({everyMinutes:10},'agent','旧内容')).id;
+  t.mock.timers.tick(600000);
+  await started.promise;
+  tasks.bind([]);
+  await tasks.idle();
+  tasks.bind([room],async()=>{calls++;});
+  assert.equal(tasks.snapshot().rows[0].status,'cancelled');
+  assert.ok(tasks.snapshot().rows[0].due);
+  tasks.withdraw(room,'original','alice');
+  assert.equal(tasks.snapshot().rows[0].due,null);
+  const result=tasks.invoke(sender('result'),op('result',id)).message;
+  assert.match(result,/已撤回.*已停止/);
+  assert.doesNotMatch(result,/旧内容|旧结果/);
+  t.mock.timers.tick(600000);
+  await tasks.idle();
+  assert.equal(calls,1);
+});
