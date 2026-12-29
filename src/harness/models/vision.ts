@@ -6,7 +6,7 @@ import { BridgeError } from '../../shared/errors.js';
 
 export interface VisionPort {
   visionCacheVersion():string;
-  describeImage(digest:string,signal:AbortSignal,group?:string,context?:RecognitionContext,maxTokens?:number):
+  describeImage(digest:string,signal:AbortSignal,group?:string,context?:RecognitionContext,maxTokens?:number,previewEdge?:number):
     Promise<Recognition & {samples?:number}>;
   inspectImage(digest:string,query:DetailQuery,signal:AbortSignal,scope?:string):Promise<Finding>;
   inspectAlbum(digests:string[],query:DetailQuery,signal:AbortSignal,scope?:string):Promise<Finding[]>;

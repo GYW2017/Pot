@@ -120,6 +120,9 @@ export function createChatModel(
         signal,
         tools:tools?.specs,
         historyLayout: prepared.historyLayout,
+        phase:role==='interest' ? 'gate' : input.scheduleFeedback ? 'schedule' :
+          input.toolFeedback || input.web ? 'feedback' : input.scheduled ? 'scheduled' :
+          input.followUp ? 'followUp' : 'initial',
         timeoutMs: engine.config.timeoutMs,
         cacheSessionId: timeline?.cacheSessionId ?? engine.session(role,role==='rag' && input.retrievalScope || input.triggers[0]?.groupId),
       },

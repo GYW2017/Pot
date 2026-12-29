@@ -436,3 +436,58 @@ test('nonempty gate truncation records its comparison, empty truncation does not
     }
   }
 });
+
+test('short Codex requests identify head tools and stay outside segmented prefix comparisons',{timeout:15000},async t=>{
+  const {provider,selection,requests}=await offlineCodex(t,'gpt-6.3-astra');
+  const meter=new UsageMeter(),events=[];
+  const router=new ModelRouter(cfg,'deepseek',{'openai-codex':provider},e=>{events.push(e);meter.record(e);},selection);
+  const h=new GateHistory('main');
+  const m=row('short','提醒我',{explicit:true});
+  h.append(row('first','short history'));h.append(m);
+  const ask=extra=>router.ask('main',{kind:'direct',triggers:[m],mainHistory:h,
+    scheduleEnabled:true,...extra},AbortSignal.timeout(5000));
+  await ask({});
+  await ask({followUp:true,toolFeedback:{name:'document_read',data:{status:'unavailable'}}});
+  const [a,b]=requests();
+  assert.equal(a.firstUser,a.lastUser);
+  assert.ok(a.toolAt>=0 && a.toolAt<a.firstUser);
+  assert.equal(a.tailTools,false);
+  assert.equal(b.toolAt,-1);
+  assert.notEqual(a.historyHead,b.historyHead);
+  const {session,recent}=meter.snapshot();
+  assert.equal(session.main.singleCalls,2);
+  assert.equal(session.main.singleToolChanges,1);
+  assert.equal(session.main.prefixChecks+session.main.prefixFirst+session.main.prefixResets,0);
+  assert.equal(session.main.singleUncached,session.main.uncached);
+  const [second,first]=recent.map(r=>r.historyPrefix);
+  assert.equal(first.sessionTag,second.sessionTag);
+  assert.notEqual(first.sessionTag,a.id);
+  assert.equal(first.phase,'initial');
+  assert.equal(second.phase,'feedback');
+  assert.equal(second.firstDifference,'headTools');
+  assert.deepEqual(events.at(-1).historyPrefix.removed,['schedule_create','schedule_list']);
+  assert.deepEqual(second.removed,['创建定时任务','查询定时任务']);
+  assert.doesNotMatch(JSON.stringify(recent),/schedule_create|schedule_list/);
+  assert.doesNotMatch(JSON.stringify(session),/sessionTag|short history|schedule_create/);
+});
+
+test('gate projection compresses only older wire rows and keeps IDs, flags and live trigger JSON intact',async()=>{
+  const h=new GateHistory('interest'),{router,calls}=setup();
+  h.append(row('p','original',{senderName:'用户A'}));
+  h.append(row('q','quoted',{replyToId:'p',isSelf:true,attachments:[{kind:'image',id:'asset',description:'猫'}]}));
+  const m=row('now','live',{mentionedBot:true});
+  h.append(m);
+  const before=h.snapshot();
+  await router.ask('interest',{kind:'batch',triggers:[m],gateHistory:h},AbortSignal.timeout(5000));
+  const {messages,triggerIds}=calls[0].parts[0];
+  assert.deepEqual(messages[0].m,['a',1700000000,'original','用户A']);
+  assert.equal(messages[1].id,'q');
+  assert.equal(messages[1].replyToId,'p');
+  assert.equal(messages[1].isSelf,true);
+  assert.equal(messages[1].attachments[0].description,'猫');
+  assert.equal(messages[2].text,'live');
+  assert.equal(messages[2].m,undefined);
+  assert.deepEqual(triggerIds,['now']);
+  assert.match(calls[0].system,/前文 m=/);
+  assert.deepEqual(h.snapshot().rows,before.rows);
+});

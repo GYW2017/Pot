@@ -1,6 +1,6 @@
 import { IdleCache, hour } from '../shared/idle-cache.js';
 import { BridgeError, type TokenUsage } from '../shared/errors.js';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import type { ModelRequest, ModelResult, ModelTarget } from './contracts.js';
 
 // A non-empty, truncated result still reached the provider with a known
@@ -50,27 +50,37 @@ export function codexHistory(request: ModelRequest) {
 
 const digest = (s: string) => createHash('sha256').update(s).digest('hex');
 
-// Keep only short-lived digests in this process, never the prompts or
-// identifiers in usage data. Compare complete leading blocks, not set overlap.
+// Compare ordered prefixes in memory. A random, process-local label can
+// correlate attempts without exposing the session ID or any prompt content.
 export class HistoryPrefixes {
-  private readonly previous = new IdleCache<string, { instructions:string; tools:string; headTools:string; blocks:string[] }>(24*hour);
+  private readonly previous = new IdleCache<string, { instructions:string; tools:string; headTools:string; blocks:string[];
+    sessionTag:string; names:string[]; turn:string }>(24*hour);
 
   compare(session: string, target: ModelTarget, system: string, tools: ModelRequest['tools'],
-      parts: {content: string}[], tailTools=false): ModelResult['historyPrefix'] {
+      parts: readonly {content: string}[], tailTools=false, phase?:ModelRequest['phase']): ModelResult['historyPrefix'] {
     const instructions = digest(JSON.stringify([target.provider, target.model, target.reasoning, system]));
     const declarations = tools?.length ? digest(JSON.stringify(tools)) : '';
     const headTools = tailTools ? '' : declarations;
     const blocks = parts.slice(0, -1).map(p => digest(p.content));
     const before = this.previous.peek(session);
-    this.previous.set(session, {instructions, tools:declarations, headTools, blocks});
-    const placement=tailTools ? {tailTools:true} : {};
+    const names=Array.isArray(tools) ? tools.map(t=>t.name) : [];
+    const turn=digest(parts.at(-1)?.content ?? '');
+    const sessionTag=before?.sessionTag ?? randomBytes(6).toString('hex');
+    this.previous.set(session,{instructions,tools:declarations,headTools,blocks,turn,names,sessionTag});
+    const placement={sessionTag,phase,...(tailTools && {tailTools:true})};
     if (!before) return {blocks:blocks.length,...placement};
     const instructionsChanged = instructions!==before.instructions;
     const toolsChanged = declarations!==before.tools || headTools!==before.headTools;
     let matched = 0;
     if (!instructionsChanged && headTools===before.headTools)
       while (matched < blocks.length && before.blocks[matched]===blocks[matched]) matched++;
-    return {blocks:blocks.length, matched, settingsChanged:instructionsChanged || toolsChanged,
+    const layoutChanged=!!blocks.length!==!!before.blocks.length;
+    const firstDifference=headTools!==before.headTools ? 'headTools' : instructionsChanged ? 'instructions' :
+      matched!==blocks.length || matched!==before.blocks.length ? 'history' : toolsChanged ? 'tailTools' :
+      before.turn!==turn ? 'turn' : 'same';
+    return {blocks:blocks.length, matched, settingsChanged:instructionsChanged || toolsChanged,firstDifference,
+      ...(layoutChanged && {layoutChanged}),
+      ...(toolsChanged && {added:names.filter(n=>!before.names.includes(n)),removed:before.names.filter(n=>!names.includes(n))}),
       ...(toolsChanged && {toolsChanged,toolPlacement:headTools===before.headTools?'tail' as const:'head' as const}), ...(instructionsChanged && {instructionsChanged}), ...placement};
   }
 }

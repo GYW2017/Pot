@@ -10,12 +10,14 @@ export function registerContext(tools:MainToolRegistry) {
     agent:{reuse:true},name:'inspect_image',fields:['imageOptions'],title:'原图补查',
     description:'本轮问题需要识别人物、出处、文字或核对细节，已有描述不足时才查原图。'+
       '从 imageOptions 选择 source，images 填 all 或从 1 开始的图号，最多 8 张。目标不明先询问。'+
+      '仅明确指定单张静态图的区域时可填 region，x/y 为左上角，width/height 为宽高，均按正向图 0 到 1 比例，不能越界。'+
       '确实还需要本人记忆且提供了记忆工具时可同时设 withMemory。acknowledgement 简述要核对的内容。',
     schema:imageSelection.extend({withMemory:z.boolean().optional(),acknowledgement}),
     isAvailable:t=>!!t.detailEnabled && !!t.imageOptions?.length,
-    validate:({source,images,withMemory},t)=>{
+    validate:({source,images,region,withMemory},t)=>{
       const row=t.imageOptions?.find(option=>option.source===source);
       if (!row || (withMemory && !t.ragEnabled)) return false;
+      if (region && (images==='all' ? row.count : images.length)!==1) return false;
       return images==='all' ? row.count-(row.unavailable?.length??0)<=maxImageBatch :
         images.every(i=>i<=row.count && !row.unavailable?.includes(i));
     },

@@ -25,5 +25,5 @@ export async function encodeImages(request:Completion,model:Model<string>,native
     files.push(file);
   }
   signal.throwIfAborted();
-  return adapter.encode({files,provider:model.provider,role:request.role,text:current.content,signal});
+  return adapter.encode({files,previewEdge:request.previewEdge,region:request.region,provider:model.provider,role:request.role,text:current.content,signal});
 }

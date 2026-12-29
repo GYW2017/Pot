@@ -1,3 +1,4 @@
+import { imageRegion, previewEdge } from '../shared/vision-input.js';
 import { z } from 'zod';
 import { webQuery, webFetchTask } from '../shared/web-contract.js';
 import { toolSpecs,taskStep } from '../shared/tool-contract.js';
@@ -24,6 +25,8 @@ const completion = modelSchema.extend({
   taskSteps:z.array(taskStep).max(24).optional(),
   sessionId:z.uuidv4().optional(),
   jsonObject: z.boolean().optional(),
+  previewEdge:previewEdge.optional(),
+  region:imageRegion.optional(),
   imagePlugin:z.string().regex(/^[a-z][a-z0-9-]{0,63}$/).optional(),
   audioPlugin:z.string().regex(/^[a-z][a-z0-9-]{0,63}$/).optional(),
   audioPcm:z.string().min(4).max(2560000).pipe(z.base64()).optional(),
@@ -36,7 +39,9 @@ const completion = modelSchema.extend({
     content: z.string().min(1).max(maxFrameBytes),
   })).min(1).max(128),
   timeoutMs: z.int().min(1).max(300000).default(30000),
-}).refine(p=>p.role==='task' ?
+}).refine(p=>p.previewEdge===undefined || (p.role==='vision' && typeof p.imageSha256==='string' && !p.captionId))
+.refine(p=>!p.region || (p.role==='detail' && typeof p.imageSha256==='string' && !p.captionId))
+.refine(p=>p.role==='task' ?
   !p.imageSha256 && !p.webSearch && !p.captionId && !p.jsonObject && p.messages.length===1 &&
   p.messages[0]?.role==='user' && new Set(p.taskSteps?.map(s=>s.id)).size===(p.taskSteps?.length??0)
   : !p.taskSteps).refine(p=>!p.imagePlugin || !!p.imageSha256).refine(p=>p.role==='stt' ? !!p.audioPlugin && !!p.audioPcm && !p.imageSha256 && !p.captionId && !p.tools &&

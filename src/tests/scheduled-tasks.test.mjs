@@ -787,7 +787,7 @@ test('title and prompt keep independent recall origins through prompt-only edits
   assert.deepEqual(runs,[['new title','final instruction']]);
 });
 
-test('upgrading timers pauses an ambiguous historic title and keeps a verified retime',async t=>{
+test('legacy retiming is not proof of title ownership, but fully reconfirmed tasks survive reopening',async t=>{
   const {openDatabase}=await import('../../bin/harness/sqlite.js');
   const {path,tasks}=fixture(t);
   tasks.bind([room],async()=>assert.fail());
@@ -803,9 +803,16 @@ test('upgrading timers pauses an ambiguous historic title and keeps a verified r
   t.after(()=>next.close());
   next.bind([room],async job=>calls.push(job.text));
   assert.equal(next.snapshot().rows.find(row=>row.id===a.id).status,'needs_confirmation');
-  assert.doesNotMatch(next.invoke(sender('list'),op('list')).message,/title before edit/);
+  assert.equal(next.snapshot().rows.find(row=>row.id===b.id).status,'needs_confirmation');
+  assert.doesNotMatch(next.invoke(sender('list'),op('list')).message,/title before edit|verified title/);
+  assert.ok(next.invoke(sender('confirm'),{...op('update',b.id),text:'verified title',prompt:'confirmed',when:{afterSeconds:10}}).committed);
+  assert.ok(next.invoke(sender('retime'),{...op('update',b.id),when:{afterSeconds:20}}).committed);
+  await next.close();
+  const reopened=new ScheduledTasks(path);
+  t.after(()=>reopened.close());
+  reopened.bind([room],async job=>calls.push(job.text));
   t.mock.timers.tick(21000);
-  await next.idle();
+  await reopened.idle();
   assert.deepEqual(calls,['verified title']);
 });
 
@@ -840,4 +847,51 @@ test('timer rechecks its passive deadline after QQ token refresh without a secon
     assert.equal(path,'/v2/groups/G/messages');
     assert.deepEqual(body,{msg_type:0,content:'喝水'});
   }
+});
+
+for(const receipts of [2,1,0]) test('unversioned timers cannot infer an agent title from '+receipts+' receipts',async t=>{
+  const {openDatabase}=await import('../../bin/harness/sqlite.js');
+  const {path,tasks}=fixture(t);
+  tasks.bind([room],async()=>assert.fail());
+  const id=tasks.invoke(sender('original'),create({afterSeconds:60},'agent','old-title')).id;
+  assert.ok(tasks.invoke(sender('edit'),{...op('update',id),prompt:'new-prompt'}).committed);
+  tasks.invoke(sender('plain'),create({afterSeconds:60},'reminder','still valid'));
+  await tasks.close();
+  const db=openDatabase(path);
+  try {
+    db.exec('PRAGMA user_version=0; UPDATE jobs SET body_source=prompt_source,body_archive_source=prompt_archive_source');
+    db.prepare('DELETE FROM receipts WHERE rowid IN (SELECT rowid FROM receipts WHERE job=? ORDER BY rowid LIMIT ?)').run(id,2-receipts);
+  } finally {db.close();}
+  const after=new ScheduledTasks(path),sent=[];
+  t.after(()=>after.close());
+  after.bind([room],async j=>sent.push(j.text));
+  assert.equal(after.snapshot().rows.find(r=>r.id===id).status,'needs_confirmation');
+  after.withdraw(room,'original','alice');
+  assert.doesNotMatch(after.invoke(sender('list'),op('list')).message,/old-title|new-prompt/);
+  t.mock.timers.tick(61000);
+  await after.idle();
+  assert.deepEqual(sent,['still valid']);
+});
+
+test('each timer claims an independent trace for inference and delivery even when another room rearmed it',async t=>{
+  const {inTurn,newTurnId,currentTurnId}=await import('../../bin/harness/turn.js');
+  const a=newTurnId(),b=newTurnId(),traces=[],out=[],other='qq:123:group:other';
+  const {host,tasks}=bot(t,()=>{
+    traces.push(currentTurnId());
+    return json({text:'result'});
+  },{output:{async send(r){out.push([r.groupId,currentTurnId()]);}}});
+  t.after(()=>host.stop());
+  tasks.bind([room,other],host.runScheduled.bind(host));
+  inTurn(a,()=>tasks.invoke(sender('one'),create({afterSeconds:1},'agent')));
+  inTurn(b,()=>tasks.invoke(sender('two',{groupId:other}),create({afterSeconds:3})));
+  await inTurn(b,async()=>{
+    t.mock.timers.tick(1000);await tasks.idle();
+    t.mock.timers.tick(2000);await tasks.idle();
+  });
+  assert.equal(traces.length,1);
+  assert.equal(out.length,2);
+  assert.deepEqual(out[0],[room,traces[0]]);
+  assert.equal(out[1][0],other);
+  assert.ok(traces[0] && out[1][1]);
+  assert.equal(new Set([a,b,traces[0],out[1][1]]).size,4);
 });

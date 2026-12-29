@@ -113,7 +113,8 @@ export class Harness {
     );
   }
 
-  receive(input: unknown, prepare?: Prepare, drawAccess?: DrawAccess, documents?:readonly DocumentSource[]) {
+  receive(input: unknown, prepare?: Prepare, drawAccess?: DrawAccess, documents?:readonly DocumentSource[]):
+      {status:string;taskId?:string;turnId?:string;action?:'merged'|'cancel'} {
     const message = messageSchema.parse(input);
     const { groupId } = message;
     message.isSelf ||= message.userId === this.config.botId;
@@ -147,10 +148,11 @@ export class Harness {
       const read=permitted(this.config.tools,groupId,'document_read',this.ports.models.mainModelKey);
       this.ports.documents.observe(message,read ? documents??[] : []);
     }
-    if (!message.isSelf && this.delegations.observe(message)) {
+    const update=!message.isSelf && this.delegations.observe(message);
+    if (update) {
       message.noRepeat=true;
       this.repeater.interrupt(groupId);
-      return {status:'observed'};
+      return {status:'observed',...update};
     }
     return this.batches.accept(message, prepare, drawAccess);
   }
@@ -249,6 +251,7 @@ export class Harness {
   }
 
   cancelGroups(matches: (groupId: string) => boolean, preserveDrawings = false) {
+    this.delegations.pages.clear(matches);
     this.agents.clear(matches,preserveDrawings?'draw':undefined);
     this.groupMemory.cancel(matches);
     this.ports.documents?.clear(matches);

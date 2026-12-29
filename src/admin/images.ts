@@ -389,7 +389,7 @@ export class ImageCache {
       return {status:'unavailable',basis:'原图合计超过 32 MiB，请指定编号或分组发送。'};
     }
     const key=createHash('sha256').update(JSON.stringify(['detail-v2',current.groupId,digests,
-      query.question,query.position,query.intent,selected.map(({index,asset})=>[index,asset.path])])).digest('hex');
+      query.question,query.position,query.intent,query.region,selected.map(({index,asset})=>[index,asset.path])])).digest('hex');
     try {
       signal.throwIfAborted();
       let results = this.details.get(key);

@@ -17,6 +17,8 @@ export interface VisionAdapter {
   supports(model:Model<string>,native:boolean):boolean;
   encode(input:{
     files:readonly {bytes:Buffer;mimeType:string}[];
+    previewEdge?:number;
+    region?:import('../shared/vision-input.js').ImageRegion;
     provider:string;role?:string;text:string;signal:AbortSignal;
   }):Promise<{content:UserMessage['content'];samples:number;payload?:(body:unknown)=>unknown}>;
 }

@@ -1,3 +1,4 @@
+import { imageRegion, type ImageRegion } from '../shared/vision-input.js';
 import { userText } from '../shared/content.js';
 import { z } from 'zod';
 import { maxImageBatch } from '../shared/model-contract.js';
@@ -10,6 +11,7 @@ const numbers = z.array(z.int().min(1).max(32)).min(1).max(maxImageBatch)
   .refine(values => new Set(values).size === values.length);
 export const imageSelection = z.strictObject({
     source:z.int().positive(),
+    region:imageRegion.optional(),
     images:z.union([z.literal('all'),numbers]),
     position:z.enum(['left','right','center','all']).default('all'),
     intent:z.enum(['character','person','text','detail']).default('detail'),
@@ -64,6 +66,7 @@ export function imageSources(triggers:Message[], recent:Message[], parentOf:(m:M
 }
 
 export interface DetailQuery {
+  region?:ImageRegion;
   question:string;
   position:'left'|'right'|'center'|'all';
   intent:'character'|'person'|'text'|'detail';
@@ -82,14 +85,15 @@ export function planImages(sources:Source[], decision:ImageHint, admitted:Messag
   if (source.message.groupId !== last.groupId || (source.trigger && !admitted.includes(source.trigger))) {
     return {action:'invalid'};
   }
-  const {images,position,intent}=decision;
+  const {images,position,intent,region}=decision;
   if (images!=='all' && images.some(i=>i>source.assets.length)) return {action:'invalid'};
   const selected=source.assets.map((asset,i)=>({asset,index:i+1}))
     .filter(({asset,index})=>!asset.unavailable && (images==='all'||images.includes(index)));
   if (!selected.length) return {action:'skip'};
+  if (region && selected.length!==1) return {action:'invalid'};
   if (selected.length>maxImageBatch) return {action:'limit'};
   const question=admitted.filter(m=>m.userId===last.userId).map(m=>userText(m).replace(/<@[^>]*>|〔@群成员〕/g,'').trim())
     .filter(Boolean).join(' ').slice(0,350);
   return {action:'inspect',message:source.message,from:source.option.from,selected,
-    query:{question,position,intent}};
+    query:{question,position,intent,...(region && {region})}};
 }

@@ -240,7 +240,10 @@ test('a history amendment stays in the final answer and does not change the data
   }});
   host.receive(message('history','帮我查一下七点的群记录',{mentionedBot:true}));
   await started.promise;
-  assert.equal(host.receive(message('format','补充一下，用一句话概括')).status,'observed');
+  const update=host.receive(message('format','补充一下，用一句话概括'));
+  assert.equal(update.status,'observed');
+  assert.ok(update.turnId);
+  assert.equal(update.turnId,host.delegations.snapshot(()=>'*')[0].turnId);
   release.resolve();
   await host.flush();
   assert.equal(queries.length,1);
@@ -432,4 +435,16 @@ test('the extended request respects disabled ambient context and can still pin e
   await turn(message('go','接话'));
   assert.equal(requests.at(-1).data.recentAmbient,undefined);
   assert.deepEqual(requests.at(-1).data.linkedContext.map(m=>m.id),['known']);
+});
+
+test('extended ambient text can cross the ordinary image permission boundary but cannot offer those images',async t=>{
+  const {turn,requests}=setup(t,({role,id})=>role==='interest'?
+    id==='go'?{...high,context:{ambient:'extended'}}:{reply:false}:undefined,
+    {inspect:async()=>assert.fail(),detailReady:()=>true},{recentMessages:8});
+  const photo=id=>message(id,'图 '+id,{attachments:[{id:'image'+id,kind:'image',description:'猫'}]});
+  await turn(photo('old'),...Array.from({length:8},(_,i)=>message('t'+i,'内容 '+i)),photo('new'));
+  await turn(message('go','刚刚那张图呢'));
+  const data=requests.at(-1).data;
+  assert.ok(data.recentAmbient.some(m=>m.id==='old'));
+  assert.deepEqual(data.imageOptions.map(m=>m.messageId),['new']);
 });

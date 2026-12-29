@@ -1,9 +1,11 @@
+import { previewEdge } from '../../../shared/vision-input.js';
 import manifest from './manifest.js';
 import { z } from 'zod';
 import { definePlugin } from '../../../harness/content/plugin.js';
 import { BridgeError } from '../../../shared/errors.js';
 
-export default definePlugin(manifest.id,z.strictObject({maxTokens:z.int().min(384).max(4096).default(512)}),({maxTokens}, {models})=>{
+export default definePlugin(manifest.id,z.strictObject({maxTokens:z.int().min(384).max(4096).default(512),
+  previewEdge:previewEdge.default(1024)}),({maxTokens,previewEdge}, {models})=>{
   const vision=models?.visionFor?.(manifest.id)??models;
   function active() {
     if (!vision) throw new BridgeError('DISABLED','No vision model configured.');
@@ -13,7 +15,7 @@ export default definePlugin(manifest.id,z.strictObject({maxTokens:z.int().min(38
     image:{
       ready:()=>!!models && (models.roleReady?.('vision') ?? models.ready!==false),
       session:scope=>models?.visionSession?.(scope),
-      describe:({digest},signal,context,group)=>active().describeImage(digest,signal,group,context,maxTokens),
+      describe:({digest},signal,context,group)=>active().describeImage(digest,signal,group,context,maxTokens,previewEdge),
     },
     detail:{
       ready:()=>!!models && (models.roleReady?.('detail') ?? models.ready!==false),
@@ -24,4 +26,5 @@ export default definePlugin(manifest.id,z.strictObject({maxTokens:z.int().min(38
       },
     },
   };
-},{maxTokens:{label:'摘要输出上限（token）',min:384,max:4096,initial:512}});
+},{maxTokens:{label:'摘要输出上限（token）',min:384,max:4096,initial:512},
+  previewEdge:{label:'自动识图长边（256–4096 像素，0 用原图）',min:0,max:4096,initial:1024}});

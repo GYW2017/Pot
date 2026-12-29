@@ -1,3 +1,4 @@
+import { inTurn, newTurnId } from './turn.js';
 import { sourceKey } from '../shared/storage.js';
 import { openDatabase } from './sqlite.js';
 import {createHash,randomBytes} from 'node:crypto';
@@ -77,21 +78,23 @@ export class ScheduledTasks {
       if (!columns.includes('retry_count')) db.exec('ALTER TABLE jobs ADD COLUMN retry_count INTEGER NOT NULL DEFAULT 0');
       if (!columns.includes('scheduled_due')) db.exec('ALTER TABLE jobs ADD COLUMN scheduled_due INTEGER');
       db.exec('CREATE INDEX IF NOT EXISTS jobs_legacy ON jobs(scope) WHERE due IS NOT NULL AND (archive_source IS NULL OR prompt_archive_source IS NULL)');
-      if (!columns.includes('body_archive_source')) {
-        db.exec(`BEGIN IMMEDIATE;
-          ALTER TABLE jobs ADD COLUMN body_source TEXT;
-          ALTER TABLE jobs ADD COLUMN body_archive_source TEXT;
-          UPDATE jobs SET body_source=COALESCE(prompt_source,source),
-            body_archive_source=COALESCE(prompt_archive_source,archive_source);
-          -- The old schema did not distinguish a new prompt from a full
-          -- rewrite. If an earlier receipt predates the saved prompt, the
-          -- original title cannot be attributed reliably.
-          UPDATE jobs SET status='needs_confirmation',due=NULL,scheduled_due=NULL,
-            reply=NULL,expires=NULL,result=NULL,body_source=NULL,body_archive_source=NULL
-            WHERE due IS NOT NULL AND kind='agent' AND EXISTS(
-              SELECT 1 FROM receipts p JOIN receipts prior ON prior.job=p.job AND prior.rowid<p.rowid
-              WHERE p.job=jobs.id AND p.event=jobs.prompt_source);
-          COMMIT;`);
+      const missingTitle=!columns.includes('body_archive_source') || !columns.includes('body_source');
+      if (missingTitle || Number(db.prepare('PRAGMA user_version').get()?.user_version)<1) {
+        db.exec('BEGIN IMMEDIATE');
+        try {
+          if (!columns.includes('body_source')) db.exec('ALTER TABLE jobs ADD COLUMN body_source TEXT');
+          if (!columns.includes('body_archive_source')) db.exec('ALTER TABLE jobs ADD COLUMN body_archive_source TEXT');
+          // Unversioned builds include the migration that guessed title
+          // origins from expiring receipts. A surviving first receipt can be
+          // an edit. Only reminders have a single, unambiguous instruction.
+          if (missingTitle) db.exec(`UPDATE jobs SET body_source=COALESCE(prompt_source,source),
+            body_archive_source=COALESCE(prompt_archive_source,archive_source) WHERE kind='reminder'`);
+          db.exec(`UPDATE jobs SET status='needs_confirmation',due=NULL,scheduled_due=NULL,
+              reply=NULL,expires=NULL,result=NULL
+            WHERE due IS NOT NULL AND kind='agent';
+            PRAGMA user_version=1;
+            COMMIT;`);
+        } catch (error) {db.exec('ROLLBACK');throw error;}
       }
       this.prune(db,Date.now());
       this.db=db;
@@ -426,7 +429,10 @@ export class ScheduledTasks {
         const job:TimedJob={id:row.id,kind:row.kind,groupId,text:row.body,due,
           ...(row.kind==='agent' && {prompt:row.prompt ?? row.body}),
           replyTo:row.reply??undefined,expires:row.expires??undefined};
-        const done=this.run(job,controller.signal,this.runner,when,row.retry_count).finally(()=>{
+        // The timer inherits the context of whoever last rearmed it.
+        // Each firing owns a new trace, even for a text-only reminder.
+        const runner=this.runner;
+        const done=inTurn(newTurnId(),()=>this.run(job,controller.signal,runner,when,row.retry_count)).finally(()=>{
           this.running.delete(row.id);
           this.arm();
         });

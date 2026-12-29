@@ -1,3 +1,4 @@
+import { projectImage } from '../../../shared/vision-projection.js';
 import { gifInfo } from '../../../bridge/image-file.js';
 import { motionFrames } from '../../../bridge/gif.js';
 import type { VisionAdapter } from '../../../bridge/provider-plugin.js';
@@ -15,9 +16,25 @@ function originalDetail(payload: unknown) {
 export default {
   id:manifest.id,default:true,
   supports:(model,native)=>native || (model.provider==='deepseek' && model.id==='deepseek-flash'),
-  async encode({files,provider,role,text,signal}) {
+  async encode({files,provider,role,text,signal,previewEdge=1024,region}) {
     const images:{type:'image';mimeType:string;data:string}[]=[];
+    let samples=0;
     for (const {bytes,mimeType} of files) {
+      if (files.length===1 && (region || role==='vision' && previewEdge)) {
+        const view=await projectImage(bytes,signal,previewEdge,region).catch(error=>{
+          signal.throwIfAborted();
+          // A requested crop must never quietly fall back to a different area.
+          if (region) throw error;
+          return undefined;
+        });
+        signal.throwIfAborted();
+        if (view) {
+          images.push({type:'image',mimeType:view.mimeType,data:view.bytes.toString('base64')});
+          samples=view.samples;
+          if (samples>1) text+=' 这是同一动图的 '+samples+' 帧拼图，每行两格，从左到右再从上到下，忽略末尾空格。概括关键动作和语气。';
+          continue;
+        }
+      }
       images.push({type:'image',mimeType,data:bytes.toString('base64')});
       // Albums need exactly one block per source. Sample motion only for a single GIF.
       if (files.length===1 && mimeType==='image/gif' && (gifInfo(bytes)?.frames??0)>1) {
@@ -28,7 +45,7 @@ export default {
     }
     const question={type:'text' as const,text};
     return {
-      samples:images.length,
+      samples:samples || images.length,
       content:provider==='openai-codex' && role==='detail' ? [...images,question] : [question,...images],
       payload:provider==='deepseek' ? originalDetail : undefined,
     };

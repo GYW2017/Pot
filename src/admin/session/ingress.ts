@@ -114,6 +114,7 @@ export class MessageIngress {
       }
       const digest = active && policy.official ? media.quotes.route(message, sender?.refs) ?? archivedImage() : undefined;
       const views: ImageView[] = [];
+      let joinedTurn:string|undefined;
       let status = active ? '' : draining ? '正在停机' : !ready() ? '模型未就绪' : '仅接收';
       if (active) {
         const prepare = media.prepare(host, message, sources, observing, views,sender?.audio);
@@ -126,7 +127,12 @@ export class MessageIngress {
         const result = host.receive(message, prepare, access,sender?.documents);
         if (result.status === 'duplicate') return;
         if (result.status === 'overloaded') status='回复队列已满';
-        if (result.status === 'observed') status='未单独触发回复';
+        if (result.status === 'observed') {
+          if (result.turnId) {
+            joinedTurn=result.turnId;
+            status=result.action==='cancel' ? '取消后台查询' : '已补充到后台查询';
+          } else status='未单独触发回复';
+        }
         // Commands can run ahead of the aggregation window and image analysis.
         const stored =
           prepare && result.status !== 'overloaded' && host.messages.get(message.groupId, message.id);
@@ -160,7 +166,7 @@ export class MessageIngress {
               ),
             }
           : undefined,
-        undefined, message,
+        joinedTurn ? {turnId:joinedTurn} : undefined, message,
       );
     } catch {
       events.record('log', 'error', '跳过无效事件。');

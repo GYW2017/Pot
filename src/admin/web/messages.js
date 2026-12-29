@@ -88,8 +88,10 @@ export function messagePanel({ act }, labels) {
     current = state;
     const query = search.value.trim().toLowerCase();
     const keyText=query.replace(/^#/,'');
-    const ids=keyText.length>=8 ? new Set(state.entries.live.flatMap(e=>
-      e.turnId?.startsWith(keyText) ? [e.turnId] : [])) : undefined;
+    const ids=keyText.length>=8 ? new Set([
+      ...state.entries.live,...(state.entries.log??[]),...(state.usage?.recent??[]),
+      ...(state.usage?.diagnostics??[]),...(state.background??[]),
+    ].flatMap(e=>e.turnId?.startsWith(keyText) ? [e.turnId] : [])) : undefined;
     const trace=ids?.size===1 ? [...ids][0] : undefined;
     const candidates=trace ? [...state.entries.live,...(state.entries.log??[])].filter(e=>e.turnId===trace)
       .sort((a,b)=>a.time-b.time) : state.entries.live;
@@ -100,14 +102,18 @@ export function messagePanel({ act }, labels) {
     if (trace) {
       const calls=(state.usage?.recent??[]).filter(r=>r.turnId===trace);
       const sum=key=>calls.reduce((total,row)=>total+(row[key]??0),0);
+      const errors=(state.usage?.diagnostics??[]).filter(r=>r.turnId===trace && r.failed);
+      const jobs=(state.background??[]).filter(job=>job.turnId===trace);
       const stats=calls.length ? ['近期记录 '+calls.length+' 次调用','已知非缓存输入 '+sum('uncached'),
         '缓存读取 '+sum('cacheRead'),sum('splitCalls') && '已知推理 '+sum('reasoningTokens'),
         sum('missing') && '未返回用量 '+sum('missing')+' 次'] : [];
+      if (errors.length) stats.push('保留的失败尝试 '+errors.length+' 次 · '+errors.map(r=>r.failureCode).filter(Boolean).join('、'));
+      for (const job of jobs) stats.push(job.name+' · '+job.stage);
       $('turnStats').textContent=['轮次 #'+trace.slice(0,8),...stats].filter(Boolean).join(' · ');
     }
     const filtered = !!query || filter !== 'all';
-    $('empty').querySelector('h3').textContent = filtered ? '没有匹配的消息' : '等待接收消息';
-    $('empty').querySelector('p').textContent = filtered ? '试试其他关键词或消息类型。' : '只显示允许读取的会话。';
+    $('empty').querySelector('h3').textContent = trace ? '当前消息窗口没有此轮的匹配行' : filtered ? '没有匹配的消息' : '等待接收消息';
+    $('empty').querySelector('p').textContent = trace ? '上方仍显示该轮保留的诊断或用量。' : filtered ? '试试其他关键词或消息类型。' : '只显示允许读取的会话。';
     const a = state.aggregation;
     $('aggregation').textContent =
       '普通群聊 ' + a.windowMs / 1000 + ' 秒或满 ' + a.maxBatch + ' 条提交' +

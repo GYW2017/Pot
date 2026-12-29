@@ -128,7 +128,7 @@ export function profileActions(
     actions: {
       'profile-refresh': (body: unknown) => {
         const { id, key } = resolveProfile(body);
-        if (!models.ready || !models.roleReady('memory')) throw new InputError('画像模型未就绪。');
+        if ((!models.ready || !models.roleReady('memory')) && !profiles.localOnly(id,key)) throw new InputError('画像模型未就绪。');
         if (!profiles.manual(id, key)) throw new InputError('已是最新，没有待消费的发言。');
         events.record('log', 'system', '已申请单人画像刷新。');
       },

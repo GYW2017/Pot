@@ -25,6 +25,7 @@ interface Entry {
   complete: (task: Task) => void;
   resource?: symbol;
   external?:boolean;
+  memoryCheckAtCall?:boolean;
   captured?: boolean;
   prepared?: Promise<void>;
   failed?: { error: unknown };
@@ -120,12 +121,12 @@ export class Scheduler {
 
   // done always resolves with a terminal state, including cancellation before start.
   schedule(kind: Trigger, groupId: string, sourceIds: string[], run: Run,
-      {prepare,resource,captured,external,turnId=newTurnId()}: {turnId?:string;prepare?:Prepare; resource?:symbol; captured?:boolean;external?:boolean} = {}) {
+      {prepare,resource,captured,external,turnId=newTurnId(),memoryCheckAtCall}: {turnId?:string;memoryCheckAtCall?:boolean;prepare?:Prepare; resource?:symbol; captured?:boolean;external?:boolean} = {}) {
     if (external && (!this.external || resource)) throw new RangeError('Invalid external queue.');
     const task: Task = { turnId, id: String(++this.sequence), kind, groupId, sourceIds, state: 'queued' };
     let complete!: (task: Task) => void;
     const done = new Promise<Task>(resolve => { complete = resolve; });
-    const entry: Entry = { task, run, controller: new AbortController(), complete, resource, captured, external };
+    const entry: Entry = { task, run, controller: new AbortController(), complete, resource, captured, external, memoryCheckAtCall };
     this.queues[kind].push(entry);
     if (prepare) this.prepare(entry, prepare);
     inTurn(turnId, () => this.notify(task));
@@ -204,16 +205,17 @@ export class Scheduler {
         used[slot]=used[slot]!+1;
       }
       for (const queue of Object.values(this.queues)) {
-        if (queue === this.queues.memory && queue.length && this.memoryDeadline) {
-          const wait = this.memoryDeadline() - Date.now();
-          if (wait > 0) {
-            // No reservation: an interactive job in this room can still start.
-            this.wake = setTimeout(() => this.kick(), wait).unref();
-            continue;
-          }
-        }
+        const wait=queue===this.queues.memory && queue.length && this.memoryDeadline
+          ? this.memoryDeadline()-Date.now() : 0;
         for (let i = 0; i < queue.length;) {
           const entry = queue[i]!;
+          // Local bookkeeping can still enter its room. It must recheck
+          // admission if the pending data changes before it starts.
+          if (wait>0 && !entry.memoryCheckAtCall) {
+            this.wake ??= setTimeout(()=>this.kick(),wait).unref();
+            i++;
+            continue;
+          }
           const key = entry.resource ?? entry.task.groupId;
           // Pool capacity and same-conversation exclusion are different
           // constraints. Never replace a group key with a worker ID.

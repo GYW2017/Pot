@@ -1,3 +1,4 @@
+import { projectImage } from '../../../shared/vision-projection.js';
 import { z } from 'zod';
 import { definePlugin,type ImageSource } from '../../../harness/content/plugin.js';
 import { parseRecognition } from '../../../harness/recognition.js';
@@ -62,7 +63,14 @@ export default definePlugin('http-vision',settings,({endpoint,timeoutSeconds,tas
     detail:tasks.includes('detail') ? {
       ready:()=>true,
       async inspect(images,query,signal) {
-        const {question,position,intent}=query;
+        const {question,position,intent,region}=query;
+        if (region) {
+          if (images.length!==1) throw new BridgeError('IMAGE_UNAVAILABLE','Expected a single image.');
+          const image=images[0]!;
+          const crop=await projectImage(await image.read(),signal,0,region);
+          if (!crop) throw new BridgeError('IMAGE_UNAVAILABLE','Invalid region.');
+          images=[{...image,read:async()=>crop.bytes}];
+        }
         const result=z.object({items:z.array(finding).length(images.length)})
           .parse(await request(images,signal,{question,position,intent}));
         return result.items.map(item=>({...item,basis:redactCredentials(item.basis),

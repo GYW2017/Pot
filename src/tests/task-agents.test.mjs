@@ -527,14 +527,39 @@ test('more than eight newer tickets cannot hide a recoverable result or an older
   assert.equal(sent.at(-1),'safe result 0');
   assert.equal(inputs[0].taskRecords.length,8);
   assert.equal(inputs[0].taskRecords[0].available,true);
-  for(let i=1;i<=9;i++)save(i);
+  const ids=Array.from({length:9},(_,i)=>save(i+1));
   ask(host,'page');await host.flush();
   assert.equal(sent.at(-1),'listed');
   const page=inputs.at(-1).toolFeedback.data.taskRecords;
   assert.equal(page[0].index,8);
   assert.ok(page[0].available);
   assert.doesNotMatch(JSON.stringify(inputs),/task\.hidden|safe result 1|request9/);
+  const added=save(10);
   ask(host,'old');await host.flush();
   assert.equal(sent.at(-1),'safe result 1');
-  assert.equal(ledger.list(candidate).filter(r=>r.tool==='task.weather'&&r.available).length,8);
+  assert.equal(ledger.read(candidate,ids[0]),undefined);
+  assert.equal(ledger.read(candidate,ids[1]),'safe result 2');
+  assert.equal(ledger.read(candidate,added),'safe result 10');
+  assert.equal(ledger.list(candidate).filter(r=>r.tool==='task.weather'&&r.available).length,9);
+});
+
+test('only confirmed pages authorize their visible IDs, with expiry and per-owner isolation',async t=>{
+  const {TaskPages}=await import('../../bin/harness/tasks/pages.js');
+  t.mock.timers.enable({apis:['Date','setTimeout'],now:1700000000000});
+  const pages=new TaskPages(),owner={groupId:'A',userId:'alice'};
+  const records=Array.from({length:12},(_,n)=>({id:'secret-'+n,tool:'web_research',available:true}));
+  const first=pages.open(owner,records);
+  assert.equal(first.select(8),undefined);
+  assert.doesNotMatch(JSON.stringify(first.list(8)),/secret-/);
+  assert.equal(pages.open(owner,records).select(8),undefined);
+  first.confirm();
+  const changed=[{...records[0],id:'new'},...records];
+  assert.equal(pages.open(owner,changed).select(8).id,'secret-8');
+  assert.equal(pages.open(owner,changed.filter(r=>r.id!=='secret-8')).select(8),undefined);
+  for(const other of [{...owner,userId:'bob'},{...owner,groupId:'B'}])
+    assert.equal(pages.open(other,changed).select(8),undefined);
+  const stale=pages.open(owner,changed);
+  t.mock.timers.tick(600000);
+  assert.equal(stale.select(8),undefined);
+  assert.equal(pages.open(owner,changed).select(8),undefined);
 });

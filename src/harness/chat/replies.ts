@@ -75,9 +75,9 @@ export class ChatReplies {
     }
     const records=this.delegations.ledger?.list(last).filter(t=>
       !t.tool.startsWith('task.') || this.delegations.agents!.allowed(groupId,t.tool.slice(5)))??[];
-    const taskPage=(start:number)=>records.slice(start,start+taskPageSize).map(({id,...record},i)=>({index:start+i,...record}));
-    if (records.length) context.taskRecords=taskPage(0);
-    if (records.length>taskPageSize) context.taskRecordCount=records.length;
+    const page=this.delegations.pages.open(last,records);
+    if (page.visible.length) context.taskRecords=page.visible;
+    if (records.length>taskPageSize || page.visible[0]?.index) context.taskRecordCount=records.length;
     if (this.ports.documents && (context.triggers.some(m=>m.explicit || m.mentionedBot) || context.interest?.mode==='direct') &&
         context.triggers.every(m=>m.userId===last.userId && this.ports.documents!.accepts(m)) &&
         context.triggers.some(hasUserText)) {
@@ -197,8 +197,8 @@ export class ChatReplies {
     const host: ChatHost = {
       phase:'initial',prepareTask:type=>this.delegations.agents!.prepare(last,type),
       controlTask:(index,action)=>action==='list'
-        ? {kind:'feedback',data:{taskRecords:taskPage(index),taskRecordCount:records.length}}
-        : this.delegations.control(last,records[index],action,active),
+        ? {kind:'feedback',data:{taskRecords:page.list(index),taskRecordCount:records.length}}
+        : this.delegations.control(last,page.select(index),action,active),
       ...lookupHost(()=>history.fork(context.triggers)),
       sourceIds,history,live,send,active,eligible,
       delegate:(name,ack,web)=>delegate(invocation.name,name,ack,web,undefined,registered),
@@ -225,6 +225,7 @@ export class ChatReplies {
       await send([{type:'text',text:final.text}],signal,undefined,undefined,()=>{
         if (!active()) throw new BridgeError('QQ_DENIED','Tool revoked.');
       });
+      page.confirm();
     } else {
       await send(result.segments,signal,undefined,undefined,result.beforeDelivery);
       result.delivered?.();

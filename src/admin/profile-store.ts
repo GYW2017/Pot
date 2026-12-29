@@ -336,6 +336,11 @@ export class GroupProfiles {
     const role=this.db.prepare('SELECT role FROM actors WHERE key=?').get(actor)?.role;
     return role==='admin'||role==='owner';
   }
+  localOnly(key:string) {
+    const state=this.load(key);
+    if (!state || state.seq<=state.done) return false;
+    return !this.db.prepare("SELECT 1 FROM events WHERE member=? AND seq>? AND body<>'' LIMIT 1").get(key,state.done);
+  }
   due(now:number,allowModel=true) {
     this.cleanup(now);
     const rows=this.schedule.maintenance(now);

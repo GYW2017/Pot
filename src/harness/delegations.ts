@@ -1,3 +1,4 @@
+import { TaskPages } from './tasks/pages.js';
 import { fitTaskResult } from './tasks/result.js';
 import { sourceKey } from '../shared/storage.js';
 import type { JobStore,Ticket } from './tasks/ledger.js';
@@ -53,6 +54,7 @@ const text=(value:string):Segment[]=>[{type:'text',text:value}];
 // The scheduler owns cancellation from then on, including jobs still queued.
 export class Delegations {
   readonly scheduler:Scheduler;
+  readonly pages=new TaskPages();
   private readonly jobs=new Set<Job>();
   private readonly latest=new Map<string,string>();
   constructor(notify?:(task:Task)=>void,private readonly changed:()=>void=()=>{},
@@ -118,7 +120,7 @@ export class Delegations {
 
   interrupt(group:string) { this.latest.delete(group); }
 
-  observe(message:Message) {
+  observe(message:Message): false | {turnId?:string;action:'merged'|'cancel'} {
     const {groupId,userId,id}=message;
     const previous=this.latest.get(groupId);
     this.latest.set(groupId,id);
@@ -129,8 +131,9 @@ export class Delegations {
     if (job.stage==='sending' || lookup.cancelled || !lookup.allowed() ||
         previous!==(lookup.updates.ids.at(-1) ?? lookup.source)) return false;
     const action=lookup.updates.accept(message,Date.now()-job.started);
-    if (action==='cancel') return this.cancelLookup(lookup);
-    return action==='merged';
+    if (action==='merged' || (action==='cancel' && this.cancelLookup(lookup)))
+      return {turnId:job.turnId,action};
+    return false;
   }
 
   private cancelLookup(lookup:NonNullable<Job['lookup']>) {

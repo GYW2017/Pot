@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { duration, traceId, UsageDiagnostics } from './usage-diagnostics.js';
 import { JsonWriter } from './json-writer.js';
+import { mainTools } from './main-tools.js';
 import { z } from 'zod';
 import { agentRole, modelSchema } from '../shared/model-contract.js';
 import { type TokenUsage, type TransportFailure } from '../shared/errors.js';
@@ -14,6 +15,8 @@ const counters = z.object({
   uncached: count, cacheRead: count, cacheWrite: count, unclassified: count,
   output: count, totalTokens: count,
   retryTokens:count.default(0),retryUncached:count.default(0),
+  singleCalls:count.default(0),singleToolChanges:count.default(0),singleUncached:count.default(0),singleRead:count.default(0),
+  layoutSwitches:count.default(0),
   prefixChecks:count.default(0),prefixChanges:count.default(0),
   prefixToolChanges:count.default(0),prefixResets:count.default(0),
   prefixHeadChanges:count.default(0),prefixTailChanges:count.default(0),prefixFirst:count.default(0),
@@ -42,8 +45,21 @@ type FailureSample = {
 };
 type Sample = Row & FailureSample & { turnId?:string; time: number; durationMs: number; routing?:UsageEvent['routing']; historyPrefix?:UsageEvent['historyPrefix']; voiceDeclared?:boolean };
 
+// Only built-in display titles belong in console snapshots. A tool ID can
+// contain a private extension or service name, even if the call never ran.
+const toolTitles = new Map(Object.entries(mainTools.titles()));
+function displayPrefix(prefix: NonNullable<UsageEvent['historyPrefix']>) {
+  const label = (name:string) => {
+    const title = toolTitles.get(name);
+    return title && title !== name ? title : '其他工具';
+  };
+  const {added,removed,...rest}=prefix;
+  return {...rest,...(added && {added:added.map(label)}),...(removed && {removed:removed.map(label)})};
+}
+
 function empty(): Counts {
   return { calls: 0, failed: 0, missing: 0, retries:0, uncached: 0, cacheRead: 0, cacheWrite: 0,
+    singleCalls:0,singleToolChanges:0,singleUncached:0,singleRead:0,layoutSwitches:0,
     unclassified: 0, output: 0, totalTokens: 0, retryTokens:0, retryUncached:0, prefixChecks:0, prefixChanges:0,
     prefixToolChanges:0,prefixResets:0,prefixHeadChanges:0,prefixTailChanges:0,prefixFirst:0,reasoningTokens:0,splitOutput:0,splitCalls:0,overlapSamples:0,failedMissing:0 };
 }
@@ -156,8 +172,16 @@ export class UsageMeter {
       delta.retryTokens=delta.totalTokens;
       delta.retryUncached=delta.uncached;
     }
-    if (event.historyPrefix && event.historyPrefix.matched==null) delta.prefixFirst=1;
-    if (event.historyPrefix?.matched!=null) {
+    const prefix=event.historyPrefix;
+    if (prefix?.layoutChanged) delta.layoutSwitches=1;
+    // A single user item has no complete history blocks to compare.
+    if (prefix?.blocks===0) {
+      delta.singleCalls=1;
+      delta.singleToolChanges=Number(!!prefix.toolsChanged && !prefix.layoutChanged);
+      delta.singleUncached=delta.uncached;
+      delta.singleRead=delta.cacheRead;
+    } else if (prefix && (prefix.matched==null || prefix.layoutChanged)) delta.prefixFirst=1;
+    else if (event.historyPrefix?.matched!=null) {
       delta.prefixChecks=1;
       delta.prefixChanges=Number(!!event.historyPrefix.settingsChanged);
       delta.prefixToolChanges=Number(!!event.historyPrefix.toolsChanged);
@@ -186,7 +210,7 @@ export class UsageMeter {
       ...(failureCode && {failureCode}),...(gateIssue && {gateIssue}),
       ...(retryCause && {retryCause}),
       ...(transport && {transport}),...(retryDelayMs!==undefined && {retryDelayMs}),...(attempt && {attempt}),
-      ...(event.historyPrefix && {historyPrefix:event.historyPrefix}),
+      ...(event.historyPrefix && {historyPrefix:displayPrefix(event.historyPrefix)}),
       ...(event.voiceDeclared !== undefined && {voiceDeclared:event.voiceDeclared}), ...delta });
     if (this.recent.length > 20) this.recent.pop();
     this.writer?.changed();

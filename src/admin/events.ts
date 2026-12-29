@@ -92,7 +92,7 @@ export class AdminEvents {
     label = '',
     images?: ImageView[],
     nested?: Nested,
-    extra?: Pick<Entry, 'check' | 'search' | 'decision' | 'delivery'>,
+    extra?: Pick<Entry, 'turnId' | 'check' | 'search' | 'decision' | 'delivery'>,
     source?: Pick<Message,'id'|'groupId'>,
   ) {
     const list = this.entries[channel];

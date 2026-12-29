@@ -1,3 +1,4 @@
+import { currentTurnId } from '../turn.js';
 import type { TaskAgents } from '../tasks/agent.js';
 import { userText } from '../../shared/content.js';
 import { pinResearch } from './research-binding.js';
@@ -199,7 +200,7 @@ export class ScheduledReplies {
         reply=await this.agents.run('schedule_create',{groupId,userId:job.id},AbortSignal.any([signal,abort]),
           (active,execution)=>this.timedAnswer(job,active,beginEffect,execution?.session));
         return 'observed';
-      });
+      },{turnId:currentTurnId()});
       const stop = () => this.background.cancel(work.id);
       signal.addEventListener('abort', stop, { once: true });
       try {

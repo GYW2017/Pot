@@ -54,7 +54,7 @@ export class ProfileManager {
   private readonly lastRun=new Map<string,number>();
 
   constructor(private readonly root:string,private readonly config:Config['profileRefresh'],
-    private readonly models:Pick<ModelRouter,'ready'|'roleReady'|'refreshProfile'>, private readonly hooks:Dependencies) {}
+    private readonly models:Pick<ModelRouter,'ready'|'roleReady'|'refreshProfile'> & {readonly memoryRetryAt?:number}, private readonly hooks:Dependencies) {}
 
   private active(group:string) { return this.hooks.canRead?.(group) ?? this.hooks.groups().includes(group); }
   private store(group:string) {
@@ -235,7 +235,7 @@ export class ProfileManager {
     };
   }
 
-  private async refreshSlice(group:string,store:GroupProfiles,work:Work,signal:AbortSignal,valid:()=>boolean,sessionScope?:string) {
+  private async refreshSlice(group:string,store:GroupProfiles,work:Work,signal:AbortSignal,valid:()=>boolean,sessionScope?:string,admitted=()=>true) {
     const {actor,key}=work;
     const trusted=()=>!actor || !this.roleSeen.has(actor) || ['owner','admin'].includes(this.roleSeen.get(actor)!);
     if (!valid() || !trusted()) return 'stale';
@@ -246,7 +246,7 @@ export class ProfileManager {
         member:key,
         beforeAttempt:()=>{
           if (!valid() || !trusted()) throw new BridgeError('PROFILE_STALE','Profile request no longer active.');
-          if (!this.models.ready || !this.models.roleReady('memory'))
+          if (!admitted() || !this.models.ready || !this.models.roleReady('memory'))
             throw new BridgeError('DISABLED','Profile model unavailable.');
         },
         validate:text=>applyProfile(work.draft.profile,work.events,text),
@@ -268,6 +268,9 @@ export class ProfileManager {
   detail(group:string,key:string) {
     const data=this.store(group)?.detail(key);
     return data && {...data,running:this.running(group,key)};
+  }
+  localOnly(group:string,key:string) {
+    return this.store(group)?.localOnly(key) ?? false;
   }
   manual(group:string,key:string,now=Date.now()) {
     const accepted=this.store(group)?.request(key,'manual',now);
@@ -303,7 +306,8 @@ export class ProfileManager {
     // Foreground chat, including activity in other groups, need not be idle.
     if(!host||this.scheduled)return;
     try{
-      const modelReady=()=>this.models.ready && this.models.roleReady('memory');
+      const modelReady=()=>this.models.ready && this.models.roleReady('memory') &&
+        (this.models.memoryRetryAt??0)<=Date.now();
       const allowModel=modelReady();
       const candidates=this.hooks.groups().flatMap(group=>{
         const store=this.store(group);
@@ -322,7 +326,10 @@ export class ProfileManager {
           if(!valid())return 'skipped';
           work=store.prepare(key,Date.now());
           if(!work)return 'skipped';
-          const outcome=await this.refreshSlice(group,store,work,signal,valid);
+          // A local-only batch may have gained text while waiting, or
+          // another role may have hit 429 after we selected this member.
+          if (work.input && !modelReady()) return 'skipped';
+          const outcome=await this.refreshSlice(group,store,work,signal,valid,undefined,modelReady);
           if(outcome==='stale')return 'skipped';
           more=true;
           return 'proposed';
@@ -341,7 +348,7 @@ export class ProfileManager {
           this.hooks.changed();
           if(more)this.kick();
         }
-      });
+      },{memoryCheckAtCall:true});
       this.scheduled={group,key,host,id};
       void done.then(()=>{
         // A queued job can be cancelled before its callback is entered.

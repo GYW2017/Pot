@@ -108,8 +108,12 @@ export interface ModelRequest {
   cacheSessionId?:string;
   // Host-generated boundaries within the serialized, time-scoped messages.
   historyLayout?: { past: number; linked: number };
+  // Host diagnostic only. Never serialized into the prompt.
+  phase?: 'gate'|'initial'|'followUp'|'scheduled'|'schedule'|'feedback';
   audioPcm?:Buffer;
   imagePlugin?:string;
+  previewEdge?:number;
+  region?:import('../shared/vision-input.js').ImageRegion;
   audioPlugin?:string;
   imageSha256?: string | string[];
   // Transient generated image, never serialized into a bridge frame.
@@ -127,6 +131,8 @@ export interface ModelResult {
   // Local comparison only. The provider's reported cache reads remain authoritative.
   historyPrefix?: {
     blocks:number; matched?:number; settingsChanged?:boolean;
+    sessionTag?:string; phase?:ModelRequest['phase']; layoutChanged?:boolean;
+    added?:string[]; removed?:string[]; firstDifference?:'instructions'|'headTools'|'history'|'tailTools'|'turn'|'same';
     toolPlacement?:'head'|'tail'; toolsChanged?:boolean; instructionsChanged?:boolean; tailTools?:boolean;
   };
   sources?: WebLink[];

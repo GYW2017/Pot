@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
 import { boundedJsonLines, BoundedJsonlWriter, leadingJsonId } from '../shared/bounded-jsonl.js';
 import { agentRole,toolCallSchema,BridgeError,maxBridgeRequests,maxFrameBytes,piSelection,piTargetFor,usageSchema,webResults,webLinks,webFetchResult,webFetchTask,type WebFetchTask,type PiSelection } from '../bridge/protocol.js';
+import { compactGate, gateRowHint } from './gate-wire.js';
 import { codexHistory, HistoryPrefixes, TruncatedCompletion } from './codex-history.js';
 import type { ModelProvider, ModelRequest, ModelResult, ModelTarget } from './contracts.js';
 
@@ -206,23 +207,25 @@ export class PiProvider implements ModelProvider {
   }
 
   private completeFrame(request: ModelRequest, target: ModelTarget, captionId?: string): Promise<ModelResult> {
-    const { system, signal, content, timeoutMs } = request;
+    const { signal, content, timeoutMs } = request;
+    const system=request.role==='interest' ? request.system+'\n'+gateRowHint : request.system;
     const jsonObject = !request.imageSha256 && !request.tools?.length && target.provider==='deepseek' && ['main','interest','personality','outbound'].includes(request.role) ? true : undefined;
     const parts = this.native && target.provider === 'openai-codex' ? codexHistory(request) : undefined;
-    const params = { ...target, role:this.native || request.tools?.length || request.role==='task' ? request.role : undefined,
+    const params = { ...target, role:this.native || request.imagePlugin || request.tools?.length || request.role==='task' ? request.role : undefined,
       taskSteps:request.taskSteps,
       system: parts ? system + '\n同一会话按先后分成多段 JSON，依次合并各段 messages。前面各段仅作历史资料，只有最后一段的 triggerIds 指定本轮。linkedHistory 是额外引用的更早记录。' : system,
       jsonObject,
       webSearch:request.webSearch,tools:request.tools,
       sessionId:this.native && target.provider==='openai-codex'?request.cacheSessionId:undefined,
-      imagePlugin:request.imagePlugin,
+      imagePlugin:request.imagePlugin,previewEdge:request.previewEdge,region:request.region,
       audioPlugin:request.audioPlugin,
       audioPcm:request.audioPcm?.toString('base64'),
-      imageSha256: request.imageSha256, captionId, messages: parts ?? [{ role: 'user', content }], timeoutMs };
+      imageSha256: request.imageSha256, captionId, messages: compactGate(request,parts ?? [{role:'user',content}]), timeoutMs };
     return this.exchange('complete',params,signal,timeoutMs,(result,usage)=>{
-      const compare = () => parts && params.sessionId
+      const compare = () => params.sessionId && !request.imageSha256 && !request.drawing &&
+        (request.role==='main' || request.role==='interest')
         ? (this.prefixes ??= new HistoryPrefixes()).compare(params.sessionId, target, params.system, request.tools,
-          parts, result.tailTools===true)
+          params.messages, result.tailTools===true,request.phase)
         : undefined;
       const names=result.declaredTools;
       const declaredTools=Array.isArray(names) ? request.tools?.map(t=>t.name).filter(name=>names.includes(name)) : undefined;

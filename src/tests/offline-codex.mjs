@@ -30,11 +30,13 @@ globalThis.fetch = async (url, init) => {
   const prompt=[instructions,...input.filter(item=>['developer','system'].includes(item.role) && item.type!=='additional_tools')];
   const system=JSON.stringify(prompt).includes('自然回复') ? fingerprint(prompt) : undefined;
   const declarations=fingerprint([tools,...input.filter(item=>item.type==='additional_tools')]);
-  const lastHistory=input.findLastIndex((item,index)=>item.role==='user' && index<input.length-1);
+  const firstUser=input.findIndex(item=>item.role==='user');
+  const lastUser=input.findLastIndex(item=>item.role==='user');
+  const lastHistory=input.findLastIndex((item,index)=>item.role==='user' && index<lastUser);
   const toolAt=input.findIndex(item=>item.type==='additional_tools');
-  const historyHead=fingerprint([instructions,tools,input.slice(0,lastHistory+1)]);
+  const historyHead=fingerprint([instructions,tools,input.slice(0,lastHistory<0 ? lastUser : lastHistory+1)]);
   appendFileSync(join(process.env.PI_CODING_AGENT_DIR,'requests.jsonl'),JSON.stringify({messages,voice,id,taskTrace,tools:names,system,declarations,speech,
-    historyHead,tailTools:toolAt>lastHistory && toolAt<input.length-1 && !tools?.length})+'\n');
+    historyHead,toolAt,firstUser,lastUser,tailTools:lastHistory>=0 && toolAt>lastHistory && toolAt<lastUser && !tools?.length})+'\n');
   const last = messages.at(-1);
   if (last.includes('pot-codex-first-429') && !rejected.has('429')) {
     rejected.add('429');

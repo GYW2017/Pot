@@ -112,7 +112,15 @@ export function usagePanel({ scopeTitle }) {
         name.append(element('small', row.routing === 'first' ? '本次运行首次使用该标识' : '沿用会话标识'));
       if (recent && row.historyPrefix) {
         const {blocks, matched, settingsChanged, instructionsChanged, toolsChanged, tailTools}=row.historyPrefix;
-        const status=matched==null?'首次分段':'开头相同 '+matched+' / '+blocks+' 段';
+        const {sessionTag,phase,firstDifference,added=[],removed=[],layoutChanged}=row.historyPrefix;
+        const stage={gate:'门控',initial:'首轮',followUp:'跟进',scheduled:'定时',schedule:'定时管理',feedback:'工具反馈'}[phase];
+        const first={instructions:'指令或模型',headTools:'头部工具',history:'历史块 '+(matched+1),
+          tailTools:'尾部工具',turn:'本轮内容',same:'无变化'}[firstDifference];
+        const status=!blocks ? '单段请求' : matched==null || layoutChanged ? '首次分段':'开头相同 '+matched+' / '+blocks+' 段';
+        if (sessionTag) name.append(element('small',['会话 '+sessionTag,stage,layoutChanged && '分段方式变化',
+          first && '首处差异 · '+first].filter(Boolean).join(' · ')));
+        if (added.length || removed.length) name.append(element('small',[
+          added.length && '新增 '+added.join('、'),removed.length && '移除 '+removed.join('、')].filter(Boolean).join(' · ')));
         const changes=[instructionsChanged && '指令或模型变化',toolsChanged && '工具清单变化',
           settingsChanged && !instructionsChanged && !toolsChanged && '指令或工具配置变化',tailTools && '工具后置'];
         name.append(element('small',['本地历史',status,...changes].filter(Boolean).join(' · ')));
@@ -134,6 +142,10 @@ export function usagePanel({ scopeTitle }) {
       if (row.retries) name.append(element('small', recent ? '重试' : '含重试 ' + row.retries + ' 次'));
       if (!recent && row.retryTokens) name.append(element('small','重试用量 '+number.format(row.retryTokens)+
         ' · 非缓存输入 '+number.format(row.retryUncached)));
+      if (!recent && row.singleCalls) name.append(element('small','单段请求 '+row.singleCalls+
+        ' 次 · 单段间工具变化 '+row.singleToolChanges+' 次 · 非缓存 '+number.format(row.singleUncached)+
+        ' · 缓存读取 '+number.format(row.singleRead)));
+      if (!recent && row.layoutSwitches) name.append(element('small','分段方式变化 '+row.layoutSwitches+' 次'));
       if (!recent && (row.prefixFirst || row.prefixHeadChanges || row.prefixTailChanges))
         name.append(element('small','首次分段 '+(row.prefixFirst??0)+' 次 · 头部工具变化 '+(row.prefixHeadChanges??0)+
           ' 次 · 仅尾部工具变化 '+(row.prefixTailChanges??0)+' 次（新记录）'));

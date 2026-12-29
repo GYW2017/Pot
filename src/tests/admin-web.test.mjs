@@ -1357,3 +1357,42 @@ test('a trace button joins the message and the decision without changing the sto
   assert.match($('messages').textContent,/其他群消息/);
   assert.equal(live.length,3);
 });
+
+test('a trace outlives the live window, resolving a short prefix only across a unique source',t=>{
+  page(t);
+  const render=messagePanel({act:()=>{}},createLabels());
+  const turnId='fee7ac10-7414-4207-8aa6-ff3c8fd368fb';
+  const events=new AdminEvents();
+  events.record('live','user','first','',undefined,undefined,{turnId});
+  events.record('log','system','still in log','',undefined,undefined,{turnId});
+  for(let i=0;i<50;i++) events.record('live','note','other');
+  const state={entries:events.entries,aggregation:{windowMs:1,maxBatch:1,maxWaitMs:1},
+    usage:{recent:[{turnId,uncached:20,cacheRead:10}]}};
+  $('messageSearch').value=turnId;
+  render(state);
+  assert.match($('messages').textContent,/still in log/);
+  assert.match($('turnStats').textContent,/非缓存输入 20.*缓存读取 10/);
+  events.clear('log');
+  render(state);
+  assert.equal($('turnTrace').hidden,false);
+  state.usage.diagnostics=[{turnId:turnId.slice(0,-1)+'a',failed:true,failureCode:'TIMEOUT'}];
+  $('messageSearch').value='#fee7ac10';
+  render(state);
+  assert.equal($('turnTrace').hidden,true);
+});
+
+test('the console labels short tool changes separately from segmented history resets',t=>{
+  page(t);
+  const meter=new UsageMeter(),render=usagePanel(createLabels());
+  const event={target:{provider:'openai-codex',model:'test'},role:'main',task:'chat',durationMs:30,
+    usage:{input:300,output:1,cacheRead:10},failed:false};
+  meter.record({...event,historyPrefix:{sessionTag:'abcdef123456',blocks:0,phase:'initial'}});
+  meter.record({...event,historyPrefix:{sessionTag:'abcdef123456',blocks:0,matched:0,phase:'feedback',
+    firstDifference:'headTools',toolsChanged:true,toolPlacement:'head',added:['private_extension'],removed:['schedule_list']}});
+  $('usage').open=true;
+  render({usage:meter.snapshot()});
+  assert.match($('usageEvents').textContent,/会话 abcdef123456.*工具反馈.*头部工具.*新增 其他工具.*移除 查询定时任务/);
+  assert.doesNotMatch(JSON.stringify(meter.snapshot()),/schedule_list|private_extension/);
+  assert.match($('roleUsage').textContent,/单段请求 2 次.*单段间工具变化 1 次.*非缓存 600.*缓存读取 20/);
+  assert.doesNotMatch($('roleUsage').textContent,/首段不匹配/);
+});

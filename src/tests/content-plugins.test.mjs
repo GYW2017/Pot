@@ -334,3 +334,48 @@ test('a sender-only save never changes a resolver and rejects assigning an input
   assert.deepEqual(s.snapshot().senders,after.senders);
   assert.equal(new ContentSettings(path,vision).snapshot().senders.audio,'standard');
 });
+
+test('Pi preview limits persist through the content editor without changing the detail resolver',t=>{
+  const path=join(temp(t),'content.local.json');
+  writeFileSync(path,JSON.stringify(defaults));
+  const settings=new ContentSettings(path,vision);
+  const {version,services,resolvers}=settings.snapshot();
+  const service=services.find(s=>s.plugin==='pi-vision');
+  assert.equal(service.controls.find(c=>c.key==='previewEdge').value,1024);
+  assert.throws(()=>settings.options({version,id:service.id,values:{previewEdge:7}}));
+  settings.options({version,id:service.id,values:{previewEdge:0}});
+  const next=new ContentSettings(path,vision).snapshot();
+  assert.equal(next.services.find(s=>s.id===service.id).controls.find(c=>c.key==='previewEdge').value,0);
+  assert.deepEqual(next.resolvers,resolvers);
+});
+
+test('HTTP detail crops only the approved asset and separates crop coordinates in the cache',async t=>{
+  const {createRequire}=await import('node:module');
+  const sharp=createRequire(new URL('../../bin/package.json',import.meta.url))('sharp');
+  const photo=await sharp({create:{width:100,height:50,channels:3,background:'green'}}).png().toBuffer();
+  const images=[];
+  const server=createServer(async(req,res)=>{
+    const chunks=[];
+    for await (const chunk of req) chunks.push(chunk);
+    const data=JSON.parse(Buffer.concat(chunks));
+    if(data.task==='image')return res.end(JSON.stringify({summary:'green'}));
+    images.push(Buffer.from(data.images[0].base64,'base64'));
+    res.end(JSON.stringify({items:[{status:'observed',basis:'crop '+images.length}]}));
+  });
+  server.listen(0,'127.0.0.1');
+  await once(server,'listening');
+  t.after(()=>server.close());
+  const cfg=serviceConfig('http://127.0.0.1:'+server.address().port+'/recognize');
+  const cache=new ImageCache(temp(t),limits,new ContentRegistry(vision,cfg),async()=>photo);
+  t.after(()=>cache.close());
+  const m=await enrich(cache);
+  const crop=x=>cache.detail(m,{action:'inspect',message:m,from:'current',
+    selected:[{asset:m.attachments[0],index:1}],query:{question:'细节',intent:'text',position:'all',
+      region:{x,y:0,width:0.5,height:1}}},signal(),()=>{});
+  assert.equal((await crop(0)).basis,'crop 1');
+  assert.equal((await crop(0)).basis,'crop 1');
+  assert.equal((await crop(0.5)).basis,'crop 2');
+  assert.equal((await inspect(cache,m,'细节')).basis,'crop 3');
+  assert.equal((await sharp(images[0]).metadata()).width,50);
+  assert.deepEqual(images[2],photo);
+});

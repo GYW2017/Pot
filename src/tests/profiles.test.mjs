@@ -1438,3 +1438,44 @@ test('recalling an administrator command invalidates another member’s pending 
   assert.ok(!store.detail(key).requested.includes('admin'));
   assert.equal(store.commit(work,result(),now),'stale');
 });
+
+test('a provider cooldown permits an image-only local profile increment without allowing any model work',async t=>{
+  const {panel,mode,push,models}=await instance(t);
+  await mode(true,false);
+  push('photo','',{attachments:[picture]},'GROUP_MESSAGE_CREATE');
+  await panel.live.flush();
+  const refresh=t.mock.method(models,'refreshProfile',async()=>assert.fail('must remain local'));
+  const target={group:hash(group),key};
+  models.noteFailure('deepseek','RATE_LIMITED');
+  await panel.action('profile-refresh',target);
+  await tick();
+  assert.equal(panel.live.background.pendingCount,0);
+  assert.equal(panel.profileDetail(target).revision,1);
+  assert.equal(refresh.mock.callCount(),0);
+});
+
+test('the real incoming supplement row is linked to its lookup while later unrelated chat stays independent',{timeout:6000},async t=>{
+  const {WebLookup}=await import('../../bin/harness/web.js');
+  const started=Promise.withResolvers(),resume=Promise.withResolvers();
+  const web=new WebLookup({async search(){
+    started.resolve();
+    await resume.promise;
+    return [{title:'Example',url:'https://example.org/version',summary:'facts'}];
+  }});
+  const {panel,push,mode,sent}=await instance(t,{web,respond:(req,data)=>{
+    if(req.role==='main' && data.triggerIds[0]==='ask' && !data.web)return tool('web_research',{prompt:'software release'});
+  }});
+  await mode(true,true);
+  push('ask','帮我查一下版本');
+  await started.promise;
+  push('addon','补充一下，用一句话概括',{},'GROUP_MESSAGE_CREATE');
+  push('unrelated','其他话题',{author:{member_openid:'other_user',member_role:'member'}});
+  resume.resolve();
+  await panel.live.flush();
+  const users=panel.snapshot().entries.live.filter(e=>e.type==='user');
+  const id=users.find(e=>e.text.includes('查一下版本')).turnId;
+  assert.ok(id);
+  assert.equal(users.find(e=>e.text.includes('补充一下')).turnId,id);
+  assert.notEqual(users.find(e=>e.text.includes('其他话题')).turnId,id);
+  assert.ok(sent.some(r=>r.sourceIds.includes('addon') && r.sourceIds.includes('ask')));
+});
