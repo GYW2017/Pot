@@ -60,16 +60,22 @@ const recallEvent=z.object({
 
 const fileId=z.union([z.string(),z.int()]).transform(String)
   .pipe(z.string().min(1).max(512).regex(/^[^\p{Cc}\p{Cf}]+$/u));
+const fileHash=z.string().trim().min(1).max(256).regex(/^[^\s\p{Cc}\p{Cf}]+$/u).optional();
 const busId=z.union([z.int().nonnegative(),z.string().regex(/^\d+$/).transform(Number)]).optional();
 const fileHandle=Symbol('onebot-file');
-type FileHandle={kind:'group'|'private';peer:string;fileId:string;busId?:number};
+type FileHandle={kind:'group'|'private';peer:string;fileId:string;busId?:number;fileHash?:string};
 
 function documentSource(message:string,index:number,kind:'group'|'private',peer:string,data:Record<string,unknown>) {
   const format=inputFormat(attachmentName(data.name,data.file_name,data.file),'file');
   if (!format) return;
   const source:DocumentSource={id:message+'.'+index,format,size:attachmentSize(data.size,data.file_size)};
   const parsed=fileId.safeParse(data.file_id ?? data.id);
-  if (parsed.success) source.uploadKey=createHash('sha256').update(parsed.data).digest('hex');
+  if (parsed.success) {
+    source.uploadKey=createHash('sha256').update(parsed.data).digest('hex');
+    const hash=kind==='private' ? fileHash.safeParse(data.file_hash ?? data.fileHash).data : undefined;
+    Object.defineProperty(source,fileHandle,{value:{kind,peer,fileId:parsed.data,
+      busId:kind==='group' ? busId.safeParse(data.busid).data : undefined,...(hash && {fileHash:hash})}});
+  }
   if (typeof data.url==='string' && data.url) {
     try {
       const url=fileUrl(data.url).href;
@@ -81,13 +87,19 @@ function documentSource(message:string,index:number,kind:'group'|'private',peer:
     catch { /* An independent opaque file ID may still be usable. */ }
   }
   if (!parsed.success) return;
-  Object.defineProperty(source,fileHandle,{value:{kind,peer,fileId:parsed.data,busId:busId.safeParse(data.busid).data}});
   return source;
 }
 
 export function bindDocument(source:DocumentSource,load:(handle:FileHandle,signal:AbortSignal)=>Promise<Buffer>) {
   const handle=(source as DocumentSource & {[fileHandle]?:FileHandle})[fileHandle];
-  if (handle) source.load=signal=>load(handle,signal);
+  if (!handle) return;
+  const direct=source.load;
+  // Inbound FTN rkeys expire before the 24h quote window. Re-resolve the
+  // opaque handle only when the direct capability returned an HTTP failure.
+  source.load=direct
+    ? signal=>direct(signal).catch(error=>error instanceof Error && error.message==='ONEBOT_FILE_HTTP'
+        ? load(handle,signal) : Promise.reject(error))
+    : signal=>load(handle,signal);
 }
 
 const uploadEvent=z.object({

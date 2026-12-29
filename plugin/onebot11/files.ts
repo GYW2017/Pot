@@ -1,15 +1,53 @@
 import http from 'node:http';
 import https from 'node:https';
+import { isIP } from 'node:net';
 import { inputBytes } from '../../shared/documents.js';
 import { qqAgent, qqProxy } from '../../network/qq.js';
 
 type Open=(url:URL,signal:AbortSignal)=>Promise<import('node:http').IncomingMessage>;
 
+function publicIp(host:string) {
+  const bare=host.startsWith('[') && host.endsWith(']') ? host.slice(1,-1) : host;
+  const kind=isIP(bare);
+  if (kind===4) {
+    const [a,b,c]=bare.split('.').map(Number) as [number,number,number,number];
+    return a!==0 && a!==10 && a!==127 && a<224 &&
+      !(a===100 && (b&0xc0)===64) &&
+      !(a===169 && b===254) &&
+      !(a===172 && (b&0xf0)===16) &&
+      !(a===192 && ((b===0 && (c===0 || c===2)) || (b===88 && c===99) || b===168)) &&
+      !(a===198 && (b===18 || b===19 || (b===51 && c===100))) &&
+      !(a===203 && b===0 && c===113);
+  }
+  if (kind!==6 || bare.includes('.')) return false;
+  // URL normalizes IPv6 literals. Accept only global unicast 2000::/3,
+  // excluding Teredo, benchmarking, documentation and 6to4 ranges.
+  const [left='',right='']=bare.toLowerCase().split('::');
+  if (!left) return false;
+  const head=left.split(':').filter(Boolean);
+  const tail=right ? right.split(':').filter(Boolean) : [];
+  const groups=[...head,...Array<string>(Math.max(0,8-head.length-tail.length)).fill('0'),...tail]
+    .map(g=>parseInt(g,16));
+  const [h0=0,h1=0,h2=0]=groups;
+  return (h0&0xe000)===0x2000 && h0!==0x2002 &&
+    !(h0===0x2001 && (h1===0 || h1===0x0db8 || (h1===2 && h2===0)));
+}
+
+function allowedFtnUrl(url:URL) {
+  const port=url.port ? Number(url.port) : 0;
+  if (port && port!==80 && port!==443 && (port<1024 || port>65535)) return false;
+  if (/(?:^|\.)ftn\.qq\.com$/i.test(url.hostname)) return true;
+  if (/(?:^|\.)nt\.qq\.com\.cn$/i.test(url.hostname))
+    return /^\/(?:ftn_handler\/|download\b)/i.test(url.pathname);
+  return publicIp(url.hostname) &&
+    /^\/(?:ftn_handler\/|asn\.com\/qqdownloadftnv5(?:\/|$))/i.test(url.pathname);
+}
+
 export function fileUrl(raw:unknown) {
   if (typeof raw!=='string' || raw.length>8192 || !URL.canParse(raw)) throw new Error('ONEBOT_FILE_URL');
   const url=new URL(raw);
-  if (!['http:','https:'].includes(url.protocol) || url.username || url.password || url.port || url.hash ||
-      !/(?:^|\.)ftn\.qq\.com$/i.test(url.hostname)) throw new Error('ONEBOT_FILE_URL');
+  if (!['http:','https:'].includes(url.protocol) || url.username || url.password || url.hash ||
+      !allowedFtnUrl(url)) throw new Error('ONEBOT_FILE_URL');
   return url;
 }
 

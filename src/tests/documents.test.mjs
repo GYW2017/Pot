@@ -338,10 +338,11 @@ test('OneBot resolves opaque file IDs on demand and accepts only bounded FTN byt
   await assert.rejects(loading,/ONEBOT_FILE_URL/);
 
   socket.emit('message',JSON.stringify({self_id:1,post_type:'message',message_type:'private',sub_type:'friend',time:2,
-    user_id:4,message_id:9,message:[{type:'file',data:{file_id:'private-id',file_name:'a.txt'}}]}));
+    user_id:4,message_id:9,message:[{type:'file',data:{file_id:'private-id',file_hash:'ntqq-hash-88',file_name:'a.txt'}}]}));
+  assert.doesNotMatch(JSON.stringify(received[1]),/private-id|ntqq-hash-88/);
   const controller=new AbortController();
   const cancelled=received[1].documents[0].load(controller.signal);
-  assert.deepEqual(frames[1],{action:'get_private_file_url',params:{user_id:4,file_id:'private-id'},echo:'2'});
+  assert.deepEqual(frames[1],{action:'get_private_file_url',params:{user_id:4,file_id:'private-id',file_hash:'ntqq-hash-88'},echo:'2'});
   controller.abort();
   await assert.rejects(cancelled,{code:'CANCELLED'});
 
@@ -352,16 +353,53 @@ test('OneBot resolves opaque file IDs on demand and accepts only bounded FTN byt
   assert.doesNotMatch(JSON.stringify(received[2]),/notice-id|report\.pdf|busid/);
 
   assert.equal(fileUrl('http://gzc-download.ftn.qq.com/file').hostname,'gzc-download.ftn.qq.com');
-  for(const value of ['file:///tmp/private','http://127.0.0.1/file','https://qq.com.example.org/file'])
-    assert.throws(()=>fileUrl(value),/ONEBOT_FILE_URL/);
+  assert.equal(fileUrl('http://gzc-download.ftn.qq.com:8080/ftn_handler/file').port,'8080');
+  assert.equal(fileUrl('http://gzc-download.ftn.qq.com:443/ftn_handler/file').port,'443');
+  assert.equal(fileUrl('http://nj-download.nt.qq.com.cn:8080/ftn_handler/file').hostname,'nj-download.nt.qq.com.cn');
+  assert.equal(fileUrl('http://203.205.128.10/asn.com/qqdownloadftnv5?ver=1&rkey=fixture').hostname,'203.205.128.10');
+  assert.equal(fileUrl('http://[240e:97c:2f:1::88]:8080/ftn_handler/file').hostname,'[240e:97c:2f:1::88]');
+  for(const value of [
+    'file:///tmp/private','http://127.0.0.1/file','https://qq.com.example.org/file',
+    'http://gzc-download.ftn.qq.com:22/ftn_handler/file',
+    'https://multimedia.nt.qq.com.cn/other/path',
+    'http://203.205.128.10/other/path',
+    'http://127.0.0.1/asn.com/qqdownloadftnv5',
+    'http://10.0.0.1/ftn_handler/file',
+    'http://172.16.0.1/ftn_handler/file',
+    'http://192.168.1.1/asn.com/qqdownloadftnv5',
+    'http://169.254.169.254/ftn_handler/file',
+    'http://100.64.0.1/asn.com/qqdownloadftnv5',
+    'http://198.18.0.1/asn.com/qqdownloadftnv5',
+    'http://[::1]/ftn_handler/file',
+    'http://[::ffff:203.205.128.10]/ftn_handler/file',
+    'http://[2001:db8::1]/ftn_handler/file',
+    'http://[2002:cbcd:800a::1]/ftn_handler/file',
+  ]) assert.throws(()=>fileUrl(value),/ONEBOT_FILE_URL/);
   const open=async()=>{
     const stream=new PassThrough();
     stream.statusCode=200;stream.headers={'content-length':'4'};
     stream.end('safe');
     return stream;
   };
-  assert.equal((await downloadOneBotFile('http://gzc-download.ftn.qq.com/file',4,signal(),open)).toString(),'safe');
+  assert.equal((await downloadOneBotFile('http://203.205.128.10/asn.com/qqdownloadftnv5?rkey=ok',4,signal(),open)).toString(),'safe');
   await assert.rejects(downloadOneBotFile('http://gzc-download.ftn.qq.com/file',inputBytes+1,signal(),open),/ONEBOT_FILE_SIZE/);
+
+  const {bindDocument}=await import('../../bin/plugin/onebot11/codec.js');
+  const dual=[];
+  decode({selfId:'1',groups:[],friends:['4']},{self_id:1,post_type:'message',message_type:'private',sub_type:'friend',time:3,
+    user_id:4,message_id:10,message:[{type:'file',data:{
+      file_name:'note.txt',file_id:'priv-2',fileHash:'camel-hash',
+      url:'http://203.205.128.10/asn.com/qqdownloadftnv5?rkey=expired',
+    }}]},dual);
+  assert.equal(dual.length,1);
+  dual[0].load=async()=>{throw new Error('ONEBOT_FILE_HTTP');};
+  const refreshed=[];
+  bindDocument(dual[0],async handle=>{
+    refreshed.push(handle);
+    return Buffer.from('refreshed');
+  });
+  assert.equal((await dual[0].load(signal())).toString(),'refreshed');
+  assert.deepEqual(refreshed,[{kind:'private',peer:'4',fileId:'priv-2',busId:undefined,fileHash:'camel-hash'}]);
 });
 
 test('rejected document bytes are unavailable during review and absent from later tool choices',async t=>{
