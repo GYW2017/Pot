@@ -379,3 +379,38 @@ test('HTTP detail crops only the approved asset and separates crop coordinates i
   assert.equal((await sharp(images[0]).metadata()).width,50);
   assert.deepEqual(images[2],photo);
 });
+
+test('HTTP sticker review receives only the original, rejects ordinary results and caches rejection within a group',async t=>{
+  const observed=[];
+  const server=createServer(async(req,res)=>{
+    const chunks=[];
+    for await (const chunk of req) chunks.push(chunk);
+    const data=JSON.parse(Buffer.concat(chunks));
+    observed.push(data);
+    if (data.task==='image')
+      return res.end(JSON.stringify({summary:'preview',sticker:{reusable:true,mood:'开心',scene:'同伴通过考试'}}));
+    if (observed.length===2) return res.end(JSON.stringify({items:[{status:'observed',basis:'好笑'}]}));
+    res.end(JSON.stringify({review:{suitable:false}}));
+  });
+  server.listen(0,'127.0.0.1');
+  await once(server,'listening');
+  t.after(()=>server.close());
+  const config=serviceConfig('http://127.0.0.1:'+server.address().port+'/recognize');
+  const registry=new ContentRegistry(vision,config);
+  const cache=new ImageCache(temp(t),limits,registry,async()=>bytes);
+  t.after(()=>cache.close());
+  const m=await enrich(cache);
+  await assert.rejects(cache.reviewSticker(m,digest,signal()));
+  const [a,b]=await Promise.all([cache.reviewSticker(m,digest,signal()),cache.reviewSticker(m,digest,signal())]);
+  assert.deepEqual(a,{suitable:false});
+  assert.deepEqual(a,b);
+  assert.deepEqual(await cache.reviewSticker(m,digest,signal()),a);
+  assert.equal(observed.length,3);
+  assert.deepEqual(observed[2],{task:'detail',images:[{mediaType:'image/png',base64:bytes.toString('base64')}],
+    query:{intent:'sticker_review'}});
+  const other=await enrich(cache,'qq:a:group:two');
+  await cache.reviewSticker(other,digest,signal());
+  assert.equal(observed.length,4);
+  registry.prepare({...config,resolvers:{...config.resolvers,detail:null}})();
+  assert.equal(await cache.reviewSticker(m,digest,signal()),undefined);
+});

@@ -8,6 +8,7 @@ export interface VisionPort {
   visionCacheVersion():string;
   describeImage(digest:string,signal:AbortSignal,group?:string,context?:RecognitionContext,maxTokens?:number,previewEdge?:number):
     Promise<Recognition & {samples?:number}>;
+  reviewSticker?(digest:string,signal:AbortSignal,scope:string):Promise<import('../recognition.js').StickerReview>;
   inspectImage(digest:string,query:DetailQuery,signal:AbortSignal,scope?:string):Promise<Finding>;
   inspectAlbum(digests:string[],query:DetailQuery,signal:AbortSignal,scope?:string):Promise<Finding[]>;
 }

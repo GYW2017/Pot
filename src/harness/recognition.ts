@@ -6,8 +6,8 @@ import { createHash, randomUUID } from 'node:crypto';
 export type MediaKind = 'image' | 'audio';
 export const recognitionScope = (id: string) => createHash('sha256').update(id).digest('hex').slice(0,12);
 
-// The result contract includes a reusable sticker decision. A v1 caption
-// alone cannot tell us whether the picture was evaluated for reuse.
+// v2 captions can nominate candidates. A nomination, including one
+// restored from disk, never authorizes publication to the sticker library.
 export function recognitionVersion() { return 'original/v2'; }
 
 const label=(max:number)=>z.string().trim().min(1).max(max)
@@ -20,6 +20,31 @@ export const stickerDecision=z.strictObject({
 }).refine(value=>value.mood!==value.scene);
 export type StickerDecision=z.infer<typeof stickerDecision>;
 export interface Recognition {summary:string;sticker?:StickerDecision}
+
+// This is deliberately a separate contract from the low-cost caption.
+// A missing transcription must not be confused with a confirmed text-free image.
+const specific=(min:number,max:number)=>label(max).refine(value=>value.length>=min &&
+  !/看不清|无法(?:确认|辨认|识别|判断)|难以辨认|不确定|内容不明|字迹模糊|^(?:未知|不明|unknown|none|null)$/iu.test(value));
+export const stickerReview=z.discriminatedUnion('suitable',[
+  z.object({suitable:z.literal(false)}),
+  z.strictObject({
+    subject:specific(1,32).refine(value=>!/^(?:主体|表情包|梗图|图片|反应图|不明物体|图中人物|某个角色|图像|具体主体)$/u.test(value)),
+    visual:specific(8,140),
+    motion:specific(4,72).optional(),
+    lettering:specific(1,80).nullable(),
+    meaning:specific(4,80),
+    clear:z.literal(true),
+    standalone:z.literal(true),
+    safe:z.literal(true),
+    suitable:z.literal(true),
+    sticker:stickerDecision,
+  }),
+]).refine(row=>!row.suitable || (row.visual!==row.subject && row.visual!==row.meaning && row.visual!==row.sticker.scene &&
+  row.meaning!==row.sticker.mood && row.meaning!==row.sticker.scene &&
+  !/疑似|似乎|大概|看不出|不太清楚|模糊不清|可能是|好像是|无法辨别/u.test(
+    [row.subject,row.visual,row.meaning,row.motion].join(' ')) &&
+  !containsCredentials([row.subject,row.visual,row.motion,row.lettering,row.meaning,row.sticker.mood,row.sticker.scene].join(' '))));
+export type StickerReview=z.infer<typeof stickerReview>;
 
 // Legacy plain text is a valid caption but never a collection decision.
 export function parseRecognition(raw:string):Recognition {

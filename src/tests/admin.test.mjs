@@ -1,3 +1,4 @@
+import {verdict} from './sticker-fixtures.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, execFileSync } from 'node:child_process';
@@ -1266,11 +1267,13 @@ test('Web Control can confirm removal of a retained group without browsing any o
   const sharp=createRequire(root+'bin/package.json')('sharp');
   const data=await sharp({create:{width:12,height:16,channels:3,background:'#7219fa'}}).png().toBuffer();
   const groupId='qq:1:group:offline';
+  const sticker={reusable:true,mood:'开心',scene:'庆祝朋友获奖'};
   library.learn({id:'sample',groupId,userId:'fake',sticker:true,attachments:[{id:'id',kind:'image'}]},
-    data,{summary:'secret tags',sticker:{reusable:true,mood:'开心',scene:'庆祝朋友获奖'}},()=>true);
+    data,{summary:'preview',sticker},()=>true,async()=>verdict(sticker,{lettering:'secret tags'}));
   await library.idle();
   const scope=hash(groupId);
   const [row]=library.list(scope).items;
+  assert.match(row.tags,/secret tags/);
   await library.close();
   const {entries}=await api('sticker-retained',{});
   assert.equal(entries.length,1);

@@ -10,7 +10,7 @@ import type { Detail, ImagePlan, Finding } from '../harness/image-query.js';
 import type { Config, Message } from '../harness/contracts.js';
 import type { Prepare } from '../harness/ports.js';
 import { mediaDeadline } from '../harness/media-retention.js';
-import { RecognitionContext, recognitionScope, type Recognition } from '../harness/recognition.js';
+import { RecognitionContext, recognitionScope, stickerReview, type StickerReview, type Recognition } from '../harness/recognition.js';
 import { ContentRegistry } from '../harness/content/registry.js';
 import type { Resolvers,ContentModels } from '../harness/content/plugin.js';
 import { IdleCache,hour } from '../shared/idle-cache.js';
@@ -44,6 +44,8 @@ export class ImageCache {
   private readonly originals = new WeakMap<Message, SingleFlight<string, Buffer>>();
   private readonly writes = new Map<string,Promise<Item>>();
   private readonly details:IdleCache<string,Finding[]>;
+  private readonly reviews:IdleCache<string,StickerReview>;
+  private readonly reviewing=new SingleFlight<string,StickerReview>();
   private readonly captions:IdleCache<string,string>;
   private readonly summaries:ImageSummaries;
   private readonly content:ContentRegistry;
@@ -66,6 +68,7 @@ export class ImageCache {
     const files=readdirSync(root);
     const {cacheHours}=this.content.config;
     this.details=new IdleCache(cacheHours.detail*hour);
+    this.reviews=new IdleCache(cacheHours.detail*hour);
     this.captions=new IdleCache(cacheHours.image*hour);
     this.summaries=new ImageSummaries(root,files,cacheHours.image*hour,
       ()=>{this.warning='部分图片摘要无法读取或保存。';},
@@ -81,6 +84,7 @@ export class ImageCache {
     this.unsubscribe=this.content.onChange(()=>{
       const hours=this.content.config.cacheHours;
       this.details.setTime(hours.detail*hour);
+      this.reviews.setTime(hours.detail*hour);
       this.captions.setTime(hours.image*hour);
       this.summaries.setTime(hours.image*hour);
       if (selected!==this.content.get('image')) {
@@ -139,6 +143,7 @@ export class ImageCache {
     clearTimeout(this.cleanup);
     this.summaries.close();
     this.details.clear();
+    this.reviews.clear();
     this.captions.clear();
     this.contexts.clear();
   }
@@ -250,6 +255,35 @@ export class ImageCache {
     const summary=this.cachedSummary(groupId,digest);
     const item=this.summaries.peek(digest);
     if (summary && item?.sticker && item.summary===summary) return {summary,sticker:item.sticker};
+  }
+
+  // Only a separately verified original can produce a verdict. The caption
+  // cache contains candidates, never reviews. No group text goes to a reviewer.
+  async reviewSticker(message:Message,digest:string,signal:AbortSignal,allowed=()=>true) {
+    const resolver=this.content.get('detail');
+    const item=this.items.get(digest),asset=message.attachments[0];
+    if (!item || !asset || message.attachments.length!==1) return;
+    const current=()=>!this.closed && this.content.get('detail')===resolver &&
+      this.bindings.get(message)?.get(asset.id)===digest && this.items.get(digest)===item &&
+      item.created+this.lifetime>Date.now();
+    signal.throwIfAborted();
+    if (!current() || !allowed() || !resolver?.reviewSticker || !resolver.ready()) return;
+    const scope=recognitionScope(message.groupId);
+    const key=scope+':'+digest;
+    const cached=this.reviews.get(key);
+    if (cached) return cached;
+    const result=await this.reviewing.run(key,signal,async shared=>{
+      shared.throwIfAborted();
+      if (!current()) throw new BridgeError('IMAGE_UNAVAILABLE','Sticker source expired.');
+      const source={digest,read:async()=>(await this.read(digest)).bytes};
+      const raw=await resolver.reviewSticker!(source,shared,scope);
+      shared.throwIfAborted();
+      return stickerReview.parse(raw);
+    });
+    signal.throwIfAborted();
+    if (!current() || !allowed()) return;
+    this.reviews.set(key,result);
+    return result;
   }
 
   cachedDrawing(groupId: string, bytes: Buffer) {

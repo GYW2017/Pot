@@ -1,7 +1,7 @@
 import { projectImage } from '../../../shared/vision-projection.js';
 import { z } from 'zod';
 import { definePlugin,type ImageSource } from '../../../harness/content/plugin.js';
-import { parseRecognition } from '../../../harness/recognition.js';
+import { parseRecognition, stickerReview } from '../../../harness/recognition.js';
 import { imageType } from '../../../shared/media.js';
 import { redactCredentials } from '../../../shared/sensitive-text.js';
 import { BridgeError } from '../../../shared/errors.js';
@@ -62,6 +62,10 @@ export default definePlugin('http-vision',settings,({endpoint,timeoutSeconds,tas
     } : undefined,
     detail:tasks.includes('detail') ? {
       ready:()=>true,
+      async reviewSticker(source,signal) {
+        const result=await request([source],signal,{intent:'sticker_review'});
+        return z.object({review:stickerReview}).parse(result).review;
+      },
       async inspect(images,query,signal) {
         const {question,position,intent,region}=query;
         if (region) {

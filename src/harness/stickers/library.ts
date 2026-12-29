@@ -6,18 +6,21 @@ import type { Message, StickerProvider, StickerChoice } from '../contracts.js';
 import type { RepeatedImage } from '../stickers.js';
 import { InputError } from '../../shared/errors.js';
 import { hash, sourceKey } from '../../shared/storage.js';
-import { fingerprint, imageType } from '../../shared/media.js';
+import { gifInfo } from '../../bridge/image-file.js';
+import { fingerprint, imageType, stillWebp } from '../../shared/media.js';
 import { isGroup } from '../../shared/channel.js';
 import { StickerFiles, inspectSticker, forDelivery, type InspectedImage } from './files.js';
 import { StickerIndex, unusedMs, type StickerRow } from './index-store.js';
-import type { Recognition } from '../recognition.js';
-import { keywords, learnedTags } from './matching.js';
+import type { Recognition, StickerReview } from '../recognition.js';
+import { keywords, candidateTags, reviewedTags } from './matching.js';
 import { validInlineText } from '../../shared/inline-text.js';
 
 function checkTags(tags:string) {
   if (containsCredentials(tags) || !validInlineText(tags) || !keywords(tags).length)
     throw new InputError('请填写可检索的情绪、场景或 Emoji 标签。');
 }
+
+type Review=(digest:string,valid:()=>boolean)=>Promise<StickerReview|undefined>;
 
 export class StickerLibrary implements StickerProvider {
   private readonly files:StickerFiles;
@@ -139,28 +142,34 @@ export class StickerLibrary implements StickerProvider {
   }
 
   // Auto-collected images never gain a global grant, even on a hash hit.
-  learn(message:Message,bytes:Buffer,result:Recognition,allowed:()=>boolean) {
+  learn(message:Message,bytes:Buffer,result:Recognition,allowed:()=>boolean,review:Review) {
     const {groupId,id,attachments}=message;
     if (this.closed || !isGroup(groupId) || message.isSelf || message.embedded?.length ||
         message.replyToId || message.unresolvedQuote || message.clipped || attachments.length!==1 ||
         attachments[0]?.quoted || attachments[0]?.path) return;
-    const tags=learnedTags(result);
-    if (!tags || !allowed()) return;
+    // A cached caption or platform sticker flag is never an approval.
+    if (typeof review!=='function' || !allowed() || !candidateTags(result)) return;
     const source=sourceKey(groupId,id);
     if (this.jobs.has(source) || this.jobs.size>=8) return;
     const valid=()=>!this.cancelled.has(source) && allowed();
-    const job=this.save(hash(groupId),bytes,tags,valid,source).catch(error=>{
+    const job=this.save(hash(groupId),bytes,review,valid,source).catch(error=>{
       if (!(error instanceof InputError)) this.warn();
     })
       .finally(()=>{this.jobs.delete(source);this.cancelled.delete(source);});
     this.jobs.set(source,this.track(job));
   }
 
-  private async save(scope:string,bytes:Buffer,tags:string,allowed:()=>boolean,source?:string) {
+  private async save(scope:string,bytes:Buffer,decision:string|Review,allowed:()=>boolean,source?:string) {
     await this.ensurePixels();
     if (!allowed()) return;
     const image=await this.inspect(bytes);
     if (!allowed()) return;
+    // Decode and enforce file limits before spending an original-image call.
+    // Only explicit local uploads can supply their own tags directly.
+    const animated=typeof decision!=='string' && (image.format==='gif' && (gifInfo(bytes)?.frames??0)>1 ||
+      image.format==='webp' && !stillWebp(bytes));
+    const tags=typeof decision==='string' ? decision : reviewedTags(await decision(image.digest,allowed),animated);
+    if (!tags || !allowed()) return;
     await this.files.publish(image,allowed,install=>{
       this.index.register(scope,image,tags,this.now(),source,install);
       this.notify(scope);

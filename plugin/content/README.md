@@ -56,7 +56,11 @@ Pi 会按桥接进程协商图片预览和区域裁剪能力。使用 `POT_PI_BR
 
 `http-vision` 通过 JSON POST 发送图片。只允许 HTTPS 或回环地址上的 HTTP，禁止跳转。请只配置有权接收这些数据的服务。默认只支持 `image`，支持补查的实例可配置 `tasks: ["image","detail"]`。响应体上限 64 KiB。失败时不转发给其他服务。
 
-- 摘要请求含 `task: "image"` 与 `images: [{mediaType, base64}]`。返回 `{"summary":"白猫抬爪","samples":1}`，可选的 `sticker` 必须通过现有的情绪和使用场景校验。
+- 摘要请求含 `task: "image"` 与 `images: [{mediaType, base64}]`。返回 `{"summary":"白猫抬爪","samples":1}`，可选的 `sticker` 只用于提名候选图，不能直接入库。
+- 自动收录另走已选的原图解析器，要求当前群允许回复、使用表情包及原图补查。复核在媒体队列中执行，不等待群友确认。Pi 用 `detail` 模型核对原图。仅有摘要或无复核能力时跳过，不影响聊天和手动导入。
+- HTTP 服务收到 `task: "detail"`、单张原图和 `query: {"intent":"sticker_review"}` 时，应独立识别画面和文字。未看清、含隐私或攻击性内容、无法独立接梗时返回 `{"review":{"suitable":false}}`。通过时按下例返回，只有确定无文字时才填 `lettering: null`。动图还须提供 `motion` 说明前后帧的具体变化，无法辨别时拒绝。
+  `{"review":{"subject":"白猫","visual":"白猫举起两只前爪挡住眼睛","lettering":"没眼看","meaning":"用夸张的遮眼动作表示无奈","clear":true,"standalone":true,"safe":true,"suitable":true,"sticker":{"reusable":true,"mood":"无语","scene":"朋友分享自己闹的乌龙"}}}`
+- 同群同图的完整复核结论仅在内存中按原图补查缓存时长复用。重启后的旧摘要仍需单独复核。
 - 补查请求含 `task: "detail"`、按顺序去重的图片与 `query: {question,position,intent}`。返回 `{"items":[{"status":"observed","basis":"左侧有红字"}]}`。每张图对应一项，状态可选 `observed`、`candidate`、`unknown`。
 - 不会附加 QQ 账号、下载链接、会话凭据或聊天历史。图片和问题本身可能含有私人信息。
 

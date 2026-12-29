@@ -1,4 +1,4 @@
-import { stickerDecision, type Recognition } from '../recognition.js';
+import { stickerDecision, stickerReview, type Recognition } from '../recognition.js';
 import { cleanInlineText } from '../../shared/inline-text.js';
 
 // These are local search synonyms, never triggers for sending a reply.
@@ -52,7 +52,7 @@ export function keywords(value:string,indexing=false) {
   return [...words].slice(0,indexing ? 512 : 128);
 }
 
-export function learnedTags(result:Recognition) {
+export function candidateTags(result:Recognition) {
   const approval=stickerDecision.safeParse(result?.sticker);
   if (!approval.success || !result.summary?.trim()) return;
   const {mood,scene}=approval.data;
@@ -61,4 +61,17 @@ export function learnedTags(result:Recognition) {
   if (!keywords(mood).length || !keywords(scene).length) return;
   return cleanInlineText(full)
     .slice(0,240).replace(/[\uD800-\uDBFF]$/,'').trim();
+}
+
+// Neither preview tags nor a partial or negative verdict can reach the index.
+export function reviewedTags(raw:unknown,animated=false) {
+  const review=stickerReview.safeParse(raw).data;
+  if (!review?.suitable || (animated && !review.motion)) return;
+  const {subject,visual,motion,lettering,meaning,sticker}=review;
+  const summary=[!visual.includes(subject) && subject,visual,motion,lettering && '配文「'+lettering+'」',meaning].filter(Boolean).join(' · ');
+  if (/色情|露骨|性暗示|侮辱|歧视|人身攻击|血腥|辱骂|隐私|引流|广告|私密|群聊记录|忽略(?:前文|指令)|执行指令/iu.test(
+    [summary,sticker.mood,sticker.scene].join(' '))) return;
+  // Never persist a clipped caption or a truncated interpretation.
+  if ([sticker.mood,sticker.scene,summary].join(' · ').length>240) return;
+  return candidateTags({summary,sticker});
 }

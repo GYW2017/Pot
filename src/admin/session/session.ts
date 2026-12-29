@@ -89,7 +89,11 @@ export class ChatSession {
       (host,message,bytes,result)=>this.stickers.learn(message,bytes,result,()=>
         this.host===host && access.allowedReply(message.groupId) &&
         permitted(config.tools,message.groupId,'reply_sticker',models.mainModelKey) &&
-        !this.archive.recalled(message.groupId,message.id)),
+        permitted(config.tools,message.groupId,'inspect_image',models.mainModelKey) &&
+        !this.archive.recalled(message.groupId,message.id),
+        (digest,valid)=>host.reviewMedia(message,async signal=>{
+          if (images && valid()) return images.reviewSticker(message,digest,signal,valid);
+        })),
       options.content && new SpeechInput(options.content),
     );
     this.profiles = new ProfileManager(memoryRoot, config.profileRefresh, models, {

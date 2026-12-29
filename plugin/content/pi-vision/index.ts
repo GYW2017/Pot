@@ -6,7 +6,8 @@ import { BridgeError } from '../../../shared/errors.js';
 
 export default definePlugin(manifest.id,z.strictObject({maxTokens:z.int().min(384).max(4096).default(512),
   previewEdge:previewEdge.default(1024)}),({maxTokens,previewEdge}, {models})=>{
-  const vision=models?.visionFor?.(manifest.id)??models;
+  const adapter=models?.visionFor?.(manifest.id);
+  const vision=adapter??models;
   function active() {
     if (!vision) throw new BridgeError('DISABLED','No vision model configured.');
     return vision;
@@ -19,6 +20,7 @@ export default definePlugin(manifest.id,z.strictObject({maxTokens:z.int().min(38
     },
     detail:{
       ready:()=>!!models && (models.roleReady?.('detail') ?? models.ready!==false),
+      reviewSticker:adapter?.reviewSticker && ((source,signal,scope)=>adapter.reviewSticker!(source.digest,signal,scope)),
       async inspect(images,query,signal,scope) {
         const ids=images.map(i=>i.digest);
         return ids.length===1 ? [await active().inspectImage(ids[0]!,query,signal,scope)]

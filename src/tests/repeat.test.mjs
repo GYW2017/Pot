@@ -1,3 +1,4 @@
+import {learnReviewed} from './sticker-fixtures.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { test } from 'node:test';
@@ -183,7 +184,7 @@ test('a recompressed repeat credits one eligible grant, even if only the first i
   const photo=await sharp(pixels,{raw}).jpeg({quality:75}).toBuffer();
   assert.equal((await sharp(photo).raw().toBuffer()).equals(pixels),false);
   await library.upload(first,'无语');
-  library.learn(post('stored','a','',image('original')),first,
+  learnReviewed(library,post('stored','a','',image('original')),first,
     {summary:'小猫捂脸',sticker:{reusable:true,mood:'无语',scene:'听到离谱发言'}},()=>true);
   await library.idle();
   const foreign='qq:123:group:G2';

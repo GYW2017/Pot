@@ -80,9 +80,19 @@ globalThis.fetch = async (url, options) => {
       req.signal.addEventListener('abort', () => reject(req.signal.reason), { once: true });
     });
   }
+  const stickerReview=prompt==='vision-data' && process.env.TEST_STICKER_REVIEW==='1';
+  if (stickerReview) {
+    const instructions=part.find(item=>item.type==='text')?.text;
+    if (!instructions?.includes('lettering') || !instructions.includes('standalone') ||
+        !body.messages[0].content.includes('表情包审核') || /preview-only|fixture-group/i.test(JSON.stringify(body.messages)))
+      throw Error('Expected isolated sticker review');
+  }
   if (prompt === 'vision-data') body.messages = [];
   let truncated = prompt === 'truncated';
   let content = prompt === 'vision-data' ? 'original received' : prompt === 'Reply only with OK.' ? 'OK' : JSON.stringify(body);
+  if(stickerReview) content=JSON.stringify({subject:'白猫',visual:'白猫双爪抬到耳朵上，闭眼摇头',lettering:'不听不听',
+    meaning:'开玩笑地拒绝对方的建议',clear:true,standalone:true,safe:true,suitable:true,
+    sticker:{reusable:true,mood:'调皮',scene:'朋友提议周末加班时婉拒'}});
   if(Array.isArray(part) && part.some(p=>p.type==='text' && p.text.includes('"stage":"finished"'))) {
     content=JSON.stringify({text:'已结合成图回复'});
   }

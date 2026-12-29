@@ -1,3 +1,4 @@
+import { currentTurnId } from './turn.js';
 import { TaskAgents } from './tasks/agent.js';
 import { mainTools } from './main-tools.js';
 import { sourceKey } from '../shared/storage.js';
@@ -102,6 +103,18 @@ export class Harness {
   get repeater() {
     return this.batches.repeater;
   }
+  // Reviews run behind the current caption, never inline on the reply path.
+  async reviewMedia<T>(message:Message,review:(signal:AbortSignal)=>Promise<T|undefined>) {
+    const queue=this.images.scheduler;
+    if (queue.pendingCount>=maxWaiting) return;
+    let value:T|undefined;
+    const task=queue.schedule('memory',message.groupId,[message.id],async signal=>{
+      value=await review(signal);
+      return value===undefined ? 'skipped' : 'observed';
+    },{turnId:currentTurnId()});
+    return (await task.done).state==='completed' ? value : undefined;
+  }
+
   get background() {
     return this.delegations.scheduler;
   }

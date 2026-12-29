@@ -22,6 +22,7 @@ export interface Resolvers {
   };
   detail:{
     ready():boolean;
+    reviewSticker?(source:ImageSource,signal:AbortSignal,scope:string):Promise<import('../recognition.js').StickerReview>;
     inspect(images:ImageSource[],query:DetailQuery,signal:AbortSignal,scope:string):Promise<Finding[]>;
   };
   document:(bytes:Buffer,format:InputFormat,signal:AbortSignal,page?:number)=>Promise<{text:string;truncated:boolean}>;

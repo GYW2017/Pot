@@ -299,7 +299,7 @@
     <section class="card" data-pages="stickers" hidden>
       <div class="cardTitle"><h2>表情包库</h2><button class="outline" id="stickerRefresh">刷新图库</button></div>
       <p id="stickerStats" class="hint"></p>
-          <p class="hint">识图确认适合接梗且有明确使用场景的图片才会自动收录，仅限来源群使用。手动导入的全局素材长期保留。群内自动素材连续 30 天未发送会清理，收藏或停用时暂停清理。取消收藏或重新启用后从当天重新计算 30 天。像素相同的图片共用首份原文件。</p>
+          <p class="hint">自动收录先从摘要筛选候选图，再由原图解析器核对主体、动作、配文和实际含义。需要开启原图补查和表情包回复，复核可能产生额外模型用量。内容不清、转发不合适或无法复核时跳过。自动收录的图片仅限来源群使用。手动导入的全局素材长期保留。群内自动素材连续 30 天未发送会清理，收藏或停用时暂停清理。取消收藏或重新启用后从当天重新计算 30 天。像素相同的图片共用首份原文件。</p>
       <form id="stickerImport" class="stickerBar">
         <input type="file" id="stickerFile" accept="image/png,image/jpeg,image/webp,image/gif" required aria-label="选择表情包">
         <input id="stickerTags" required maxlength="240" placeholder="描述或标签，例如 白猫捂脸 无语" aria-label="导入标签">
