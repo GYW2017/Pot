@@ -28,6 +28,7 @@ export const failureLabels:Readonly<Record<string,string>>=Object.freeze({
   WEB_SEARCH_RESPONSE:'搜索响应异常',INVALID_MAIN_JSON:'回复格式错误',INVALID_MAIN_SCHEMA:'回复字段错误',
   INVALID_MODEL_OUTPUT:'模型输出无效',PROFILE_INVALID:'画像输出无效',VOICE_CAPABILITY:'语音调用无效',
   TOO_LARGE:'请求或响应过大',MODEL_ERROR:'模型调用异常',
+  IMAGE_REGION_UNSUPPORTED:'外置 Pi 桥未声明区域裁剪能力，请更新桥接程序',
 });
 
 export const transportLabels:Readonly<Record<TransportFailure['kind'],string>>=Object.freeze({

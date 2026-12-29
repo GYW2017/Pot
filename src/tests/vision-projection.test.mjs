@@ -57,3 +57,48 @@ test('only a bounded single detail region may be cropped, after orientation corr
   assert.deepEqual(planImages(sources,selection,[m]).query.region,region);
   assert.equal(planImages(sources,{...selection,images:'all'},[m]).action,'invalid');
 });
+
+test('APNG survives preview byte-for-byte even when sharp exposes just a still, and rejects crops',async t=>{
+  const {crc32,deflateSync}=await import('node:zlib');
+  const {animatedPng}=await import('../../bin/shared/media.js');
+  const u32=n=>{const b=Buffer.alloc(4);b.writeUInt32BE(n);return b;};
+  const chunk=(name,bytes)=>{
+    const data=Buffer.concat([Buffer.from(name),bytes]);
+    return Buffer.concat([u32(bytes.length),data,u32(crc32(data))]);
+  };
+  const dims=Buffer.concat([u32(1200),u32(100)]);
+  const control=n=>chunk('fcTL',Buffer.concat([u32(n),dims,Buffer.alloc(8),Buffer.from([0,1,0,5,0,0])]));
+  const frame=rgb=>{
+    const line=Buffer.concat([Buffer.from([0]),Buffer.alloc(3600,Buffer.from(rgb))]);
+    return deflateSync(Buffer.concat(Array(100).fill(line)));
+  };
+  const bytes=Buffer.concat([Buffer.from('89504e470d0a1a0a','hex'),
+    chunk('IHDR',Buffer.concat([dims,Buffer.from([8,2,0,0,0])])),
+    chunk('acTL',Buffer.concat([u32(2),u32(0)])),
+    control(0),chunk('IDAT',frame([0,0,255])),control(1),
+    chunk('fdAT',Buffer.concat([u32(2),frame([255,0,0])])),chunk('IEND',Buffer.alloc(0))]);
+  assert.equal(animatedPng(bytes),true);
+  assert.equal((await sharp(bytes).metadata()).width,1200);
+  assert.deepEqual(image(await project(bytes,'image/png')),bytes);
+  const region={x:0.5,y:0,width:0.5,height:1};
+  await assert.rejects(project(bytes,'image/png',{role:'detail',region}),/still image/);
+  const {default:http}=await import('../../bin/plugin/content/http-vision/index.js');
+  const resolver=http.create({endpoint:'http://127.0.0.1:9090/',tasks:['detail']},{}).detail;
+  const fetch=t.mock.method(globalThis,'fetch',async()=>assert.fail('must not send a frame or the original'));
+  const file={digest:fingerprint(bytes),read:async()=>bytes};
+  await assert.rejects(resolver.inspect([file],{region},new AbortController().signal),/still image/);
+  assert.equal(fetch.mock.callCount(),0);
+});
+
+test('region pixels are selected on the upright image across all eight EXIF orientations',async()=>{
+  const pixels=Buffer.from(Array.from({length:80*40*3},(_,i)=>(i*47+Math.floor(i/97))%256));
+  for (let orientation=1;orientation<=8;orientation++) {
+    const bytes=await sharp(pixels,{raw:{width:80,height:40,channels:3}}).jpeg().withMetadata({orientation}).toBuffer();
+    const upright=await sharp(bytes).autoOrient().png().toBuffer({resolveWithObject:true});
+    const {width,height}=upright.info;
+    const expected=await sharp(upright.data).extract({left:width/2,top:0,width:width/2,height:height/4}).raw().toBuffer();
+    const region={x:0.5,y:0,width:0.5,height:0.25};
+    const actual=image(await project(bytes,'image/jpeg',{role:'detail',region}));
+    assert.deepEqual(await sharp(actual).raw().toBuffer(),expected,'orientation '+orientation);
+  }
+});

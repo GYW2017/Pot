@@ -25,7 +25,9 @@ export class TaskPages {
       const {tool,state,delivery,available,updated}=record;
       return [{index:page.start+offset,tool,state,delivery,available,updated}];
     });
-    const current=previous && previous.ids.some(id=>live.has(id)) ? previous : list(0);
+    // An empty confirmed page is still a binding. Only a delivered list
+    // response may replace its slots before expiry, including index zero.
+    const current=previous ?? list(0);
     let pending:Page|undefined;
     return {
       visible:project(current),

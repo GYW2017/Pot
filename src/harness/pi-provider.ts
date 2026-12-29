@@ -14,6 +14,12 @@ import { compactGate, gateRowHint } from './gate-wire.js';
 import { codexHistory, HistoryPrefixes, TruncatedCompletion } from './codex-history.js';
 import type { ModelProvider, ModelRequest, ModelResult, ModelTarget } from './contracts.js';
 
+const handshakeSchema=z.object({
+  protocolVersion:z.literal(1),
+  capabilities:z.array(z.string()).optional(),
+});
+type BridgeInfo=z.infer<typeof handshakeSchema>;
+
 type Frame = {id:string|null; progress?:true; result?:Record<string,unknown>; error?:{code:string;message:string;usage?:unknown;transport?:unknown}};
 type Pending = { resolve:(frame:Frame)=>void; reject:(error:BridgeError)=>void; progress?:()=>void };
 
@@ -68,7 +74,8 @@ export class PiProvider implements ModelProvider {
     const input = new BoundedJsonlWriter(child.stdin,maxFrameBytes);
     const closed = new Promise<void>(resolve => child.once('close', () => resolve()));
     const pending = new Map<string,Pending>();
-    const worker = { child, input, pending, closed, started: Date.now(), draining: false };
+    const worker = { child, input, pending, closed, started: Date.now(), draining: false,
+      hello:undefined as Promise<BridgeInfo>|undefined };
     this.workers.add(worker);
     child.once('close', () => this.workers.delete(worker));
     let noise = 0;
@@ -138,10 +145,7 @@ export class PiProvider implements ModelProvider {
     try {
       worker = this.worker = this.spawnWorker();
       const selection = this.native ? await this.selection() : undefined;
-      if (!this.native) {
-        await this.exchange('hello', undefined, AbortSignal.timeout(12000), 12000,
-          data => z.object({protocolVersion:z.literal(1)}).parse(data));
-      }
+      if (!this.native) await this.hello(worker);
       if (this.stopped || worker !== this.worker || this.retry || worker.child.exitCode !== null) return;
       this.healthy = true;
       this.onHealth?.(true, selection);
@@ -295,6 +299,16 @@ export class PiProvider implements ModelProvider {
       z.array(z.object({id:z.string().min(1).max(200)})).parse(result).map(m=>m.id));
   }
 
+  // Some portable installations run a separately upgraded bridge. Share a
+  // single probe per process, never a result from its predecessor.
+  private hello(worker:PiProvider['worker']) {
+    return worker.hello ??= this.exchange('hello',undefined,AbortSignal.timeout(12000),12000,
+      data=>handshakeSchema.parse(data)).catch(error=>{
+        worker.hello=undefined;
+        throw error;
+      });
+  }
+
   private async exchange<T>(method:'complete'|'draw'|'search'|'webfetch'|'models'|'selection'|'hello',params:object|undefined,signal:AbortSignal,timeoutMs:number,
       decode:(result:Record<string,unknown>,usage:ModelResult['usage'])=>T,progress?:()=>void):Promise<T> {
     const handshake = method === 'selection' || method === 'hello';
@@ -304,6 +318,19 @@ export class PiProvider implements ModelProvider {
       await untilAborted(signal,()=>warming);
     }
     const worker = this.worker;
+    if (method==='complete' && params &&
+        (('previewEdge' in params && params.previewEdge!==undefined) || ('region' in params && params.region!==undefined))) {
+      const {capabilities}=await untilAborted(signal,()=>this.hello(worker));
+      if (worker!==this.worker) throw new BridgeError('BRIDGE_EXIT','Bridge replaced during negotiation.');
+      if ('region' in params && params.region && !capabilities?.includes('region'))
+        throw new BridgeError('IMAGE_REGION_UNSUPPORTED','Update the external Pi bridge to inspect a region.');
+      if ('previewEdge' in params && !capabilities?.includes('previewEdge')) {
+        // Legacy default: read the original verified file. Never retry an
+        // inference after INVALID_REQUEST or drop a requested crop.
+        const {previewEdge,...legacy}=params;
+        params=legacy;
+      }
+    }
     const {child, pending} = worker;
     if (this.stopped || (!this.healthy && method !== 'selection' && method !== 'hello') ||
         !child.stdin.writable) throw new BridgeError('BRIDGE_EXIT','Pi bridge unavailable.');

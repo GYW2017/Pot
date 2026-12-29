@@ -563,3 +563,54 @@ test('only confirmed pages authorize their visible IDs, with expiry and per-owne
   assert.equal(stale.select(8),undefined);
   assert.equal(pages.open(owner,changed).select(8),undefined);
 });
+
+for (const offset of [0,1]) test('losing a whole confirmed page at '+offset+' never rebinds an old index until a new list is delivered',async t=>{
+  const {TaskLedger}=await import('../../bin/harness/tasks/ledger.js');
+  const {ModelContexts}=await import('../../bin/admin/model-contexts.js');
+  const {randomBytes}=await import('node:crypto');
+  const {sourceKey}=await import('../../bin/shared/storage.js');
+  const dir=mkdtempSync(join(tmpdir(),'pot-disappearing-page-'));
+  const protector=new ModelContexts(dir,7);
+  protector.key=randomBytes(32);
+  const ledger=new TaskLedger(join(dir,'tasks.sqlite'),protector);
+  const owner=message('owner'),sent=[],inputs=[],config=cfg();
+  const add=n=>{
+    const id=ledger.begin(owner,'web_research',['r'+n]);
+    assert.ok(ledger.beforeSend(id,'private result '+n));
+    ledger.mark(id,'unconfirmed');
+    return id;
+  };
+  const tickets=Array.from({length:offset ? 2 : 9},(_,i)=>add(i));
+  const survivor=offset?1:0;
+  const models=new ModelRouter(config,'deepseek',{deepseek:{async complete(req){
+    if (req.role==='interest') return gate(true,'直接请求',false,10);
+    const data=JSON.parse(req.content);
+    inputs.push(data);
+    if (data.toolFeedback) return answer('listed');
+    const which=data.triggerIds.at(-1);
+    if (which==='list') return tool('task_control',{action:'list',index:offset});
+    if (which==='refresh') return tool('task_control',{action:'list',index:0});
+    return tool('task_control',{action:which==='cancel'?'cancel':'result',index:which==='fresh'?0:offset});
+  }}});
+  const host=new Harness(config,{models,ledger,output:{async send(reply){sent.push(reply.segments[0].text);}}});
+  t.after(async()=>{await host.stop();ledger.close();rmSync(dir,{recursive:true,force:true});});
+  ask(host,'list');await host.flush();
+  assert.equal(sent.at(-1),'listed');
+  assert.equal(inputs.at(-1).toolFeedback.data.taskRecords[0].index,offset);
+  ledger.revoke(groupId,tickets.flatMap((_,i)=>i===survivor?[]:[sourceKey(groupId,'r'+i)]));
+  const replacement=add(9);
+  for (const id of ['stale','cancel']) {
+    ask(host,id);await host.flush();
+    assert.match(sent.at(-1),/已失效/);
+    assert.deepEqual(inputs.at(-1).taskRecords,[]);
+    assert.equal(ledger.read(owner,tickets[survivor]),'private result '+survivor);
+    assert.equal(ledger.read(owner,replacement),'private result 9');
+  }
+  assert.doesNotMatch(JSON.stringify(sent),/private result/);
+  ask(host,'refresh');await host.flush();
+  assert.equal(sent.at(-1),'listed');
+  ask(host,'fresh');await host.flush();
+  assert.equal(sent.at(-1),'private result 9');
+  assert.equal(ledger.read(owner,replacement),undefined);
+  assert.equal(ledger.read(owner,tickets[survivor]),'private result '+survivor);
+});

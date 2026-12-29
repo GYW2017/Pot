@@ -1,7 +1,7 @@
 import {modelReply} from './tool-fixtures.mjs';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtempSync,rmSync,statSync} from 'node:fs';
+import {mkdtempSync,readFileSync,rmSync,statSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {setImmediate as turn} from 'node:timers/promises';
@@ -894,4 +894,75 @@ test('each timer claims an independent trace for inference and delivery even whe
   assert.equal(out[1][0],other);
   assert.ok(traces[0] && out[1][1]);
   assert.equal(new Set([a,b,traces[0],out[1][1]]).size,4);
+});
+
+for (const path of ['81e4e24','f35ec4b','34853ca']) {
+  test('upgrading '+path+' masks expired origins for converted reminders and completed agent results',async t=>{
+    const {openDatabase}=await import('../../bin/harness/sqlite.js');
+    const file=join(workspace(t),'timers.sqlite');
+    t.mock.timers.enable({apis:['Date','setTimeout'],now:start});
+    const db=openDatabase(file);
+    let converted,finished;
+    try {
+      db.exec(readFileSync(new URL('./fixtures/legacy-schedules.sql',import.meta.url),'utf8'));
+      // The intermediate release copied these guesses into permanent columns.
+      if (path!=='81e4e24') db.exec(`
+        ALTER TABLE jobs ADD COLUMN body_source TEXT;
+        ALTER TABLE jobs ADD COLUMN body_archive_source TEXT;
+        UPDATE jobs SET body_source=COALESCE(prompt_source,source),
+          body_archive_source=COALESCE(prompt_archive_source,archive_source);`);
+      if (path==='34853ca') db.exec('PRAGMA user_version=1');
+      assert.equal(db.prepare('SELECT count(*) n FROM receipts').get().n,3);
+      converted=db.prepare("SELECT id FROM jobs WHERE body='converted title' AND kind='reminder'").get().id;
+      finished=db.prepare("SELECT id FROM jobs WHERE status='sent' AND result='answer for finished title'").get().id;
+    } finally {db.close();}
+    const sent=[];
+    for (const pass of [1,2]) {
+      const tasks=new ScheduledTasks(file);
+      try {
+        tasks.bind([room],async job=>sent.push(job.text));
+        tasks.withdraw(room,'start-convert','alice');
+        tasks.withdraw(room,'start-finished','alice');
+        const rows=tasks.snapshot().rows;
+        assert.equal(rows.find(r=>r.id===converted).status,'needs_confirmation');
+        assert.equal(rows.find(r=>r.id===converted).due,null);
+        const list=tasks.invoke(sender('list'),op('list'));
+        assert.match(list.message,/plain reminder/);
+        assert.doesNotMatch(JSON.stringify(list),/converted title|finished title|answer for/);
+        for (const id of [converted,finished])
+          assert.doesNotMatch(tasks.invoke(sender('result'),op('result',id)).message,/converted title|finished title|answer for/);
+        assert.equal(tasks.invoke(sender('incomplete'),{...op('update',converted),when:{afterSeconds:5}}).committed,undefined);
+        if (pass===2) {
+          t.mock.timers.tick(121000);
+          await tasks.idle();
+          assert.deepEqual(sent,['plain reminder']);
+          assert.doesNotMatch(tasks.invoke(sender('cancel'),op('cancel',finished)).message,/finished title/);
+        }
+      } finally {await tasks.close();}
+    }
+  });
+}
+
+test('verified conversion and saved one-shot results survive reopen and still follow the title recall',async t=>{
+  const {tasks,path}=fixture(t);
+  const sent=[];
+  tasks.bind([room],async(job,signal,save)=>save('saved '+job.text));
+  const a=tasks.invoke(sender('a'),create({afterSeconds:30},'agent','original title'));
+  const b=tasks.invoke(sender('b'),create({afterSeconds:1},'agent','ended title'));
+  assert.ok(tasks.invoke(sender('edit'),{...op('update',a.id),prompt:'changed'}).committed);
+  assert.ok(tasks.invoke(sender('convert'),{...op('update',a.id),kind:'reminder'}).committed);
+  t.mock.timers.tick(1000);
+  await tasks.idle();
+  await tasks.close();
+  const after=new ScheduledTasks(path);
+  t.after(()=>after.close());
+  after.bind([room],async job=>sent.push(job.text));
+  assert.match(after.invoke(sender('list'),op('list')).message,/original title/);
+  assert.equal(after.invoke(sender('result'),op('result',b.id)).message,'saved ended title');
+  after.withdraw(room,'a','alice');
+  after.withdraw(room,'b','alice');
+  assert.doesNotMatch(after.invoke(sender('list2'),op('list')).message,/original title|ended title/);
+  assert.doesNotMatch(after.invoke(sender('result2'),op('result',b.id)).message,/saved|ended title/);
+  t.mock.timers.tick(31000);await after.idle();
+  assert.deepEqual(sent,[]);
 });

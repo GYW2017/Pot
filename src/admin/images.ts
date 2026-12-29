@@ -419,6 +419,8 @@ export class ImageCache {
       signal.throwIfAborted();
       this.counters.detailFailures++;
       if (!resolver.ready()) throw err;
+      if (err instanceof BridgeError && err.code==='IMAGE_REGION_UNSUPPORTED')
+        return {status:'unavailable',basis:'当前外置 Pi 桥不支持区域裁剪，需要更新桥接程序。'};
       return {status:'unavailable',basis:'原图补查失败，不能确认具体细节。'};
     }
   }

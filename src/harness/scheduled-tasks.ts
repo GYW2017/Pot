@@ -42,6 +42,46 @@ function origin(m:Sender,due:number){
   return due<expires ? {reply:m.id,expires} : {reply:null,expires:null};
 }
 
+// v0 reused prompt_archive_source for a reminder's body, even when the
+// reminder was converted from an agent after a prompt-only edit. v1 could
+// copy that guess into the title columns. Receipts do not prove authorship.
+function migrateOrigins(db:DatabaseSync,columns:readonly string[]) {
+  const version=Number(db.prepare('PRAGMA user_version').get()?.user_version);
+  const missingTitle=!columns.includes('body_archive_source') || !columns.includes('body_source');
+  if (version>=2 && !missingTitle) return;
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    if (!columns.includes('body_source')) db.exec('ALTER TABLE jobs ADD COLUMN body_source TEXT');
+    if (!columns.includes('body_archive_source')) db.exec('ALTER TABLE jobs ADD COLUMN body_archive_source TEXT');
+    // A reminder whose last edit supplied the body has matching archive
+    // keys. A retime alone cannot establish that fact on an old database.
+    db.exec(`UPDATE jobs SET body_source=COALESCE(body_source,source),
+        body_archive_source=COALESCE(body_archive_source,archive_source)
+      WHERE kind='reminder' AND prompt_archive_source=archive_source`);
+    // v1 paused inherited active agents but could promote an ambiguous
+    // reminder back to an agent. Require a joint title/instruction source.
+    // Finished agents were never checked. Keep their original expiry.
+    db.prepare(`UPDATE jobs SET
+        status=CASE WHEN due IS NULL THEN 'unverified' ELSE 'needs_confirmation' END,
+        last=CASE WHEN due IS NULL THEN COALESCE(last,?) ELSE last END,
+        due=NULL,scheduled_due=NULL,reply=NULL,expires=NULL
+      WHERE status NOT IN ('needs_confirmation','unverified')
+        AND NOT (status='cancelled' AND body='' AND result IS NULL)
+        AND NOT (
+          (kind='reminder' AND source IS NOT NULL AND archive_source IS NOT NULL
+            AND body_source IS source AND body_archive_source IS archive_source
+            AND prompt_archive_source IS archive_source)
+          OR (kind='agent' AND ? AND due IS NOT NULL
+            AND body_source IS NOT NULL AND body_archive_source IS NOT NULL
+            AND body_source IS prompt_source AND body_archive_source IS prompt_archive_source)
+        )`).run(Date.now(),Number(version>=1 && !missingTitle));
+    db.exec('PRAGMA user_version=2; COMMIT;');
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
+}
+
 export class ScheduledTasks {
   private db?:DatabaseSync;
   private timer?:NodeJS.Timeout;
@@ -69,7 +109,7 @@ export class ScheduledTasks {
         CREATE INDEX IF NOT EXISTS jobs_owner ON jobs(scope,owner);
         CREATE TABLE IF NOT EXISTS receipts(event TEXT PRIMARY KEY,created INTEGER NOT NULL,job TEXT NOT NULL);
         CREATE INDEX IF NOT EXISTS receipt_history ON receipts(job,created);`);
-      const columns=db.prepare('PRAGMA table_info(jobs)').all().map(row=>row.name);
+      const columns=db.prepare('PRAGMA table_info(jobs)').all().map(row=>String(row.name));
       if (!columns.includes('archive_source')) db.exec('ALTER TABLE jobs ADD COLUMN archive_source TEXT');
       if (!columns.includes('prompt_archive_source')) db.exec('ALTER TABLE jobs ADD COLUMN prompt_archive_source TEXT');
       if (!columns.includes('prompt_source')) db.exec('ALTER TABLE jobs ADD COLUMN prompt_source TEXT');
@@ -78,24 +118,7 @@ export class ScheduledTasks {
       if (!columns.includes('retry_count')) db.exec('ALTER TABLE jobs ADD COLUMN retry_count INTEGER NOT NULL DEFAULT 0');
       if (!columns.includes('scheduled_due')) db.exec('ALTER TABLE jobs ADD COLUMN scheduled_due INTEGER');
       db.exec('CREATE INDEX IF NOT EXISTS jobs_legacy ON jobs(scope) WHERE due IS NOT NULL AND (archive_source IS NULL OR prompt_archive_source IS NULL)');
-      const missingTitle=!columns.includes('body_archive_source') || !columns.includes('body_source');
-      if (missingTitle || Number(db.prepare('PRAGMA user_version').get()?.user_version)<1) {
-        db.exec('BEGIN IMMEDIATE');
-        try {
-          if (!columns.includes('body_source')) db.exec('ALTER TABLE jobs ADD COLUMN body_source TEXT');
-          if (!columns.includes('body_archive_source')) db.exec('ALTER TABLE jobs ADD COLUMN body_archive_source TEXT');
-          // Unversioned builds include the migration that guessed title
-          // origins from expiring receipts. A surviving first receipt can be
-          // an edit. Only reminders have a single, unambiguous instruction.
-          if (missingTitle) db.exec(`UPDATE jobs SET body_source=COALESCE(prompt_source,source),
-            body_archive_source=COALESCE(prompt_archive_source,archive_source) WHERE kind='reminder'`);
-          db.exec(`UPDATE jobs SET status='needs_confirmation',due=NULL,scheduled_due=NULL,
-              reply=NULL,expires=NULL,result=NULL
-            WHERE due IS NOT NULL AND kind='agent';
-            PRAGMA user_version=1;
-            COMMIT;`);
-        } catch (error) {db.exec('ROLLBACK');throw error;}
-      }
+      migrateOrigins(db,columns);
       this.prune(db,Date.now());
       this.db=db;
       return db;
@@ -205,7 +228,7 @@ export class ScheduledTasks {
     const rows:{group:string;id:string;kind:string;due:number|null;status:string;last:number|null}[]=[];
     if(this.db || existsSync(this.file)){
       try{
-        const recent=this.open().prepare('SELECT id,scope,kind,due,last,status FROM jobs WHERE due IS NOT NULL OR status=\'needs_confirmation\' OR last>=? ORDER BY due IS NULL,due,last DESC')
+        const recent=this.open().prepare('SELECT id,scope,kind,due,last,status FROM jobs WHERE status<>\'unverified\' AND (due IS NOT NULL OR status=\'needs_confirmation\' OR last>=?) ORDER BY due IS NULL,due,last DESC')
           .all(Date.now()-retention) as unknown as Row[];
         for(const row of recent){
           const group=this.targets.get(row.scope);
@@ -253,15 +276,15 @@ export class ScheduledTasks {
       this.prune(db,now);
       if(tool.action==='list'){
         const rows=db.prepare(`SELECT jobs.*, (SELECT MAX(created) FROM receipts WHERE job=jobs.id) AS changed
-          FROM jobs WHERE scope=? AND owner=? ORDER BY due IS NULL,changed DESC,jobs.rowid DESC LIMIT 12`)
+          FROM jobs WHERE scope=? AND owner=? AND status<>'unverified' ORDER BY due IS NULL,changed DESC,jobs.rowid DESC LIMIT 12`)
           .all(scope,owner) as unknown as (Row & {changed:number|null})[];
         const entries=rows.map(row=>({id:row.id,description:this.summary(row),changed:row.changed?beijing(row.changed):undefined}));
         return report(entries.length?entries.map(e=>e.description).join('\n'):'你在这里还没有定时任务。',{entries,purpose:tool.purpose});
       }
       const row=tool.action==='create'?undefined:db.prepare('SELECT * FROM jobs WHERE id=? AND scope=? AND owner=?')
         .get(tool.id,scope,owner) as unknown as Row|undefined;
-      if(tool.action!=='create' && !row)return report(unavailable);
-      if(tool.action==='result')return report(row!.result??this.summary(row!));
+      if(tool.action!=='create' && (!row || row.status==='unverified'))return report(unavailable);
+      if(tool.action==='result')return report(row!.status==='needs_confirmation' ? this.summary(row!) : row!.result??this.summary(row!));
       const event=hash(scope,owner,sender.id);
       const receipt=db.prepare('SELECT job FROM receipts WHERE event=?').get(event);
       if(receipt)return report('这条请求已经处理过了。',{id:String(receipt.job)});

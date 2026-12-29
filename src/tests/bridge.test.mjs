@@ -407,3 +407,12 @@ test('Codex sees only its scheduling phase, and invalid or multiple calls cannot
     await assert.rejects(run('cancel'),{code:'INVALID_MAIN_SCHEMA'});
   }
 });
+
+test('a bridge with an image cache advertises projection features in hello',async t=>{
+  const dir=mkdtempSync(root+'tmp/bridge-vision-');
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const {call}=start(t,['--enable-deepseek','--image-cache',dir]);
+  const result=(await call(hello)).result;
+  assert.equal(result.protocolVersion,1);
+  assert.deepEqual(result.capabilities,['previewEdge','region']);
+});

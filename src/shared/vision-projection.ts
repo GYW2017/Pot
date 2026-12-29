@@ -1,4 +1,4 @@
-import { imageLimit } from './media.js';
+import { animatedPng, imageLimit } from './media.js';
 import { imageRegion, type ImageRegion } from './vision-input.js';
 
 const options={limitInputPixels:48_000_000,failOn:'error' as const};
@@ -8,6 +8,12 @@ const png='image/png';
 export async function projectImage(bytes:Buffer,signal:AbortSignal,edge:number,region?:ImageRegion) {
   signal.throwIfAborted();
   if (!edge && !region) return;
+  // sharp can report only the default still for APNG. Preserve the entire
+  // animation for the model and never crop a frame chosen implicitly.
+  if (animatedPng(bytes)) {
+    if (region) throw Error('Region requires a still image.');
+    return;
+  }
   const {default:sharp}=await import('sharp');
   const meta=await sharp(bytes,options).metadata();
   const swap=(meta.orientation??1)>=5;

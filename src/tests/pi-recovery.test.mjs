@@ -29,7 +29,10 @@ function fixture(t, native=false) {
     "  const {id,method,params}=JSON.parse(line);",
     "  note(method);",
     "  const send=result=>console.log(JSON.stringify({id,result}));",
-    "  if(method==='hello'){send({protocolVersion:1});continue;}",
+    "  const upgraded=existsSync(new URL('upgraded',import.meta.url));",
+    "  if(method==='hello'){send({protocolVersion:1,...(upgraded && {capabilities:['previewEdge','region']})});continue;}",
+    "  if(!upgraded && params && ('previewEdge' in params || 'region' in params)){console.log(JSON.stringify({id,error:{code:'INVALID_REQUEST',message:'legacy'}}));continue;}",
+    "  if(params?.imageSha256)note(params.region?'crop':params.previewEdge!==undefined?'preview':'original');",
     "  if(method==='selection'){send({provider:'deepseek',model:'fixture',ready:true,images:false,search:false,reasoning:'none'});continue;}",
     "  if(method==='cancel'){send({accepted:true});continue;}",
     "  const text=params.messages[0].content;",
@@ -60,7 +63,7 @@ function fixture(t, native=false) {
   pi.onHealth=(ready,selection)=>changes.push([ready,selection?.model]);
   t.after(async()=>{await pi.close();rmSync(dir,{recursive:true,force:true});});
   const router=new ModelRouter(config,'deepseek',{deepseek:pi});
-  return {pi,router,changes,events:()=>readFileSync(join(dir,'events'),'utf8').trim().split('\n')};
+  return {pi,router,changes,upgrade:()=>writeFileSync(join(dir,'upgraded'),''),events:()=>readFileSync(join(dir,'events'),'utf8').trim().split('\n')};
 }
 
 async function until(predicate) {
@@ -178,4 +181,22 @@ test('a stalled Codex transport in the actual Pi bridge rotates while an accepte
   const current=provider.worker;
   await provider.close();
   assert.equal(current.child.exitCode,0);
+});
+
+test('vision feature negotiation is shared per worker and never silently drops a crop',async t=>{
+  const {pi,router,events,upgrade}=fixture(t);
+  const picture={...request('vision',5000),role:'vision',imagePlugin:'pi-vision',imageSha256:'b'.repeat(64)};
+  const preview={...picture,previewEdge:1024};
+  const detail={...picture,role:'detail',region:{x:0,y:0,width:0.5,height:1}};
+  const replies=await Promise.all([pi.complete(preview,target),pi.complete({...preview,previewEdge:0},target)]);
+  assert.deepEqual(replies.map(r=>r.text),['ok','ok']);
+  await assert.rejects(pi.complete(detail,target),{code:'IMAGE_REGION_UNSUPPORTED'});
+  assert.deepEqual(events(),['boot','hello','complete','original','complete','original']);
+  upgrade();
+  await assert.rejects(pi.complete(request('crash'),target),{code:'BRIDGE_EXIT'});
+  await until(()=>!router.ready);
+  await until(()=>router.ready);
+  await pi.complete(preview,target);
+  await pi.complete(detail,target);
+  assert.deepEqual(events().slice(-6),['boot','hello','complete','preview','complete','crop']);
 });

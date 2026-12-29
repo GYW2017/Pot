@@ -98,7 +98,8 @@ async function handle(line: string) {
     case 'selection':
       return native ? send(id,{result:native.selection}) : fail(id,'DISABLED','Pi settings disabled.');
     case 'hello':
-      return send(id, { result: { protocolVersion: 1, enabled } });
+      return send(id, { result: { protocolVersion: 1, enabled,
+        ...(values['image-cache'] && {capabilities:['previewEdge','region']}) } });
     case 'models':
       return send(id, { result: pi.list(request.params.provider) });
     case 'cancel': {
