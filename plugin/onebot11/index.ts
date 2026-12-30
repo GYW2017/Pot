@@ -135,7 +135,7 @@ export class OneBot implements OutputAdapter {
     for(const source of documents) bindDocument(source,async(handle,signal)=>{
       const params=handle.kind==='group'
         ? {group_id:Number(handle.peer),file_id:handle.fileId,...(handle.busId!==undefined && {busid:handle.busId})}
-        : {user_id:Number(handle.peer),file_id:handle.fileId};
+        : {user_id:Number(handle.peer),file_id:handle.fileId,...(handle.fileHash && {file_hash:handle.fileHash})};
       const data=await this.request(handle.kind==='group'?'get_group_file_url':'get_private_file_url',params,signal,12000);
       return downloadOneBotFile(data?.url,source.size,signal);
     });

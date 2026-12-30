@@ -1,4 +1,4 @@
-import {test} from 'node:test';
+import {after,test} from 'node:test';
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
 import {mkdtempSync,rmSync} from 'node:fs';
@@ -15,11 +15,6 @@ const msg=(id,userId='11')=>({groupId:room,id,userId,text:'test',attachments:[],
 const create={action:'create',kind:'agent',source:0,when:{afterSeconds:3600},text:'task',prompt:'frozen'};
 const storage=root=>new ScheduledTasks(join(root,'jobs.sqlite'));
 const bind=tasks=>tasks.bind([room],async()=>assert.fail('unexpected dispatch'));
-function fixture(t) {
-  const root=mkdtempSync(join(tmpdir(),'pot-replay-'));
-  t.after(()=>rmSync(root,{recursive:true,force:true}));
-  return root;
-}
 function inspect(root,sql) {
   const db=openDatabase(join(root,'jobs.sqlite'));
   try {
@@ -40,8 +35,12 @@ if (process.argv[2]==='crash-after-commit') {
   log.withdraw(room,'1','11');
   assert.fail('missing callback');
 } else {
+  const workspace=mkdtempSync(join(tmpdir(),'pot-replay-'));
+  after(()=>rmSync(workspace,{recursive:true,force:true}));
+  const fixture=()=>mkdtempSync(join(workspace,'case-'));
+
   test('interrupted recall replays on startup before timer binding, retries failed work and then drains',async t=>{
-    const root=fixture(t);
+    const root=fixture();
     const proc=spawnSync(process.execPath,[fileURLToPath(import.meta.url),'crash-after-commit',root],{
       timeout:10000,env:{...process.env,NODE_TEST_CONTEXT:undefined},
     });
@@ -73,7 +72,7 @@ if (process.argv[2]==='crash-after-commit') {
   });
 
   test('legacy jobs recover only verifiable origins and require fresh instructions for missing origins',async t=>{
-    const root=fixture(t),old=storage(root);
+    const root=fixture(),old=storage(root);
     bind(old);
     const {id}=old.invoke(msg('1'),create);
     const second=old.invoke(msg('2'),create);
@@ -95,7 +94,7 @@ if (process.argv[2]==='crash-after-commit') {
   });
 
   test('a retimed reminder keeps its owner-checked original recall key',async t=>{
-    const root=fixture(t),tasks=storage(root);
+    const root=fixture(),tasks=storage(root);
     t.after(()=>tasks.close());
     bind(tasks);
     const {id}=tasks.invoke(msg('1'),{...create,kind:'reminder',prompt:undefined});

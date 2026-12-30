@@ -28,6 +28,9 @@ try {
     assert.ok(ids.has(id),id);
   const mcp=await import(pathToFileURL(join(dir,'bin/node_modules/@earendil-works/pi-mcp/dist/index.js')));
   assert.equal(typeof mcp.McpClient,'function');
+  const {httpDispatcher}=await import(pathToFileURL(join(dir,'bin/plugin/providers/mcp/environment.js')));
+  const dispatcher=await httpDispatcher('http://127.0.0.1/mcp');
+  await dispatcher.destroy();
   const schema=await import(pathToFileURL(join(dir,'bin/node_modules/@earendil-works/pi-schema/dist/index.js')));
   assert.ok(schema.compile({type:'object'}).check({}));
   assert.equal(registry.config.providers.speech.plugin,'chatgpt-stt');

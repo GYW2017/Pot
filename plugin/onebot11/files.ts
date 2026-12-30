@@ -8,14 +8,17 @@ type Open=(url:URL,signal:AbortSignal)=>Promise<import('node:http').IncomingMess
 export function fileUrl(raw:unknown) {
   if (typeof raw!=='string' || raw.length>8192 || !URL.canParse(raw)) throw new Error('ONEBOT_FILE_URL');
   const url=new URL(raw);
-  if (!['http:','https:'].includes(url.protocol) || url.username || url.password || url.port || url.hash ||
-      !/(?:^|\.)ftn\.qq\.com$/i.test(url.hostname)) throw new Error('ONEBOT_FILE_URL');
+  // NTQQ can return a plaintext endpoint on 443 or 8080. Do not allow
+  // arbitrary ports or extend this exception to the general media CDN.
+  const portAllowed=!url.port || url.port==='8080' || (url.protocol==='http:' && url.port==='443');
+  if (!['http:','https:'].includes(url.protocol) || url.username || url.password || !portAllowed || url.hash ||
+      !/(?:^|\.)(?:ftn\.qq\.com|nt\.qq\.com\.cn)$/i.test(url.hostname)) throw new Error('ONEBOT_FILE_URL');
   return url;
 }
 
 function open(url:URL,signal:AbortSignal) {
   return new Promise<import('node:http').IncomingMessage>((resolve,reject)=>{
-    // The general QQ agent enforces TLS. Only previously validated FTN
+    // The general QQ agent enforces TLS. Only previously validated file
     // capabilities may use plaintext HTTP, including over a configured proxy.
     const headers={'Accept-Encoding':'identity',Host:url.host};
     const proxy=url.protocol==='http:' && qqProxy!=='direct' ? new URL(qqProxy) : undefined;
@@ -31,7 +34,7 @@ function open(url:URL,signal:AbortSignal) {
   });
 }
 
-// FTN links are opaque, short-lived capabilities returned by the current
+// File links are opaque, short-lived capabilities returned by the current
 // OneBot peer. Validate every redirect and never accept local file paths.
 export async function downloadOneBotFile(raw:unknown,size:number|undefined,signal:AbortSignal,get:Open=open) {
   if ((size??0)>inputBytes) throw new Error('ONEBOT_FILE_SIZE');
@@ -44,6 +47,7 @@ export async function downloadOneBotFile(raw:unknown,size:number|undefined,signa
     if (response.headers.location && [301,302,303,307,308].includes(response.statusCode??0)) {
       response.destroy();
       url=fileUrl(new URL(response.headers.location,current).href);
+      if (current.protocol==='https:' && url.protocol==='http:') throw new Error('ONEBOT_FILE_URL');
       continue;
     }
     if (response.statusCode!==200 || Number(response.headers['content-length'])>inputBytes) {

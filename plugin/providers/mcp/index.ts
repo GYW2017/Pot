@@ -1,3 +1,5 @@
+import type { CallToolResult } from '@earendil-works/pi-mcp';
+import { httpDispatcher,stdioEnvironment } from './environment.js';
 import { catalogTransport } from './transport.js';
 import { hash } from '../../../shared/storage.js';
 import { isAbsolute } from 'node:path';
@@ -26,6 +28,29 @@ const options=z.strictObject({
 });
 const invalid=()=>new BridgeError('TASK_PROVIDER','External tool unavailable.');
 
+function toolResult(result:CallToolResult,accepts?:(value:unknown)=>boolean) {
+  // Provider diagnostics can contain paths, user records or credentials.
+  if (result.isError!==undefined && typeof result.isError!=='boolean') throw invalid();
+  if (result.isError) return {isError:true,data:'工具未完成请求，请核对参数或选择其他工具。'};
+  if (accepts && !accepts(result.structuredContent)) throw invalid();
+  const empty='工具执行完成，未返回文本。不要据此推断查询无匹配或操作已生效。';
+  const structured=result.structuredContent;
+  if (structured!==undefined) return {data:typeof structured==='string' && !structured.trim() ? empty : structured};
+
+  const parts:string[]=[];
+  for (const item of result.content) {
+    if (!item || typeof item.type!=='string') throw invalid();
+    if (item.type!=='text') continue;
+    if (typeof item.text!=='string') throw invalid();
+    parts.push(item.text);
+  }
+  const data=parts.join('\n');
+  if (data.trim()) return {data};
+  // Non-text content alone cannot be represented by this task adapter.
+  if (parts.length!==result.content.length) throw invalid();
+  return {data:empty};
+}
+
 function prepare(raw:unknown):TaskSource {
   const {connection,tools,timeoutMs}=options.parse(raw);
   const approved=new Set(tools);
@@ -38,24 +63,30 @@ function prepare(raw:unknown):TaskSource {
         {compile}]=await Promise.all([import('@earendil-works/pi-mcp'),import('@earendil-works/pi-schema')]);
       const client=new McpClient({name:'pot',version:'1.0',requestTimeoutMs:timeoutMs,connectTimeoutMs:Math.min(timeoutMs,12000)});
       const maxMessageBytes=1024*1024;
+      const dispatcher=connection.transport==='http' ? await httpDispatcher(connection.url) : undefined;
       const rawTransport=connection.transport==='stdio'
         ? new StdioTransport({command:connection.command,args:connection.args,
-          inheritEnv:false,env:connection.env,maxMessageBytes,maxStderrBytes:4096})
+          inheritEnv:false,env:stdioEnvironment(connection.env),maxMessageBytes,maxStderrBytes:4096})
         : new StreamableHttpTransport({
           url:connection.url,openGetStream:false,maxMessageBytes,
           headers:connection.bearer ? {Authorization:'Bearer '+connection.bearer} : {},
           fetch:(input,init)=>{
             if (new URL(input).href!==new URL(connection.url).href) throw invalid();
-            return fetch(input,{...init,redirect:'error'});
+            const request={...init,redirect:'error' as const,dispatcher};
+            return fetch(input,request);
           },
         });
       const {transport,invalidNames,stopped}=catalogTransport(rawTransport);
       const close=async()=>{
         // Pi detaches its transport before awaiting close, even when
         // shutdown fails. Keep the actual handle available for retries.
-        try { await client.close(); }
-        catch (error) { if (!stopped()) throw error; }
-        if (!stopped()) await transport.close();
+        try {
+          try { await client.close(); }
+          catch (error) { if (!stopped()) throw error; }
+          if (!stopped()) await transport.close();
+        } finally {
+          await dispatcher?.destroy();
+        }
       };
       own?.(close);
       try {
@@ -101,14 +132,7 @@ function prepare(raw:unknown):TaskSource {
                   if (!input.check(args)) throw invalid();
                   const result=await client.callTool(tool.name,args,{signal,timeoutMs,onProgress:()=>progress()});
                   current();
-                  // A provider error is not evidence. Keep arbitrary paths,
-                  // record details and diagnostics out of model messages.
-                  if (result.isError) return {isError:true,data:'工具未完成请求，请核对参数或选择其他工具。'};
-                  if (output && !output.check(result.structuredContent)) throw invalid();
-                  const data=result.structuredContent!==undefined ? result.structuredContent :
-                    result.content.flatMap(item=>item.type==='text'?[item.text]:[]).join('\n');
-                  if (data==='') throw invalid();
-                  return {data};
+                  return toolResult(result,output?.check);
                 }});
               } catch {console.warn('MCP 工具定义无效，已跳过授权列表中第 '+(tools.indexOf(tool.name)+1)+' 项。');}
             }

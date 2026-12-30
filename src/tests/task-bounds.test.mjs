@@ -1,4 +1,4 @@
-import {test} from 'node:test';
+import {after,test} from 'node:test';
 import assert from 'node:assert/strict';
 import {setImmediate as tick} from 'node:timers/promises';
 import {mkdtempSync,rmSync,writeFileSync,readFileSync} from 'node:fs';
@@ -23,11 +23,10 @@ import {sourceKey} from '../../bin/shared/storage.js';
 
 const cfg=()=>({...loadConfig(new URL('../../config/harness.json',import.meta.url)),directWindowMs:0});
 const message=(id,groupId='qq:123:group:test',userId='user')=>({id,groupId,userId,mentionedBot:true,text:'query '+id});
-const dir=t=>{
-  const root=mkdtempSync(join(tmpdir(),'pot-bounds-test-'));
-  t.after(()=>rmSync(root,{recursive:true,force:true}));
-  return root;
-};
+// Remove the workspace only after all per-test SQLite handles are closed.
+const workspace=mkdtempSync(join(tmpdir(),'pot-bounds-test-'));
+after(()=>rmSync(workspace,{recursive:true,force:true}));
+const dir=()=>mkdtempSync(join(workspace,'case-'));
 const spec={name:'find',description:'lookup',parameters:{type:'object',properties:{q:{type:'number'}}}};
 const tools=[{spec,accepts:args=>Number.isInteger(args.q),invoke:async()=>({data:'fact'})}];
 const conn=()=>({discover:async()=>tools,close:async()=>{}});
@@ -56,7 +55,7 @@ test('external pool, ordinary tasks and independent resources preserve same-room
 });
 
 test('private settings migrate, validate and update independently of admission and foreground limits',t=>{
-  const root=dir(t),file=join(root,'harness.json'),config=cfg();
+  const root=dir(),file=join(root,'harness.json'),config=cfg();
   writeFileSync(file,JSON.stringify({untouched:42}));
   const store=new FeatureSettings(root,config,noop);
   const {version,values}=store.snapshot().background;
@@ -135,6 +134,36 @@ test('invalid parameters can be corrected, duplicate calls do not re-execute, un
   assert.deepEqual(errors,[undefined,true,false,true,true]);
 });
 
+test('an unknown first outcome stops without replay or a summary request',async()=>{
+  let inferences=0,calls=0;
+  await assert.rejects(toolLoop({taskStep:async()=>{
+    inferences++;
+    return tool('find',{q:1});
+  }},'id',mission,'old summary',[{...tools[0],invoke:async()=>{
+    calls++;throw Error('private diagnostics');
+  }}],3,AbortSignal.timeout(1000),noop,noop),{code:'TASK_PROVIDER'});
+  assert.equal(inferences,1);
+  assert.equal(calls,1);
+});
+
+test('explicit tool errors permit a corrected call but never authorize a fabricated result',async()=>{
+  const steps=[],calls=[];
+  const entry={...tools[0],invoke:async({q})=>{
+    calls.push(q);
+    return q===1 ? {isError:true,data:'not available'} : {data:'fact'};
+  }};
+  const run=(next,max=3)=>toolLoop({taskStep:async r=>{
+    steps.push(r.taskSteps.at(-1)?.isError);
+    return !r.taskSteps.length ? tool('find',{q:1}) :
+      r.taskSteps.length===1 ? next : {text:'verified'};
+  }},'id',mission,undefined,[entry],max,AbortSignal.timeout(1000),noop,noop);
+  await assert.rejects(run({text:'invented'}),{code:'TASK_TOOL_ERROR'});
+  await assert.rejects(run({text:'unreachable'},1),{code:'TASK_TOOL_ERROR'});
+  assert.equal(await run(tool('find',{q:2})),'verified');
+  assert.deepEqual(calls,[1,1,1,2]);
+  assert.deepEqual(steps,[undefined,true,undefined,undefined,true,false]);
+});
+
 test('a broken type is isolated from approved siblings',()=>{
   const valid={description:'lookup',enabled:true,provider:'fake',options:{}};
   const entries=taskCatalog({types:{good:valid,broken:{...valid,provider:'missing'},bad:{...valid,maxSteps:-1}}},
@@ -143,7 +172,7 @@ test('a broken type is isolated from approved siblings',()=>{
 });
 
 test('withdrawal of the original Main history contributor removes the protected result across restart',async t=>{
-  const root=dir(t),contexts=new ModelContexts(root,1);
+  const root=dir(),contexts=new ModelContexts(root,1);
   contexts.key=randomBytes(32);
   const file=join(root,'tasks.sqlite'),config=cfg();
   const old='long-message-before-the-request';
@@ -208,7 +237,7 @@ test('reserved receipts and occupied rooms count against waiting limits without 
 test('queued research pins the concrete Pi provider and model even if the configured alias is unchanged',async t=>{
   const {Research}=await import('../../bin/admin/session/research.js');
   const {toolProviders}=await import('../../bin/admin/tool-providers.js');
-  const root=dir(t);
+  const root=dir();
   const url='https://example.org/guide';
   for (const mode of ['default','alias','direct','direct-other-engine']) {
     const config=cfg(),calls=[],sent=[];
@@ -251,7 +280,7 @@ test('queued research pins the concrete Pi provider and model even if the config
 
 test('reused task lineage is linear and revokes descendants without affecting ancestors or another room',async t=>{
   const {DatabaseSync}=await import('node:sqlite');
-  const path=join(dir(t),'tasks.sqlite'),ledger=new TaskLedger(path);
+  const path=join(dir(),'tasks.sqlite'),ledger=new TaskLedger(path);
   t.after(()=>ledger.close());
   const owner=message('1'),tickets=[];
   for(let i=0;i<6;i++) {
@@ -272,7 +301,7 @@ test('reused task lineage is linear and revokes descendants without affecting an
 
 test('expired summary parents do not make their retained children immune to recalls',t=>{
   t.mock.timers.enable({apis:['Date'],now:1800000000000});
-  const path=join(dir(t),'tasks.sqlite'),m=message('first'),ledger=new TaskLedger(path);
+  const path=join(dir(),'tasks.sqlite'),m=message('first'),ledger=new TaskLedger(path);
   t.after(()=>ledger.close());
   const first=ledger.begin(m,'task.demo',['first']);
   t.mock.timers.tick(120000);
@@ -289,7 +318,7 @@ test('expired summary parents do not make their retained children immune to reca
 test('a topic alone binds a protected result to the original activity without showing source IDs to Main',async t=>{
   const {GroupProfiles}=await import('../../bin/admin/profile-store.js');
   const {memberKey}=await import('../../bin/admin/members.js');
-  const root=dir(t),m=message('new'),config=cfg(),now=Date.now(),contexts=new ModelContexts(root,1);
+  const root=dir(),m=message('new'),config=cfg(),now=Date.now(),contexts=new ModelContexts(root,1);
   contexts.key=randomBytes(32);
   const path=join(root,'tasks.sqlite'),store=new GroupProfiles(root,m.groupId,6,7);
   const ledger=new TaskLedger(path,contexts),seen=[];
@@ -446,7 +475,7 @@ test('scheduled WebFetch scopes honor web and schedule reuse independently, and 
 
 test('legacy unconfirmed results lack topic provenance and expire on recall in that room only',async t=>{
   const {DatabaseSync}=await import('node:sqlite');
-  const root=dir(t),path=join(root,'legacy.sqlite'),contexts=new ModelContexts(root,1);
+  const root=dir(),path=join(root,'legacy.sqlite'),contexts=new ModelContexts(root,1);
   contexts.key=randomBytes(32);
   const owner=message('source'),ledger=new TaskLedger(path,contexts);
   t.after(()=>ledger.close());

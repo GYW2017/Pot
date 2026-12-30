@@ -60,9 +60,10 @@ const recallEvent=z.object({
 
 const fileId=z.union([z.string(),z.int()]).transform(String)
   .pipe(z.string().min(1).max(512).regex(/^[^\p{Cc}\p{Cf}]+$/u));
+const fileHash=z.string().min(1).max(512).regex(/^[^\s\p{Cc}\p{Cf}]+$/u);
 const busId=z.union([z.int().nonnegative(),z.string().regex(/^\d+$/).transform(Number)]).optional();
 const fileHandle=Symbol('onebot-file');
-type FileHandle={kind:'group'|'private';peer:string;fileId:string;busId?:number};
+type FileHandle={kind:'group'|'private';peer:string;fileId:string;busId?:number;fileHash?:string};
 
 function documentSource(message:string,index:number,kind:'group'|'private',peer:string,data:Record<string,unknown>) {
   const format=inputFormat(attachmentName(data.name,data.file_name,data.file),'file');
@@ -81,7 +82,10 @@ function documentSource(message:string,index:number,kind:'group'|'private',peer:
     catch { /* An independent opaque file ID may still be usable. */ }
   }
   if (!parsed.success) return;
-  Object.defineProperty(source,fileHandle,{value:{kind,peer,fileId:parsed.data,busId:busId.safeParse(data.busid).data}});
+  const handle:FileHandle={kind,peer,fileId:parsed.data};
+  if (kind==='group') handle.busId=busId.safeParse(data.busid).data;
+  else handle.fileHash=fileHash.safeParse(data.file_hash ?? data.fileHash).data;
+  Object.defineProperty(source,fileHandle,{value:handle});
   return source;
 }
 

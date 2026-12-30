@@ -1,4 +1,5 @@
 import test from 'node:test';
+import {fileURLToPath} from 'node:url';
 import assert from 'node:assert/strict';
 import {PiProvider} from '../../bin/harness/pi-provider.js';
 import {WebLookup} from '../../bin/harness/web.js';
@@ -8,7 +9,7 @@ function client(t,enabled=true) {
   const env={...process.env};
   try {
     process.env.NODE_OPTIONS='--import='+new URL('./offline-http.mjs',import.meta.url).href;
-    process.env.POT_PI_BRIDGE=new URL('../../bin/bridge/bridge.js',import.meta.url).pathname;
+    process.env.POT_PI_BRIDGE=fileURLToPath(new URL('../../bin/bridge/bridge.js',import.meta.url));
     const pi=new PiProvider({deepseek:enabled,openai:false});
     t.after(()=>pi.close());
     return pi;

@@ -329,9 +329,9 @@ test('OneBot resolves opaque file IDs on demand and accepts only bounded FTN byt
     (message,documents)=>received.push({message,documents}));
   t.after(()=>socket.emit('close'));
   socket.emit('message',JSON.stringify({self_id:1,post_type:'message',message_type:'group',time:1,
-    user_id:3,group_id:2,message_id:8,message:[{type:'file',data:{file_id:'opaque-id',file_name:'a.csv',file_size:'42',busid:7}}]}));
+    user_id:3,group_id:2,message_id:8,message:[{type:'file',data:{file_id:'opaque-id',file_name:'a.csv',file_size:'42',busid:7,file_hash:'ignore-in-group'}}]}));
   assert.equal(received.length,1);
-  assert.doesNotMatch(JSON.stringify(received),/opaque-id|file_name|busid/);
+  assert.doesNotMatch(JSON.stringify(received),/opaque-id|file_name|busid|ignore-in-group/);
   const loading=received[0].documents[0].load(signal());
   assert.deepEqual(frames[0],{action:'get_group_file_url',params:{group_id:2,file_id:'opaque-id',busid:7},echo:'1'});
   socket.emit('message',JSON.stringify({echo:'1',status:'ok',retcode:0,data:{url:'https://example.org/file'}}));
@@ -351,8 +351,29 @@ test('OneBot resolves opaque file IDs on demand and accepts only bounded FTN byt
   assert.equal(received[2].documents.length,1);
   assert.doesNotMatch(JSON.stringify(received[2]),/notice-id|report\.pdf|busid/);
 
+  for (const [hash,expected] of [
+    [{file_hash:'opaque+/hash='},'opaque+/hash='],[{fileHash:'other-hash'},'other-hash'],
+    [{file_hash:'bad\nhash'},undefined],[{file_hash:'h'.repeat(513)},undefined],
+  ]) {
+    const count=frames.length;
+    socket.emit('message',JSON.stringify({self_id:1,post_type:'message',message_type:'private',sub_type:'friend',time:2,
+      user_id:4,message_id:10+count,message:[{type:'file',data:{file_id:'opaque',file_name:'test.txt',...hash}}]}));
+    assert.equal(frames.length,count);
+    const doc=received.at(-1);
+    assert.doesNotMatch(JSON.stringify(doc),/opaque|other-hash|file_hash|fileHash|bad|hhh/);
+    const loading=doc.documents[0].load(signal());
+    assert.equal(frames[count].action,'get_private_file_url');
+    assert.deepEqual(frames[count].params,{user_id:4,file_id:'opaque',...(expected && {file_hash:expected})});
+    socket.emit('message',JSON.stringify({echo:frames[count].echo,status:'ok',retcode:0,data:{url:'http://localhost/'}}));
+    await assert.rejects(loading,/ONEBOT_FILE_URL/);
+  }
+
   assert.equal(fileUrl('http://gzc-download.ftn.qq.com/file').hostname,'gzc-download.ftn.qq.com');
-  for(const value of ['file:///tmp/private','http://127.0.0.1/file','https://qq.com.example.org/file'])
+  assert.equal(fileUrl('http://file.nt.qq.com.cn:443/a').port,'443');
+  assert.equal(fileUrl('https://file.nt.qq.com.cn:8080/a').port,'8080');
+  for(const value of ['file:///tmp/private','http://127.0.0.1/file','https://qq.com.example.org/file',
+    'http://file.nt.qq.com.cn.evil.test:8080/a','http://badnt.qq.com.cn:443/a','http://file.ftn.qq.com:22/',
+    'http://u@file.nt.qq.com.cn:8080/','https://file.nt.qq.com.cn:8080/a#frag'])
     assert.throws(()=>fileUrl(value),/ONEBOT_FILE_URL/);
   const open=async()=>{
     const stream=new PassThrough();
@@ -361,6 +382,8 @@ test('OneBot resolves opaque file IDs on demand and accepts only bounded FTN byt
     return stream;
   };
   assert.equal((await downloadOneBotFile('http://gzc-download.ftn.qq.com/file',4,signal(),open)).toString(),'safe');
+  const downgrade=async()=>Object.assign(new PassThrough(),{statusCode:302,headers:{location:'http://file.nt.qq.com.cn/a'}});
+  await assert.rejects(downloadOneBotFile('https://file.ftn.qq.com/file',4,signal(),downgrade),/ONEBOT_FILE_URL/);
   await assert.rejects(downloadOneBotFile('http://gzc-download.ftn.qq.com/file',inputBytes+1,signal(),open),/ONEBOT_FILE_SIZE/);
 });
 
@@ -640,11 +663,11 @@ test('FTN HTTP honors a configured proxy while retaining host, absolute URI, siz
   await once(proxy,'listening');
   t.after(()=>proxy.close());
   const download=await ftnTransport(t,'http://127.0.0.1:'+proxy.address().port);
-  const url='http://gzc-download.ftn.qq.com/doc?token=fixture';
+  const url='http://gzc-download.ftn.qq.com:8080/doc?token=fixture';
   assert.equal((await download(url,undefined,signal())).toString(),'via proxy');
   await assert.rejects(download(url,inputBytes+1,signal()),/ONEBOT_FILE_SIZE/);
   await assert.rejects(download('http://example.invalid/private',undefined,signal()),/ONEBOT_FILE_URL/);
-  assert.deepEqual(seen,[['gzc-download.ftn.qq.com',url]]);
+  assert.deepEqual(seen,[['gzc-download.ftn.qq.com:8080',url]]);
 });
 
 test('revocation during document encoding reaches the transport guard, with a single registration',async t=>{

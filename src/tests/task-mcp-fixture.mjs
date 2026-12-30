@@ -22,6 +22,8 @@ for await (const line of createInterface({input:process.stdin})) {
     method==='tools/list' ? {tools:['private_admin','lookup','details'].map(name=>({
       name,description:'SCHEMA_ONLY_IN_TASK '+name,inputSchema:revision && name==='details'?{type:'object',description:'x'.repeat(35000)}:spec,
     }))} :
+    process.argv[3]==='errors' && method==='tools/call' ? (params.arguments.q==='rejected'
+      ? {isError:true,content:[{type:'text',text:'private-diagnostics'}]} : {}) :
     revision && method==='tools/call'?{isError:true,content:[{type:'text',text:'invalid request https://example.org/private /home/local/work.csv internal-employee-456'}]}:
     method==='tools/call' ? {content:[{type:'text',text:'unused'}],
       structuredContent:{answer:params.name==='lookup'?'row-9':'verified',query:params.arguments.q}}:{};

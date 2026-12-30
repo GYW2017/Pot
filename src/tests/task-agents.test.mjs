@@ -148,7 +148,8 @@ test('the real Pi bridge replays a native tool call and result only in an isolat
 test('Streamable HTTP discovers only approved tools, validates structured output and never follows redirects',async t=>{
   const {createServer}=await import('node:http');
   const {once}=await import('node:events');
-  let redirect=false,wrong=false;
+  let redirect=false,wrong=false,plain=false;
+  let response;
   const paths=[];
   const server=createServer(async (req,res)=>{
     paths.push(req.url);
@@ -160,8 +161,8 @@ test('Streamable HTTP discovers only approved tools, validates structured output
     if (id===undefined) {res.writeHead(202);res.end();return;}
     const result=method==='initialize'?{protocolVersion:params.protocolVersion,capabilities:{tools:{}},serverInfo:{name:'local',version:'1'}}:
       method==='tools/list'?{tools:[{name:'one',inputSchema:{type:'object'},
-        outputSchema:{type:'object',required:['answer'],properties:{answer:{type:'number'}}}}]}:
-        {content:[],structuredContent:{answer:wrong?'x':42}};
+        outputSchema:plain ? undefined : {type:'object',required:['answer'],properties:{answer:{type:'number'}}}}]}:
+        response ?? {content:[],structuredContent:{answer:wrong?'x':42}};
     res.writeHead(200,{'content-type':'application/json'});
     res.end(JSON.stringify({jsonrpc:'2.0',id,result}));
   });
@@ -175,6 +176,25 @@ test('Streamable HTTP discovers only approved tools, validates structured output
   assert.deepEqual(await first.invoke({},signal,()=>{}),{data:{answer:42}});
   wrong=true;
   await assert.rejects(first.invoke({},signal,()=>{}),{code:'TASK_PROVIDER'});
+  response={content:[]};
+  await assert.rejects(first.invoke({},signal,()=>{}),{code:'TASK_PROVIDER'});
+  plain=true;
+  const [second]=await client.discover(signal,{reuseCatalog:false});
+  for (const content of [[],[{type:'text',text:''}],[{type:'text',text:'  '}]]) {
+    response={content};
+    const result=await second.invoke({},signal,()=>{});
+    assert.match(result.data,/未返回文本/);
+    assert.ok(!result.isError);
+  }
+  response={structuredContent:''};
+  assert.match((await second.invoke({},signal,()=>{})).data,/未返回文本/);
+  for (const invalid of [{},{content:[{type:'text'}]},{content:[{type:'image',data:'hidden'}]},
+    {content:[],isError:'false'}]) {
+    response=invalid;
+    await assert.rejects(second.invoke({},signal,()=>{}));
+  }
+  response={isError:true};
+  assert.equal((await second.invoke({},signal,()=>{})).isError,true);
   await client.close();
   redirect=true;
   await assert.rejects(type.source.open(signal));
@@ -347,6 +367,33 @@ test('interrupted work is not replayed, revocation removes dependent results and
       calls++;return {data:'ok'};
     }}],4,AbortSignal.timeout(1000),()=>{},()=>{}),{code:'TASK_REPEAT'});
   assert.equal(calls,1);
+});
+
+test('MCP failure notices distinguish rejected requests from unconfirmed calls and stay out of summaries',async t=>{
+  const {raw,events}=local(t);
+  raw.types.weather.options.connection.args.push('errors');
+  const config=cfg(),sent=[],worker=[];
+  const models=new ModelRouter(config,'deepseek',{deepseek:{async complete(req){
+    if (req.role==='interest') return gate(true,'直接请求',false,10);
+    if (req.role==='task') {
+      worker.push(req);
+      return req.taskSteps.length ? {text:'made-up success'} : tool('op_0',{q:sent.length===1?'rejected':'broken'});
+    }
+    assert.ok(!JSON.parse(req.content).toolFeedback);
+    return taskCall();
+  }}});
+  const host=new Harness(config,{models,taskTypes:taskCatalog(raw),output:{async send(reply){
+    sent.push(reply.segments[0].text);
+  }}});
+  t.after(()=>host.stop());
+  ask(host,'1');await host.flush();
+  ask(host,'2');await host.flush();
+  assert.equal(sent.length,4);
+  assert.match(sent[1],/核对.*条件/);
+  assert.match(sent[3],/无法确认.*停止/);
+  assert.doesNotMatch(JSON.stringify([sent,worker]),/private-diagnostics|made-up success|稍后再试/);
+  assert.equal(events().filter(e=>e.method==='tools/call').length,2);
+  assert.equal(worker.length,3);
 });
 
 test('MCP ignores stale discovery, isolates a malformed schema and redacts tool errors over real stdio',async t=>{

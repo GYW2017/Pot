@@ -18,6 +18,15 @@ function recheck(allowed:()=>boolean,signal:AbortSignal) {
     if (!allowed()) throw new BridgeError('QQ_DENIED','Task revoked.');
   };
 }
+function failureMessage(name:string,error:unknown) {
+  if (error instanceof BridgeError) {
+    if (error.code==='TASK_TOOL_ERROR') return '工具返回了错误，没能取得可核实的结果。请核对一下请求条件。';
+    if (error.code==='TASK_PROVIDER') return '这次工具调用的结果无法确认，已停止后续调用。';
+  }
+  return isModelUnavailable(error) ? '模型暂时不可用，这次没能完成，稍后再试吧'
+    : '刚才的'+name+'没能完成，稍后再试吧。';
+}
+
 const speech = Symbol('speech');
 const maxSpeechJobs = 3;
 const stages = {
@@ -243,9 +252,7 @@ export class Delegations {
           if(!denied && !abort.aborted && task.allowed()){
             check?.();
             progress('sending');
-            const message=isModelUnavailable(error) ? '模型暂时不可用，这次没能完成，稍后再试吧'
-              : '刚才的'+task.name+'没能完成，稍后再试吧。';
-            await task.send(text(message),abort,2,undefined,guard(check));
+            await task.send(text(failureMessage(task.name,error)),abort,2,undefined,guard(check));
           }
           throw error;
         };
