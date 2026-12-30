@@ -411,7 +411,7 @@ test('observation is independent from sending, even for mentions, positive gates
   assert.match(panel.snapshot().entries.log.at(-1).text,/退出群聊/);
   await panel.disconnect();
   const next = new Controller(config,join(dir,'settings.json'),models,false,'ws://127.0.0.1:6700');
-  assert.deepEqual(next.snapshot().qq.gateGroups,[g]);
+  assert.deepEqual(next.snapshot().qq.gateGroups,[]);
   assert.equal(next.snapshot().monitoring,false);
   assert.equal(next.snapshot().usage.all.rows.find(r=>r.gateGroup===label).totalTokens,22);
 });

@@ -1,3 +1,4 @@
+import { adminFetch } from './access.js';
 import { $, notice } from './dom.js';
 
 // One poll loop, one mutation at a time. Stale GETs cannot overwrite a POST.
@@ -20,7 +21,7 @@ export function createClient(render) {
     const view = currentView();
     // Include both the HTTP upload and worker budgets for large imports.
     const timeout = action === 'sticker-import' ? 70_000 : action === 'sticker-clear-retained' ? 35_000 : 10_000;
-    const options = { headers: { 'X-Pot': 'admin' }, signal: AbortSignal.timeout(timeout) };
+    const options = { headers: {}, signal: AbortSignal.timeout(timeout) };
     if (view!=='full') options.headers['X-Pot-View'] = view;
     if (body) {
       options.method = 'POST';
@@ -33,7 +34,7 @@ export function createClient(render) {
     }
     let response;
     try {
-      response = await fetch('/api/' + action, options);
+      response = await adminFetch('/api/' + action, options);
     } catch {
       if (action==='sticker-import' && options.signal.aborted)
         throw new Error('等待导入结果超时，请先刷新图库核对。');
@@ -77,7 +78,7 @@ export function createClient(render) {
     render(data, init);
   }
   async function poll() {
-    if (busy || fetching || document.hidden) return false;
+    if (busy || fetching || document.hidden || document.body.classList.contains('control-locked')) return false;
     fetching = true;
     const view = currentView();
     try {

@@ -1,4 +1,5 @@
 import dns from 'node:dns/promises';
+import { readProxyEnvironment } from '../shared/proxy-env.js';
 import type { LookupAddress } from 'node:dns';
 import { Transform, Writable, type Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
@@ -29,18 +30,16 @@ export function publicAddress(address: string) {
 // Pi normalizes its own settings into the environment before handling requests.
 // Match exclusions against the requested hostname, never against its pinned IP.
 function proxyFor(url: URL) {
-  const env = process.env;
+  const {httpProxy,httpsProxy,noProxy}=readProxyEnvironment(process.env);
   const port = url.port || (url.protocol === 'https:' ? '443' : '80');
-  const excluded = (env.no_proxy ?? env.NO_PROXY ?? '').toLowerCase().split(/[,\s]+/);
+  const excluded = (noProxy ?? '').toLowerCase().split(/[,\s]+/);
   for (const pattern of excluded) {
     const [name, targetPort] = pattern.split(':');
     if (!name || (targetPort && targetPort !== port)) continue;
     const host = name.replace(/^\*?\./, '');
     if (name === '*' || url.hostname === host || url.hostname.endsWith('.' + host)) return;
   }
-  const fallback = env.all_proxy || env.ALL_PROXY;
-  const plain = env.http_proxy ?? env.HTTP_PROXY ?? fallback;
-  return url.protocol === 'https:' ? env.https_proxy ?? env.HTTPS_PROXY ?? fallback ?? plain : plain;
+  return url.protocol === 'https:' ? httpsProxy : httpProxy;
 }
 
 const maxHeaderSize = 32768;

@@ -1,4 +1,5 @@
 import { mainTools } from '../main-tools.js';
+import { taskKey } from '../tasks/api.js';
 import { taskPageSize } from '../tasks/ledger.js';
 import { captureContext } from '../tasks/dependencies.js';
 import { resultTarget } from '../qq-reply.js';
@@ -202,7 +203,11 @@ export class ChatReplies {
     const host: ChatHost = {
       phase:'initial',prepareTask:type=>this.delegations.agents!.prepare(last,type),
       controlTask:(index,action)=>action==='list'
-        ? {kind:'deliver',...page.list(index,(this.ports.tools??mainTools).titles(),()=>active()?listRecords():[])}
+        ? {kind:'deliver',...page.list(index,{
+            ...(this.ports.tools??mainTools).titles(),
+            ...Object.fromEntries(types.map(({id,description})=>[taskKey(id),
+              description.length<=32 && !/https?:|[@＠]/i.test(description) ? description : id])),
+          },()=>active()?listRecords():[])}
         : this.delegations.control(last,page.select(index),action,active),
       ...lookupHost(()=>history.fork(context.triggers)),
       sourceIds,history,live,send,active,eligible,

@@ -1,11 +1,12 @@
+import { adminFetch } from './access.js';
 import { $, notice } from './dom.js';
 
 // A restart is not a state mutation that returns the next dashboard snapshot.
 // Submit once, then only poll the read-only health endpoint.
 export async function requestRestart() {
-  const response = await fetch('/api/restart', {
+  const response = await adminFetch('/api/restart', {
     method: 'POST',
-    headers: { 'X-Pot': 'admin', 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json' },
     body: '{}',
     signal: AbortSignal.timeout(10000),
   });
@@ -21,8 +22,7 @@ export async function waitForRestart(previous, progress = () => {}) {
     await new Promise(resolve => setTimeout(resolve, 400));
     let data;
     try {
-      const response = await fetch('/api/health', {
-        headers: { 'X-Pot': 'admin' },
+      const response = await adminFetch('/api/health', {
         cache: 'no-store',
         signal: AbortSignal.timeout(2000),
       });

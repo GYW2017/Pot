@@ -26,6 +26,28 @@ function workspace(t) {
   return folder;
 }
 
+test('a managed QQ departure revokes only that room on disk until explicitly reauthorized',t=>{
+  const file=join(workspace(t),'qq-bot.local.json');
+  function open() {
+    const access=new ConversationAccess(file,{perPeer:true,allowSend:true,privateOnly:false,ready:()=>true,changed(){}});
+    access.connect({groupScope:async()=>'unknown',groupName:async()=>undefined},'123');
+    return access;
+  }
+  const mode=(access,id)=>access.setMode({kind:'group',appId:'123',id,read:true,reply:true});
+  const access=open();
+  for (const id of ['G','H']) { access.discover({kind:'group',id});mode(access,id); }
+  access.membership('G',false);
+  access.membership('G',true);
+  assert.equal(access.canRead('qq:123:group:G'),false);
+  const next=open();
+  next.membership('G',true);
+  assert.equal(next.canRead('qq:123:group:G'),false);
+  assert.equal(next.allowedReply('qq:123:group:G'),false);
+  assert.equal(next.allowedReply('qq:123:group:H'),true);
+  mode(next,'G');
+  assert.equal(open().allowedReply('qq:123:group:G'),true);
+});
+
 test('per-message permission checks use the indexed policy and remain sensitive to readiness, edits, membership and account switches', (t) => {
   let ready = true;
   const access = new ConversationAccess(join(workspace(t), 'qq-bot.local.json'), {

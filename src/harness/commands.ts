@@ -1,4 +1,5 @@
 import { cleanShareLinks } from '../shared/urls.js';
+import { userText } from '../shared/content.js';
 import { maskMentions, redactCredentials } from '../shared/sensitive-text.js';
 import { maxEmbeddedText } from '../shared/channel.js';
 import type { DrawingRequest } from '../shared/drawing.js';
@@ -51,20 +52,29 @@ export function redactConversation(message:Message, keepProfileSyntax=false) {
   }
 }
 
-// Only the outer event text is eligible. Never flatten quoted messages,
-// captions, forwarded chats or model output into a command.
-export function parseCommand(message:Pick<Message,'text'|'mentionedBot'|'segments'>):Command|undefined {
+type CommandInput=Pick<Message,'text'|'mentionedBot'|'segments'|'embedded'>;
+
+// Reserve slash-prefixed user input before any conversation processing.
+// Mixed and parallel content may suppress a turn, never authorize a command.
+export function routeCommand(message:CommandInput):Command|'ignored'|undefined {
   const body=message.segments?.find(s=>!s.path && !('assetId' in s));
-  if (body && (body.origin!=='author' || ('previewLength' in body && body.previewLength) ||
-      (body.type!=='text' && body.type!=='quote'))) return;
-  let text=message.text.trim();
+  const executable=!body || (body.origin==='author' && !('previewLength' in body && body.previewLength) &&
+    (body.type==='text' || body.type==='quote'));
+  let text=(executable ? message.text : userText(message)).trim();
   if (message.mentionedBot) {
     text=text.replace(/^<@!?[a-zA-Z0-9_-]+>\s*/,'')
       .replace(/\s*<@!?[a-zA-Z0-9_-]+>$/,'')
       .replace(/^[@＠]\s*(?=\/)/,'').trim();
   }
+  if (!text.startsWith('/')) return;
+  if (!executable) return 'ignored';
   const slash=/^\/(model|status|help|draw|update|tasks|tool)(?:\s+([\s\S]*))?$/i.exec(text);
-  if (slash) return {name:slash[1]!.toLowerCase() as CommandName, argument:slash[2]?.trim() ?? ''};
+  return slash ? {name:slash[1]!.toLowerCase() as CommandName, argument:slash[2]?.trim() ?? ''} : 'ignored';
+}
+
+export function parseCommand(message:CommandInput):Command|undefined {
+  const command=routeCommand(message);
+  return command==='ignored' ? undefined : command;
 }
 
 interface CommandContext {

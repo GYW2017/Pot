@@ -46,6 +46,7 @@ export class ImageCache {
   private readonly details:IdleCache<string,Finding[]>;
   private readonly reviews:IdleCache<string,StickerReview>;
   private reviewing=new SingleFlight<string,StickerReview>();
+  private readonly syncReviewer:()=>void;
   private readonly captions:IdleCache<string,string>;
   private readonly summaries:ImageSummaries;
   private readonly content:ContentRegistry;
@@ -82,17 +83,23 @@ export class ImageCache {
     }
     let selected=this.content.get('image');
     let reviewer=this.content.get('detail');
-    this.unsubscribe=this.content.onChange(()=>{
-      const hours=this.content.config.cacheHours;
-      this.details.setTime(hours.detail*hour);
+    let generation=reviewer?.reviewGeneration?.();
+    this.syncReviewer=()=>{
       const nextReviewer=this.content.get('detail');
-      if (reviewer!==nextReviewer) {
+      const nextGeneration=nextReviewer?.reviewGeneration?.();
+      if (reviewer!==nextReviewer || generation!==nextGeneration) {
         // A verdict authorizes publication. Never reuse it or join a request
         // from a previous reviewer, including after switching A -> B -> A.
         this.reviews.clear();
         this.reviewing=new SingleFlight();
         reviewer=nextReviewer;
+        generation=nextGeneration;
       }
+    };
+    this.unsubscribe=this.content.onChange(()=>{
+      this.syncReviewer();
+      const hours=this.content.config.cacheHours;
+      this.details.setTime(hours.detail*hour);
       this.reviews.setTime(hours.detail*hour);
       this.captions.setTime(hours.image*hour);
       this.summaries.setTime(hours.image*hour);
@@ -268,8 +275,12 @@ export class ImageCache {
 
   // The library also checks this guard immediately before committing a file.
   reviewGuard() {
+    this.syncReviewer();
     const batch=this.reviewing;
-    return ()=>!this.closed && batch===this.reviewing;
+    return ()=>{
+      this.syncReviewer();
+      return !this.closed && batch===this.reviewing;
+    };
   }
 
   // Only a separately verified original can produce a verdict. The caption

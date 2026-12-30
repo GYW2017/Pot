@@ -4,6 +4,12 @@
 
 `runtime/worker.js` 只接受父进程的 IPC。它通过 `bot.js` 组装 Controller、QQ、OneBot、Harness、定时任务和 Pi Bridge。配置修改沿用 Controller 的串行校验和写入流程。只有机器人进程打开会话库、画像库及消息存档。
 
+## 管理台登录
+
+用启动 Pot 的系统账号读取 `~/.pot-control/<端口>.token`，把其中的令牌粘贴到本机管理台。默认端口为 8787。在 WSL 中启动时，请在同一个 WSL 用户的主目录取令牌。原生 Windows 使用 `%USERPROFILE%\.pot-control\8787.token`。令牌不会出现在链接、启动日志或仓库配置中。
+
+浏览器用令牌换取独立会话，最长有效 12 小时。点击侧栏「退出登录」可撤销当前会话。仅重启机器人保留登录，重启管理服务会更换令牌。命令行重启工具自动读取当前系统用户的凭据。不要把令牌发送给机器人或放进截图。同一系统用户运行的软件可能读取该文件，共享机器建议使用独立系统账号。
+
 ## 启动和重启
 
 在仓库根目录执行以下命令，原生 Windows 和 WSL 均可使用。按实际授权选择启动参数。
@@ -29,6 +35,6 @@ node bin/admin/host.js --pi --onebot-send --qq-images --qq-search
 
 ## 运行状态
 
-请求 `GET /api/health` 时带上管理头 `X-Pot: admin`。同一管理进程的 `runtime.controlId` 保持不变。只有机器人进程就绪后 `instanceId` 才更新。机器人进程就绪、模型可用和平台已连接是三个不同状态。
+所有管理 API（包括 `GET /api/health`）均需 `X-Pot: admin` 和 `Authorization: Bearer <令牌>`。未登录的启动探测只能识别本机服务类型。同一管理进程的 `runtime.controlId` 保持不变。只有机器人进程就绪后 `instanceId` 才更新。机器人进程就绪、模型可用和平台已连接是三个不同状态。
 
 切换期间 `GET /api/state` 返回 `runtimeOnly` 和最近的进程事件。运行时请求不会转交给下一个实例重复执行。异常退出后自动重试，等待时间从 1 秒递增，最长 60 秒。修正配置后可以手动提前重试。

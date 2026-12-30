@@ -261,3 +261,36 @@ test('late captions for an album share the historical byte budget including JSON
   assert.ok(mediaUpdates[0].clipped);
   assert.ok(Buffer.byteLength(JSON.stringify({messages:messages.slice(0,-1),mediaUpdates}))<=2048);
 });
+
+test('a later trigger can link an intervening message to an ancestor outside the window',()=>{
+  for (const role of ['main','interest']) {
+    const h=new GateHistory(role);
+    h.append(make('old','old story'));
+    populate(h);
+    const first=make('t1','first',{replyToId:'future'});
+    const last=make('t2','second',{replyToId:'middle'});
+    for(const m of [first,make('middle','middle',{replyToId:'old'}),last,make('future','too late')]) h.append(m);
+    const result=JSON.parse(h.prepare('stable','batch',[first,last],256000,256,{},window).content);
+    assert.ok(result.messages.some(row=>row.id==='old'));
+    assert.ok(!result.messages.some(row=>row.id==='future'));
+    assert.deepEqual(result.triggerIds,['t1','t2']);
+  }
+});
+
+test('explicit chains keep self attribution and independent forwarded siblings at depth seven and eight',async()=>{
+  const {backgroundFor}=await import('../../bin/harness/chat/ambient.js');
+  const h=new GateHistory('interest');
+  const embedded=[{path:'1',kind:'quote',text:'nested quote'},
+    {path:'1.1',kind:'quote',text:'over depth'},
+    ...['A','B','C'].map((text,i)=>({path:String(i+2),kind:'parallel',text}))];
+  for (let i=8;i>=1;i--) h.append(make('p'+i,i>=7?'':'row'+i,{
+    isSelf:i===4,attachments:i>=7?[{id:'a',kind:'file'}]:[],replyToId:i===8?undefined:'p'+(i+1),embedded:i>=7?embedded:undefined}));
+  const trigger=make('q','question',{replyToId:'p1'});
+  h.append(trigger);
+  const view=backgroundFor(h,new GateHistory('main'),[trigger],[],new Set(),{limit:0,ageMs:0,kib:0});
+  assert.deepEqual(view.linkedContext.map(r=>r.id),['p8','p7','p6','p5','p4','p3','p2','p1']);
+  assert.equal(view.linkedContext.find(r=>r.id==='p4').isSelf,true);
+  assert.deepEqual(view.linkedContext[0].embedded.map(r=>r.text),['A','B','C']);
+  assert.deepEqual(view.linkedContext[1].embedded.map(r=>r.text),['nested quote','A','B','C']);
+  assert.ok(Buffer.byteLength(JSON.stringify(view.linkedContext))<=2048);
+});

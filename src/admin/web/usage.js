@@ -170,7 +170,7 @@ export function usagePanel({ scopeTitle }) {
       ...(state.gateContexts ?? []),
       ...(state.mainContexts ?? []).map((r) => ({ ...r, main: true })),
     ];
-    $('gateUsage').hidden = !rows.length;
+    $('contextUsage').hidden = !rows.length;
     if (!rows.length) return;
     $('gateLimit').textContent =
       '门控 ' +

@@ -28,7 +28,15 @@
 * { box-sizing:border-box }
 body,h1,h2,h3,h4,p,fieldset,figure { margin:0 }
 body { min-width:320px }
-[hidden] { display:none!important }
+[hidden],body.control-locked > :not(#controlLogin) { display:none!important }
+#controlLogin { display:grid; place-items:center; min-height:100dvh; padding:20px }
+#controlLogin .card { width:min(100%,400px); padding:32px; display:grid; gap:14px; box-shadow:var(--shadow) }
+#controlLogin h1 { font-size:22px }
+#controlLogin p { color:var(--dim) }
+#controlLogin code { background:var(--wash); padding:10px; border-radius:9px; overflow-wrap:anywhere }
+#controlLogin input { width:100%; padding:10px; border:1px solid var(--line); border-radius:9px }
+#controlLogin #controlError { color:var(--danger) }
+#controlError:empty { display:none }
 button,input,textarea,select { color:inherit; font:inherit }
 button,a,summary,input[type=range] { -webkit-tap-highlight-color:transparent; cursor:pointer }
 button,a,.card,.input { transition:background-color .15s,color .15s,border-color .15s,box-shadow .15s }

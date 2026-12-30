@@ -300,7 +300,9 @@ export class ScheduledTasks {
       try{
         if(tool.action==='cancel'){
           db.prepare('DELETE FROM jobs WHERE id=? AND scope=? AND owner=?').run(id,scope,owner);
-          response=report(row!.status==='needs_confirmation'?'已取消旧任务。':'已取消「'+clean(row!.body)+'」。',{id,committed:true});
+          const title=clean(row!.body).trim();
+          response=report(row!.status==='needs_confirmation'?'已取消旧任务。':
+            title?'已取消「'+title+'」。':'已取消该任务。',{id,committed:true});
         }else{
           if(!row || row.status==='needs_confirmation'){
             const usage=db.prepare('SELECT COUNT(*) AS total, COUNT(CASE WHEN owner=? THEN 1 END) AS mine FROM jobs WHERE scope=? AND due IS NOT NULL')

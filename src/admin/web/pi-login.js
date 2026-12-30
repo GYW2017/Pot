@@ -1,3 +1,4 @@
+import { adminFetch } from './access.js';
 import { $ } from './dom.js';
 import { requestRestart, waitForRestart } from './reboot.js';
 
@@ -8,11 +9,11 @@ export function piLogin({ exclusive, refresh }) {
   const roles = { frame: $('roleFrame'), status: $('roleLoading') };
 
   async function piRequest(path, body, keepalive = false) {
-    const response = await fetch('/api/' + path, {
+    const response = await adminFetch('/api/' + path, {
       method: 'POST',
       keepalive,
       signal: AbortSignal.timeout(18000),
-      headers: { 'X-Pot': 'admin', 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
     });
     const data = await response.json();

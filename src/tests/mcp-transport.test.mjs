@@ -103,3 +103,26 @@ test('MCP uses a private HTTPS tunnel and leaves global fetch and loopback route
   assert.equal(tunnels.length,count);
   assert.equal(getGlobalDispatcher(),original);
 });
+
+test('failed HTTP session deletion still closes the real MCP transport and releases its dispatcher',async t=>{
+  let deletes=0;
+  const server=createServer(async(req,res)=>{
+    if (req.method==='DELETE') {deletes++;req.socket.destroy();return;}
+    let body='';
+    for await (const chunk of req) body+=chunk;
+    const {id,params}=JSON.parse(body);
+    if (id===undefined) {res.writeHead(202);res.end();return;}
+    res.writeHead(200,{'content-type':'application/json','mcp-session-id':'fixture-session'});
+    res.end(JSON.stringify({jsonrpc:'2.0',id,result:{protocolVersion:'2025-11-25',
+      capabilities:{tools:{}},serverInfo:{name:'local',version:'1'}}}));
+  });
+  server.listen(0,'127.0.0.1');
+  await once(server,'listening');
+  t.after(()=>{server.closeAllConnections();server.close();});
+  const client=await source('http://127.0.0.1:'+server.address().port+'/mcp').open(AbortSignal.timeout(4000));
+  await client.close();
+  assert.equal(deletes,1);
+  assert.equal(client.closed,true);
+  await client.close();
+  assert.equal(deletes,1);
+});

@@ -75,17 +75,22 @@ type Row = ReturnType<typeof encode> & {late?:LateCaptions};
 
 // Walk backwards so a reference can only resolve to an earlier arrival.
 // Shared ancestors get the shortest distance from any of the roots.
-function quoteRows(rows:readonly Row[],end:number,roots:readonly string[]) {
+function quoteRows(rows:readonly Row[],end:number,roots:readonly string[],anchors:readonly Row[]=[]) {
   const wanted=new Map(roots.map(id=>[id,1]));
+  const pending=new Set(anchors.filter(row=>row.reply));
   const linked=new Map<Row,number>();
-  for (let i=end-1;i>=0 && wanted.size;i--) {
+  for (let i=end-1;i>=0 && (wanted.size || pending.size);i--) {
     const row=rows[i]!;
     const depth=wanted.get(row.id);
-    if (!depth) continue;
-    wanted.delete(row.id);
-    linked.set(row,depth);
-    if (row.reply && depth<maxQuoteDepth)
-      wanted.set(row.reply,Math.min(depth+1,wanted.get(row.reply)??Infinity));
+    if (depth) {
+      wanted.delete(row.id);
+      linked.set(row,depth);
+      if (row.reply && depth<maxQuoteDepth)
+        wanted.set(row.reply,Math.min(depth+1,wanted.get(row.reply)??Infinity));
+    }
+    // Activate each edge at its own child, including references between
+    // noncontiguous triggers. A later message cannot satisfy an older edge.
+    if (pending.delete(row) && row.reply) wanted.set(row.reply,1);
   }
   return linked;
 }
@@ -244,14 +249,15 @@ export class GateHistory {
 
   // Reuse the authorized gate prefix (including restored rows). Only parse
   // the bounded suffix and selected ancestors, never later arrivals.
-  before(message:Message,count:number,roots:readonly string[],related:readonly string[]=[]) {
+  before(message:Message,count:number,roots:readonly string[],related:readonly string[]=[],triggers?:Message[]) {
     this.expireMedia();
     const anchor=this.records.get(message);
     if (!anchor) return [];
     const end=anchor.seq-(this.rows[0]?.seq??Infinity);
     if (end<=0 || this.rows[end]!==anchor) return [];
     const selected=new Set(this.rows.slice(Math.max(0,end-count),end));
-    const quotes=quoteRows(this.rows,end,roots);
+    const anchors=triggers?.flatMap(m=>this.records.get(m)??[]);
+    const quotes=anchors ? quoteRows(this.rows,end+1,[],anchors) : quoteRows(this.rows,end,roots);
     const hints=quoteRows(this.rows,end,related);
     for (const row of quotes.keys()) selected.add(row);
     for (const row of hints.keys()) selected.add(row);
@@ -490,9 +496,8 @@ export class GateHistory {
     const pressure = tokens + reserve >= limit * threshold || wire >= wireLimit * threshold;
     const references=triggers.flatMap(m=>[m.replyToId,m.quoteSourceId].flatMap(id=>id?[shortId(id,m.groupId)]:[]));
     if (!detached && references.length) {
-      const roots=triggers.flatMap(m=>m.replyToId?[shortId(m.replyToId,m.groupId)]:[]);
       const pins=new Set(window?.pins);
-      for (const row of quoteRows(rows,start-first,roots).keys()) pins.add(row.id);
+      for (const row of quoteRows(rows,rows.length,[],selected).keys()) pins.add(row.id);
       if (pins.size) window={...(window??{kib:0,keep:0}),pins:[...pins]};
     }
     const earlier=pressure && !detached && (references.length || window?.pins?.length)

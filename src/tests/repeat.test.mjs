@@ -455,3 +455,25 @@ test('an uncertain repeat consumes its own run once and keeps an unrelated quest
   assert.ok(sends[0].repeat);
   assert.deepEqual(calls.map(r=>JSON.parse(r.content).triggerIds),[['1']]);
 });
+
+for (const busy of [false,true]) test('recall during cached image comparison preserves the next message '+(busy?'behind another turn':'in an idle room'),
+  {timeout:5000},async t=>{
+  const started=Promise.withResolvers(),release=Promise.withResolvers(),room=Promise.withResolvers();
+  const {host,calls,sent}=setup(t,{
+    repeatImage:async m=>m.id.startsWith('old')?gif:png,
+    cachedEcho:async()=>{started.resolve();await release.promise;return gif;},
+  });
+  const pair=key=>{for (const user of ['a','b']) host.receive(post(key+user,user,'same',image(key+user)));};
+  pair('old');
+  await host.flush();
+  host.repeater.interrupt(groupId);
+  if (busy) host.scheduler.schedule('direct',groupId,[],async()=>{await room.promise;return 'observed';});
+  pair('new');
+  await started.promise;
+  host.withdraw(groupId,'newa','a');
+  release.resolve();room.resolve();
+  await host.flush();
+  assert.deepEqual(sent.map(r=>r.replyToId),['oldb']);
+  assert.deepEqual(calls.map(r=>JSON.parse(r.content).triggerIds),[['newb']]);
+  assert.equal(host.repeater.covered(host.messages.get(groupId,'newb')),false);
+});

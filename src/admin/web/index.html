@@ -9,6 +9,18 @@
   <script type="module" src="/app.js"></script>
 </head>
 <body>
+<form id="controlLogin" hidden>
+  <div class="card">
+    <img src="/pot.svg" width="48" height="48" alt="">
+    <h1>登录 Pot 管理台</h1>
+    <p>从启动 Pot 的用户主目录读取本次登录令牌。完整重启管理服务后，请使用新令牌。</p>
+    <code id="controlFile"></code>
+    <label for="controlToken">管理令牌</label>
+    <input id="controlToken" type="password" required autocomplete="off" spellcheck="false" maxlength="128">
+    <p id="controlError" role="alert"></p>
+    <button class="primary" type="submit">登录管理台</button>
+  </div>
+</form>
 <a class="skip" href="#content">跳到内容</a>
 <button id="scrim" hidden aria-label="收起导航"></button>
 <aside id="sidebar">
@@ -32,7 +44,7 @@
     <a href="#/connection"><i data-i="plug"></i>连接设置</a>
     <a href="#/log"><i data-i="log"></i>运行日志</a>
   </nav>
-  <footer><div id="health" class="health"><b></b>检查服务</div><code id="address"></code></footer>
+  <footer><div id="health" class="health"><b></b>检查服务</div><code id="address"></code><button id="controlLogout" type="button"><i data-i="key"></i>退出登录</button></footer>
 </aside>
 <main id="content" tabindex="-1">
   <div class="workspace">
@@ -274,7 +286,7 @@
       <p class="hint" id="gateUsage" hidden></p>
       <p id="usageWarning" role="status" hidden></p>
       <div class="tableWrap" id="roleUsage"></div>
-      <div id="gateUsage" hidden>
+      <div id="contextUsage" hidden>
         <h3>会话上下文 <small id="gateLimit"></small></h3>
         <div class="tableWrap" id="gateTable"></div>
       </div>

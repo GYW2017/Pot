@@ -190,7 +190,12 @@ export class QQConnection {
       membership: (id, joined) => {
         if (this.gateway !== gateway) return;
 
-        const groupId = access.membership(id, joined);
+        let groupId: string;
+        try { groupId=access.membership(id, joined); }
+        catch {
+          groupId='qq:'+login.appId+':group:'+id;
+          events.record('log','error','退群权限未能写入磁盘。当前已停止读写，请在重启前检查并重新保存权限。');
+        }
         if (!joined) {
           chat.forget(groupId);
           chat.sync();

@@ -578,7 +578,7 @@ test('more than eight newer tickets cannot hide a recoverable result or an older
   ask(host,'page');await host.flush();
   const lines=sent.at(-1).split('\n');
   assert.equal(lines.length,9);
-  assert.match(lines[1],/^9\. 后台任务 · 可补领/);
+  assert.match(lines[1],/^9\. 公开天气 · 可补领/);
   for (let i=2;i<lines.length;i++) assert.ok(lines[i].startsWith((i+8)+'. 联网检索 · 接单中'));
   assert.doesNotMatch(sent.at(-1),/listed|task\.|safe result|request9/);
   assert.equal(inputs.length,2,'no model pass can paraphrase the list');

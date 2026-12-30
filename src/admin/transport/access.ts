@@ -304,6 +304,20 @@ export class ConversationAccess {
       this.blocked.add(groupId);
       this.groupNames.delete(groupId);
       this.peers = this.peers.filter((p) => p.kind !== 'group' || p.id !== id);
+      const row=this.index.get(groupId);
+      if (row) {
+        const next=structuredClone(this.qq);
+        if (this.managed) {
+          next.permissions={...next.permissions,[row.key]:{read:false,reply:false}};
+        } else {
+          // Legacy lists grant access by membership alone.
+          next.groups=next.groups.filter(value=>value!==id);
+          next.gateGroups=next.gateGroups.filter(value=>value!==id);
+        }
+        // Revoke locally even if the operator must repair a read-only disk.
+        this.replace(next);
+        atomicText(this.file,JSON.stringify(next,null,2)+'\n');
+      }
     } else if (!this.has(groupId)) this.discover({ kind: 'group', id });
     return groupId;
   }
@@ -354,6 +368,7 @@ export class ConversationAccess {
     atomicText(this.file, JSON.stringify(next, null, 2) + '\n');
     const previous = this.knownGroups().filter((id) => !this.gateOnly(id));
     this.replace(next);
+    for (const group of this.knownGroups()) this.blocked.delete(group);
     this.sending = this.monitoring = false;
     return previous.filter((id) => !this.has(id) || this.gateOnly(id));
   }

@@ -10,7 +10,7 @@ import { readdir } from 'node:fs/promises';
 import { setImmediate as yieldTurn } from 'node:timers/promises';
 import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
-import { parseCommand, redactPrivateText } from './commands.js';
+import { routeCommand, redactPrivateText } from './commands.js';
 import type { Delivery, Message, Reply } from './contracts.js';
 import { BridgeError } from '../shared/errors.js';
 import { mediaMaxAge } from '../shared/media.js';
@@ -233,7 +233,7 @@ class RoomLog {
           WHERE c.depth<? AND p.seq<c.seq AND p.at>=?
             AND NOT EXISTS (SELECT 1 FROM archive_receipts WHERE id=p.id AND withdrawn=1)
       ) SELECT m.sender,substr(m.body,1,256) AS text,m.clipped,
-          (SELECT group_concat(kind) FROM media WHERE message=m.id AND quoted=0) AS media
+          (SELECT group_concat(kind ORDER BY position) FROM media WHERE message=m.id AND quoted=0) AS media
         FROM chain c JOIN model_messages m ON m.id=c.id WHERE c.depth>1 ORDER BY c.depth`)
         .all(parent,row.seq!,maxQuoteDepth,cutoff);
       for (const ancestor of chain) {
@@ -610,7 +610,7 @@ export class GroupArchive {
 
   receive(m: Message, refs?: {current?: string; parent?: string}, audience:'archive'|'model'='archive') {
     if (m.isSelf || !isGroup(m.groupId)) return true;
-    if (parseCommand(m)) return !this.recalled(m.groupId,m.id);
+    if (routeCommand(m)) return !this.recalled(m.groupId,m.id);
     const media: Media[] = (m.attachments ?? []).map(a => ({id:a.id, kind:a.kind, quoted:a.quoted}));
     if (m.embedded?.some(e => e.kind === 'forward')) media.push({id:'forward', kind:'forward'});
     if (audience==='model' && this.blocked.has(m.groupId) && !this.replay(m.groupId)) return false;

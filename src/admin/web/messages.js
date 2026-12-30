@@ -1,8 +1,9 @@
+import { adminFetch } from './access.js';
 import { $, element, notice, stamp } from './dom.js';
 async function openImage(view, button) {
   button.disabled = true;
   try {
-    const response = await fetch('/api/images/' + view.digest, { headers: { 'X-Pot': 'admin' } });
+    const response = await adminFetch('/api/images/' + view.digest);
     if (!response.ok) return notice('图片已过期或不在当前消息列表中。');
     const src = URL.createObjectURL(await response.blob());
     const panel = $('photoPanel');

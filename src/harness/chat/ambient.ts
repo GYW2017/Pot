@@ -6,7 +6,7 @@ import { shortId,type BackgroundMessage,type GateHistory } from '../gate-history
 import type { Message } from '../contracts.js';
 
 export interface AmbientRow {
-  id:string;userId:string;text?:string;image?:string;media?:string[];replyToId?:string;
+  id:string;userId:string;isSelf?:true;text?:string;image?:string;media?:string[];replyToId?:string;
   embedded?:{path:string;kind:string;text:string}[];clipped?:true;
 }
 
@@ -29,14 +29,27 @@ function project(m:BackgroundMessage):AmbientRow|undefined {
     return description ? [{kind:a.kind,description}] : [];
   }).slice(0,4);
   const remaining=maxQuoteDepth-(m.quoteDepth??0);
-  const embedded=m.embedded?.slice(0,m.quoteDepth ? remaining : 3).flatMap(r=>{
-    if (r.path.split('.').length>remaining) return [];
+  const depths=new Map<string,number>();
+  let siblings=0,quotes=0;
+  const embedded=m.embedded?.flatMap(r=>{
+    const parent=r.path.slice(0,Math.max(0,r.path.lastIndexOf('.')));
+    const depth=(depths.get(parent)??0)+Number(r.kind==='quote');
+    depths.set(r.path,depth);
+    if (depth>remaining) return [];
     const text=safe(r.text,128);
-    return text?[{path:r.path,kind:r.kind,text}]:[];
-  });
+    if (!text) return [];
+    if (r.kind==='quote') {
+      if (quotes>=remaining) return [];
+      quotes++;
+    } else {
+      if (siblings>=3) return [];
+      siblings++;
+    }
+    return [{path:r.path,kind:r.kind,text}];
+  }).slice(0,m.quoteDepth ? 3+remaining : 3);
   if (!text && !media.length && !embedded?.length) return;
   const first=media[0];
-  return {id:m.id,userId:m.userId,replyToId:m.replyToId,text,
+  return {id:m.id,userId:m.userId,isSelf:m.isSelf||undefined,replyToId:m.replyToId,text,
     ...(media.length===1 && first?.kind.startsWith('image') ? {image:first.description} :
       media.length ? {media:media.map(item=>item.description)} : {}),
     ...(embedded?.length && {embedded}),...(m.clipped && {clipped:true as const})};
@@ -71,7 +84,7 @@ function fitLinked(rows:AmbientRow[],direct:Set<string>,chain:Set<string>) {
     if (bytes>space && chain.has(row.id)) {
       // Keep at least the outer sentence or the first available excerpt.
       const {id,userId,replyToId,text,image,media,embedded}=row;
-      const base={id,userId,replyToId,clipped:true as const};
+      const base={id,userId,isSelf:row.isSelf,replyToId,clipped:true as const};
       const limit=space-Buffer.byteLength(JSON.stringify(base))-64;
       if (limit<=0) continue;
       const snippet=boundedText(text ?? image ?? media?.[0] ?? embedded?.[0]?.text ?? '',limit);
@@ -96,7 +109,7 @@ export function backgroundFor(gate:GateHistory|undefined,main:GateHistory|undefi
   const current=new Set(triggers.map(m=>ref(m.id)));
   const direct=new Set(triggers.flatMap(m=>m.replyToId?[ref(m.replyToId)]:[]));
   // Search a bounded second window for gaps across our own replies.
-  const context=gate.before(last,(extended ? limit*2 : limit)+current.size,[...direct],related);
+  const context=gate.before(last,(extended ? limit*2 : limit)+current.size,[...direct],related,triggers);
   if (!context.length) return {};
   const known=main?.retainedIds();
   const chain=new Set(context.filter(row=>row.quoteDepth).map(row=>row.id));
@@ -105,8 +118,12 @@ export function backgroundFor(gate:GateHistory|undefined,main:GateHistory|undefi
   let stopped=false;
   for (const row of context.toReversed()) {
     if (current.has(row.id) || excluded.has(row.id)) continue;
-    if (row.isSelf || known?.has(row.id)) {stopped=!extended;continue;}
     const selected=pinned.has(row.id);
+    if (row.isSelf || known?.has(row.id)) {
+      stopped=!extended;
+      // A self reply is not ambient chatter, but may be a missing link.
+      if (known?.has(row.id) || (!chain.has(row.id) && !row.related)) continue;
+    }
     const age=last.timestamp-row.timestamp*1000;
     if (!selected && (stopped || !kib || age<0 || age>ageMs || ambient.length>=limit)) continue;
     const item=project(row);

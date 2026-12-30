@@ -1,4 +1,5 @@
 import { $, decorate, createLabels, element, stamp } from './dom.js';
+import { loginPanel } from './access.js';
 import { createClient } from './client.js';
 import { connectionPanel } from './connection.js';
 import { drawingPanel } from './drawings.js';
@@ -88,4 +89,5 @@ setupNavigation(client, page => {
   pages[page]?.(latest);
   overview(latest);
 }, page => page !== 'models' || pi.leaveRoles());
+loginPanel(client.poll);
 client.start();

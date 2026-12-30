@@ -1,3 +1,4 @@
+import { controlToken } from './control-auth.js';
 import { request } from 'node:http';
 import { setTimeout as delay } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
@@ -10,7 +11,7 @@ async function call(port:number,restart:boolean,allowFull=false) {
     const req=request({
       hostname:'127.0.0.1',port,agent:false,signal:AbortSignal.timeout(restart && allowFull ? 12_000 : 3000),
       method:restart?'POST':'GET',path:restart?'/api/restart':'/api/health',
-      headers:{'X-Pot':'admin',Origin:'http://127.0.0.1:'+port,'Content-Type':'application/json',
+      headers:{'X-Pot':'admin',Authorization:'Bearer '+controlToken(port),Origin:'http://127.0.0.1:'+port,'Content-Type':'application/json',
         ...(allowFull&&{'X-Pot-Full-Restart':'cli'})},
     },res=>{
       let data='';

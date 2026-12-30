@@ -6,6 +6,7 @@ import {loadConfig} from '../../bin/harness/config.js';
 import {Harness} from '../../bin/harness/harness.js';
 import {ModelRouter} from '../../bin/harness/models.js';
 import {translate} from '../../bin/plugin/qq/gateway.js';
+import {decode} from '../../bin/plugin/onebot11/codec.js';
 
 const cfg=loadConfig(new URL('../../config/harness.json',import.meta.url));
 const png=Buffer.from('89504e470d0a1a0a00000000','hex');
@@ -65,12 +66,38 @@ test('command priority bypasses the language model, preparation, histories and p
   assert.doesNotMatch(JSON.stringify(requests),/\/model|\/status|绘图服务|模型配置/);
 });
 
+test('unhandled slash input never becomes a trigger, attachment job or later conversation context',async t=>{
+  const {bot,requests,sent,tasks}=app();
+  t.after(()=>bot.stop());
+  const one=decode({selfId:'1',friends:['2'],groups:[]},{self_id:1,user_id:2,message_id:8,time:1,
+    post_type:'message',message_type:'private',sub_type:'friend',message:[{type:'text',data:{text:'/other private-one'}}]});
+  const qq=translate('1','GROUP_AT_MESSAGE_CREATE',{id:'q',group_openid:'g',author:{member_openid:'u'},
+    timestamp:new Date().toISOString(),content:'<@!1> /other private-qq'}).message;
+  const parallel=translate('1','GROUP_MESSAGE_CREATE',{id:'p',group_openid:'g',author:{member_openid:'u'},
+    timestamp:new Date().toISOString(),message_type:101,msg_elements:[{content:'/help private-parallel'}]}).message;
+  const messages=[one,qq,parallel,incoming(1,'  /statuspage private-1'),incoming(2,'/'),
+    incoming(3,'/other private-3',{attachments:[{id:'x',kind:'image'}]}),
+    incoming(4,'/draw private-card 〔卡片〕',{segments:[{type:'text',origin:'author',previewLength:4}]})];
+  for (const message of messages) {
+    assert.equal(bot.receive(message,async()=>assert.fail('unexpected media')).status,'observed');
+    assert.equal(bot.receive(message).status,'duplicate');
+    assert.equal(bot.messages.get(message.groupId,message.id),undefined);
+  }
+  await bot.flush();
+  assert.deepEqual([requests.length,sent.length,tasks.length,bot.gateHistories.size,bot.mainHistories.size],[0,0,0,0,0]);
+  bot.receive(incoming(5,'请解释 /help 的用法',{embedded:[{kind:'quote',path:'1',text:'/help'}]}));
+  await bot.flush();
+  assert.deepEqual(requests.map(r=>r.role),['interest','main']);
+  assert.doesNotMatch(JSON.stringify(requests),/private-|statuspage/);
+});
+
 test('commands leave ordinary aggregation timers intact and work without a live inference client',async t=>{
   t.mock.timers.enable({apis:['setTimeout']});
   const {bot,sent,requests}=app();
   bot.receive(incoming(1,'普通消息'));
   t.mock.timers.tick(14500);
   bot.receive(incoming(2,'/status'));
+  bot.receive(incoming(3,'/unsupported private',{mentionedBot:true}));
   await bot.scheduler.idle();
   assert.equal(requests.length,0);
   assert.equal(sent.length,1);

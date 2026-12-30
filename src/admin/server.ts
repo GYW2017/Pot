@@ -1,3 +1,4 @@
+import { startControlAuth } from './control-auth.js';
 import { createServer } from 'node:http';
 import { ControlBuild } from './runtime/control-build.js';
 import { Socket } from 'node:net';
@@ -16,6 +17,7 @@ delete process.env.DEEPSEEK_API_KEY;
 delete process.env.OPENAI_API_KEY;
 const piSession=values.pi ? new PiSession(launchEnv) : undefined;
 let authority='';
+let auth:ReturnType<typeof startControlAuth>|undefined;
 let stopping=false;
 let validating=false;
 let announced=false;
@@ -45,6 +47,12 @@ const server = createServer({ requestTimeout: importTransferMs, headersTimeout: 
     return res.end(asset.content);
   }
   if (!path.startsWith('/api/') || req.headers['x-pot'] !== 'admin') return json(403, {});
+  const caller=auth?.authorize(req.headers.authorization);
+  if (!caller) {
+    if (path==='/api/health' && req.method==='GET')
+      res.setHeader('X-Pot-Control',hosted?'hosted':runtime.requiresFullRestart?'outdated':'pot');
+    return json(401,{error:'请先登录本机管理台。'});
+  }
   if (stopping) return json(503,{error:'管理服务正在关闭。'});
   if (path==='/api/health' && req.method==='GET') {
     return json(200,{...runtime.status(),hosted,piLogin:piSession?.pending,piLoginFailure:piSession?.lastFailure});
@@ -106,6 +114,19 @@ const server = createServer({ requestTimeout: importTransferMs, headersTimeout: 
     } finally { clearTimeout(timer); }
     const body=JSON.parse(Buffer.concat(chunks).toString('utf8'));
     if (stopping) return json(503,{error:'管理服务正在关闭。'});
+    // Recheck after reading the body in case the session expired or was
+    // revoked while a large upload was in progress.
+    if (!auth?.authorize(req.headers.authorization)) return json(401,{error:'登录已失效。'});
+    if (path==='/api/logout') {
+      if (caller!=='session') return json(403,{});
+      auth.revoke(req.headers.authorization!);
+      return json(200,{closed:true});
+    }
+    if (path==='/api/session') {
+      if (caller!=='owner') return json(403,{});
+      z.strictObject({}).parse(body);
+      return json(200,{session:auth.issue()});
+    }
     if(path==='/api/pi-session'){
       z.strictObject({}).parse(body);
       if(!piSession?.available)return json(409,{error:'请使用完整 Pi Bridge 和 --pi 启动。'});
@@ -200,6 +221,14 @@ server.listen(port,'127.0.0.1',()=>{
   const addr=server.address();
   if (!addr || typeof addr==='string') throw new Error('Failed to bind local console.');
   authority='127.0.0.1:'+addr.port;
+  try { auth=startControlAuth(addr.port); }
+  catch {
+    console.error('无法建立本机管理凭据，请检查用户目录下 .pot-control 的权限。');
+    server.close();
+    process.exitCode=1;
+    if (process.connected) process.disconnect();
+    return;
+  }
   if(hosted)process.send?.({type:'control-listening',port:addr.port});
   runtime.start();
 });
@@ -208,6 +237,8 @@ let shutdown:Promise<void>|undefined;
 function stop(drain=false) {
   if(shutdown){if(!drain)void runtime.stop(false);return shutdown;}
   stopping=true;
+  auth?.close();
+  auth=undefined;
   const closed=new Promise<void>(resolve=>server.close(()=>resolve()));
   server.closeAllConnections();
   shutdown=Promise.allSettled([runtime.stop(drain),piSession?.close()]).then(async results=>{

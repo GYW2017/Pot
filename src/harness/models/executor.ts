@@ -196,6 +196,9 @@ export class ModelExecutor {
           throw new BridgeError('INVALID_MAIN_SCHEMA','Unexpected tool call.');
         if (!result.toolCall && !result.text?.trim()) throw new BridgeError('EMPTY_RESPONSE', 'Model returned empty output.');
         const value = validate(result, outputRetries+1);
+        // Preserve validation failures from the original request, but never
+        // publish a successful result from a retired binding.
+        if (bindings!==this.current) throw new BridgeError('TOOL_POLICY_CHANGED','Model binding changed.');
         failed = false;
         return value;
       } catch (err) {

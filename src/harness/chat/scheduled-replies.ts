@@ -205,8 +205,14 @@ export class ScheduledReplies {
       signal.addEventListener('abort', stop, { once: true });
       try {
         const result = await work.done;
-        if (result.state !== 'completed')
-          throw new BridgeError(result.error ?? 'CANCELLED', 'Scheduled inference failed.');
+        if (result.state !== 'completed') {
+          // A room purge may cancel the background slot while the timer
+          // still owns this occurrence. Only the timer can retry it, and
+          // only before any external operation or delivery has started.
+          signal.throwIfAborted();
+          const code=result.state==='cancelled' ? 'BUSY' : result.error ?? 'TASK_FAILED';
+          throw new BridgeError(code, 'Scheduled inference failed.');
+        }
       } finally {
         signal.removeEventListener('abort', stop);
       }

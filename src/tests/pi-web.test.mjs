@@ -139,7 +139,7 @@ test('Pi web frame isolates its login steps, lists native providers and persists
   const cwd=mkdtempSync(root+'tmp/pi-frame-');
   const profile=cwd+'/agent';
   const child=spawn(process.execPath,[root+'bin/admin/server.js','--port','0','--pi','--settings',cwd+'/admin.local.json'],{
-    cwd,env:{HOME:cwd,PATH:process.env.PATH,PI_CODING_AGENT_DIR:profile,PI_OFFLINE:'1'},
+    cwd,env:{HOME:cwd,USERPROFILE:cwd,PATH:process.env.PATH,SystemRoot:process.env.SystemRoot,PI_CODING_AGENT_DIR:profile,PI_OFFLINE:'1'},
     stdio:['ignore','pipe','pipe'],
   });
   const closed=once(child,'close');
@@ -148,7 +148,7 @@ test('Pi web frame isolates its login steps, lists native providers and persists
   const pot=new URL(stdout.toString().trim().split(' ')[1]).origin;
   const send=(origin,path,body,headers={})=>fetch(origin+path,{method:'POST',
     headers:{'Content-Type':'application/json',Origin:origin,...headers},body:JSON.stringify(body)});
-  const admin={'X-Pot':'admin'};
+  const admin={'X-Pot':'admin',Authorization:'Bearer '+readFileSync(cwd+'/.pot-control/'+new URL(pot).port+'.token','utf8').trim()};
   assert.equal((await send(pot,'/api/pi-session',{})).status,403);
   assert.equal((await send(pot,'/api/pi-session',{key:'not-accepted'},admin)).status,400);
   assert.equal((await send(pot,'/api/pi-session',{},{...admin,Origin:'http://example.org'})).status,403);

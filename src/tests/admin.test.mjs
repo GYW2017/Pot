@@ -1,3 +1,4 @@
+import {controlFile,controlToken} from '../../bin/admin/control-auth.js';
 import {verdict} from './sticker-fixtures.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -12,6 +13,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const { WebSocket, WebSocketServer } = createRequire(root + 'bin/package.json')('ws');
+const owner=url=>'Bearer '+controlToken(Number(new URL(url).port));
 const fakeEnv = {
   ...process.env, DEEPSEEK_API_KEY: '', OPENAI_API_KEY: '', NODE_USE_ENV_PROXY: '1', NO_PROXY: '', no_proxy: '',
   HTTP_PROXY: 'http://127.0.0.1:1', HTTPS_PROXY: 'http://127.0.0.1:1', ALL_PROXY: 'http://127.0.0.1:1',
@@ -79,7 +81,7 @@ async function instance(t, extra = [], fixture = false, terminal = false, option
   const origin = new URL(url).origin;
   const raw = (name, data, override = {}) => fetch(origin + '/api/' + name, {
     method: data ? 'POST' : 'GET',
-    headers: { 'X-Pot': 'admin', Origin: origin, 'Content-Type': 'application/json', ...override },
+    headers: { 'X-Pot': 'admin', Authorization:owner(url), Origin: origin, 'Content-Type': 'application/json', ...override },
     body: data ? JSON.stringify(data) : undefined,
   });
   async function api(name = 'state', data) {
@@ -288,6 +290,7 @@ test('the hosted CLI upgrades a changed control in place while browser and direc
   const terminal=process.platform==='win32' ? true : 'sh';
   const {cwd,api,url,raw,proc}=await instance(t,[],false,terminal);
   const before=await api('health');
+  const oldOwner=owner(url);
   const file=cwd+'/bin/admin/server.js';
   writeFileSync(file,readFileSync(file,'utf8')+'\n// hosted full-restart fixture\n');
   const browser=await raw('restart',{});
@@ -323,11 +326,13 @@ test('the hosted CLI upgrades a changed control in place while browser and direc
   const output=execFileSync(command,[...args,'--port',new URL(url).port],
     {cwd,env:fakeEnv,encoding:'utf8',timeout:12000});
   assert.match(output,/已完整重启/);
+  assert.notEqual(owner(url),oldOwner);
   let after;
   for(let i=0;i<20 && !after;i++) {
     try {after=await api('health');} catch {await delay(25);}
   }
   assert.ok(after);
+  assert.equal((await raw('health',null,{Authorization:oldOwner})).status,401);
   assert.notEqual(after.runtime.controlId,before.runtime.controlId);
   assert.notEqual(after.instanceId,before.instanceId);
   assert.equal(after.runtime.requiresFullRestart,false);
@@ -465,6 +470,36 @@ function event(id, patch = {}) {
   return JSON.stringify({ post_type: 'message', message_type: 'group', time: 123456, self_id: 88, user_id: 11,
     group_id: 22, message_id: id, message: [{ type: 'at', data: { qq: '88' } }, { type: 'text', data: { text: '测试' } }], ...patch });
 }
+
+test('owner-only file issues a bounded browser session and protects API reads, writes and Pi login',async t=>{
+  const {url,raw,proc}=await instance(t);
+  const port=Number(new URL(url).port);
+  const file=controlFile(port);
+  if (process.platform!=='win32') {
+    const {statSync}=await import('node:fs');
+    assert.equal(statSync(file).mode&0o777,0o600);
+  }
+  for (const [name,data] of [['state'],['health'],['images/'+'a'.repeat(64)],['restart',{}],
+    ['session',{}],['pi-session',{}],['profile-read',{}],['group-messages',{}],['tool-settings',{}]]) {
+    assert.equal((await raw(name,data,{Authorization:''})).status,401);
+  }
+  const {session}=await (await raw('session',{})).json();
+  assert.match(session,/^[\w-]{43}$/);
+  assert.notEqual(session,controlToken(port));
+  const headers={Authorization:'Bearer '+session};
+  const res=await raw('state',null,headers);
+  assert.equal(res.status,200);
+  const state=await res.text();
+  assert.ok(!state.includes(session) && !state.includes(controlToken(port)));
+  assert.equal((await raw('session',{},headers)).status,403);
+  assert.equal((await raw('save',prefs,headers)).status,200);
+  assert.equal((await raw('state',null,{...headers,Origin:'https://other.invalid'})).status,403);
+  assert.equal((await raw('logout',{},headers)).status,200);
+  assert.equal((await raw('health',null,headers)).status,401);
+  proc.kill();
+  await once(proc,'close');
+  assert.equal(existsSync(file),false);
+});
 
 test('local console enforces origin, validates allowlists and exposes only live sessions', async t => {
   const { cwd, url, api, raw } = await instance(t);
@@ -978,7 +1013,7 @@ test('a POST started before worker handover cannot write to the replacement',asy
   const input=JSON.stringify(prefs);
   const request=httpRequest(new URL('/api/save',url),{
     method:'POST',agent:false,
-    headers:{Origin:new URL(url).origin,'X-Pot':'admin','Content-Type':'application/json',
+    headers:{Origin:new URL(url).origin,'X-Pot':'admin',Authorization:owner(url),'Content-Type':'application/json',
       'Content-Length':Buffer.byteLength(input),Expect:'100-continue'},
   });
   t.after(()=>request.destroy());
@@ -1243,7 +1278,7 @@ test('sticker import accepts a slow multi-MiB body and keeps the extra budget sc
     assert.ok(input.length>8*1024*1024 && input.length<12*1024*1024);
     const req=httpRequest(new URL('/api/sticker-import',url),{
       method:'POST',agent:false,
-      headers:{Origin:new URL(url).origin,'X-Pot':'admin','Content-Type':'application/json','Content-Length':input.length},
+      headers:{Origin:new URL(url).origin,'X-Pot':'admin',Authorization:owner(url),'Content-Type':'application/json','Content-Length':input.length},
     });
     t.after(()=>req.destroy());
     const response=once(req,'response');

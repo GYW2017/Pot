@@ -126,7 +126,7 @@ test('QQ and OneBot restore eight quote levels nearest first without granting ne
     const link=i=>index?{replyToId:id(i-1)}:{unresolvedQuote:true};
     for (let i=0;i<10;i++) {
       const m=msg(id(i),'body '+i,{groupId:group,...link(i),...(i%2?{}:member),
-        ...(i===5?{attachments:[{id:'buried',kind:'image'}]}:{})});
+        ...(i===5?{attachments:[{id:'v',kind:'video'},{id:'buried',kind:'image'},{id:'voice',kind:'audio'}]}:{})});
       archive.receive(m,refs(i));
       if (i===5) archive.image(m,'buried',hash('image'));
     }
@@ -141,7 +141,7 @@ test('QQ and OneBot restore eight quote levels nearest first without granting ne
       assert.equal(quote.triggerId,'ask');
       assert.deepEqual([quote,...quote.parents].map(q=>q.text),Array.from({length:8},(_,i)=>'body '+(9-i)));
       assert.deepEqual(quote.parents.map(q=>q.sameSender),[false,true,false,true,false,true,false]);
-      assert.deepEqual(quote.parents[3].media,['image']);
+      assert.deepEqual(quote.parents[3].media,['video','image','audio']);
       assert.equal(data.imageOptions,undefined);
       assert.doesNotMatch(JSON.stringify(data.archivedQuotes),/private-|buried|[a-f0-9]{64}/);
     }

@@ -1,6 +1,6 @@
+import { adminFetch } from './access.js';
 import { $, control, element, notice, prettyDate } from './dom.js';
 
-const headers = {'X-Pot':'admin'};
 const pageSize = 24;
 
 export function stickerPanel(client, {scopeTitle}) {
@@ -20,7 +20,7 @@ export function stickerPanel(client, {scopeTitle}) {
 
   async function preview(row, image, signal) {
     try {
-      const response = await fetch('/api/stickers/' + row.scope + '/' + row.digest, {headers, signal});
+      const response = await adminFetch('/api/stickers/' + row.scope + '/' + row.digest, {signal});
       if (!response.ok) throw new Error();
       const blob = await response.blob();
       if (signal.aborted) return;
@@ -76,8 +76,8 @@ export function stickerPanel(client, {scopeTitle}) {
     const {signal}=pending=new AbortController();
     status.textContent='正在读取图库…';
     try {
-      const response=await fetch('/api/sticker-list',{
-        method:'POST',headers:{...headers,'Content-Type':'application/json'},
+      const response=await adminFetch('/api/sticker-list',{
+        method:'POST',headers:{'Content-Type':'application/json'},
         body:JSON.stringify({scope:scope.value,query,offset}),signal,
       });
       if (!response.ok) throw new Error();
@@ -146,8 +146,8 @@ export function stickerPanel(client, {scopeTitle}) {
     const {signal}=listing=new AbortController();
     offline.disabled=true;
     try {
-      const response=await fetch('/api/sticker-retained',{
-        method:'POST',headers:{...headers,'Content-Type':'application/json'},body:'{}',signal,
+      const response=await adminFetch('/api/sticker-retained',{
+        method:'POST',headers:{'Content-Type':'application/json'},body:'{}',signal,
       });
       if (!response.ok) throw new Error();
       const {entries}=await response.json();

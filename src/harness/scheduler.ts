@@ -151,6 +151,7 @@ export class Scheduler {
       controller.signal.throwIfAborted();
       return inTurn(entry.task.turnId, () => run(controller.signal));
     }).catch(error => { entry.failed = {error}; }).finally(() => {
+      if (entry.prepared===done) entry.prepared=undefined;
       if (this.preparations.get(groupId) === done) this.preparations.delete(groupId);
       this.kick();
     });
@@ -220,7 +221,9 @@ export class Scheduler {
           // Pool capacity and same-conversation exclusion are different
           // constraints. Never replace a group key with a worker ID.
           const slot=entry.external?1:0;
-          if (blocked.has(key) || (!entry.resource && used[slot]! >= (entry.external?this.external:this.parallel))) {
+          // Keep a batch editable until its comparison finishes. A recall
+          // can remove one source without cancelling the survivors.
+          if (entry.prepared || blocked.has(key) || (!entry.resource && used[slot]! >= (entry.external?this.external:this.parallel))) {
             blocked.add(key);
             i++;
             continue;
@@ -250,7 +253,6 @@ export class Scheduler {
     this.notify({...task, state:'running'});
     let terminal: Task;
     try {
-      if (entry.prepared) await entry.prepared;
       controller.signal.throwIfAborted();
       if (entry.failed) throw entry.failed.error;
       const outcome = await run(controller.signal);

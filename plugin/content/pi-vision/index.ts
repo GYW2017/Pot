@@ -19,6 +19,8 @@ export default definePlugin(manifest.id,z.strictObject({maxTokens:z.int().min(38
       describe:({digest},signal,context,group)=>active().describeImage(digest,signal,group,context,maxTokens,previewEdge),
     },
     detail:{
+      // A new Pi handshake replaces the frozen route even on A -> B -> A.
+      reviewGeneration:()=>models?.agentModels?.detail,
       ready:()=>!!models && (models.roleReady?.('detail') ?? models.ready!==false),
       reviewSticker:adapter?.reviewSticker && ((source,signal,scope)=>adapter.reviewSticker!(source.digest,signal,scope)),
       async inspect(images,query,signal,scope) {

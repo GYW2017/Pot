@@ -1,3 +1,4 @@
+import { adminFetch } from './access.js';
 import { $, element, prettyDate } from './dom.js';
 
 const kinds = { image:'图片', audio:'音频', video:'视频', file:'文件', forward:'转发', face:'表情', sticker:'表情包' };
@@ -33,8 +34,8 @@ export function archivePanel({ scopeTitle },client) {
     retained.replaceChildren();
     info.textContent='正在列出本机存档…';
     try {
-      const res=await fetch('/api/archive-retained',{
-        method:'POST',headers:{'Content-Type':'application/json','X-Pot':'admin'},
+      const res=await adminFetch('/api/archive-retained',{
+        method:'POST',headers:{'Content-Type':'application/json'},
         body:'{}',signal:AbortSignal.timeout(15000),
       });
       if (!res.ok) throw new Error();
@@ -100,8 +101,8 @@ export function archivePanel({ scopeTitle },client) {
     const request = pending = new AbortController();
     status.textContent = '正在读取…';
     try {
-      const response = await fetch('/api/group-messages', {
-        method:'POST', headers:{'Content-Type':'application/json','X-Pot':'admin'},
+      const response = await adminFetch('/api/group-messages', {
+        method:'POST', headers:{'Content-Type':'application/json'},
         signal:AbortSignal.any([request.signal,AbortSignal.timeout(8000)]),
         body:JSON.stringify({group:select.value,query:search.value.trim(),before:cursor}),
       });

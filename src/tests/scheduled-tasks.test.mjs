@@ -986,6 +986,7 @@ test('a withdrawn reminder is stopped in the console, list, result and /tasks wi
   }
   t.mock.timers.tick(11000);await tasks.idle();
   assert.equal(calls,0);
+  assert.equal(tasks.invoke(sender('cancel'),op('cancel',id)).message,'已取消该任务。');
 });
 
 test('withdrawal stops the whole recurrence even when the most recent individual run was cancelled',async t=>{
@@ -1014,4 +1015,44 @@ test('withdrawal stops the whole recurrence even when the most recent individual
   t.mock.timers.tick(600000);
   await tasks.idle();
   assert.equal(calls,1);
+});
+
+for (const mode of ['unrelated','source','recurring','effect']) test('scheduled agent survives only an unrelated pre-effect room purge: '+mode,
+  {timeout:5000},async t=>{
+  const {sourceKey}=await import('../../bin/shared/storage.js');
+  const {GateHistory}=await import('../../bin/harness/gate-history.js');
+  const history=new GateHistory('interest');
+  history.append({...sender('outside'),text:'old message',attachments:[]});
+  const started=Promise.withResolvers(),release=Promise.withResolvers();
+  let attempts=0;
+  const {host,tasks,sent}=bot(t,async()=>{
+    if (++attempts===1) {
+      if (mode==='effect') return json({webFetch:{prompt:'current forecast'}});
+      started.resolve();
+      await release.promise;
+    }
+    return json({text:'verified'});
+  },{gateHistories:new Map([[room,new GateHistory('interest',history.snapshot())]]),
+    research:async()=>{started.resolve();await release.promise;return {status:'empty',sources:[]};}});
+  t.after(async()=>{release.resolve();await host.stop();});
+  const recurring=mode==='recurring';
+  const due=recurring?600000:3000;
+  const result=tasks.invoke(sender('schedule'),create(recurring?{everyMinutes:10}:{afterSeconds:3},'agent','current forecast'));
+  assert.ok(result.committed);
+  t.mock.timers.tick(due);
+  await started.promise;
+  if (mode==='source') tasks.withdraw(room,'schedule','alice');
+  else host.purgeSources(room,[sourceKey(room,'outside')]);
+  release.resolve();
+  await tasks.idle();
+  const pending=tasks.snapshot().rows[0];
+  assert.equal(sent.length,0);
+  const retry=mode==='unrelated'||recurring;
+  assert.equal(pending.due,retry?start+due+60000:null);
+  if (retry) assert.equal(pending.status,'retrying');
+  t.mock.timers.tick(60000);
+  await tasks.idle();
+  assert.equal(sent.length,retry?1:0);
+  assert.equal(attempts,retry?2:1);
+  if (recurring) assert.equal(tasks.snapshot().rows[0].due,start+2*due);
 });

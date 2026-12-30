@@ -222,10 +222,10 @@ export class MessageBatches {
         const match = await this.repeater.match(item, signal);
         if (!match || item.previous!==previous || !work.items.includes(item)) continue;
         signal.throwIfAborted();
-        this.repeated.add(item.previous);
-        this.repeated.add(item.message);
-        if (match !== 'continued' && this.ports.gateOnly?.(groupId) === undefined) {
-          const {reply,previousImages}=match;
+        if (!this.repeater.cover(match.sources)) continue;
+        for (const m of match.sources) this.repeated.add(m);
+        if (match.send && this.ports.gateOnly?.(groupId) === undefined) {
+          const {reply,previousImages}=match.send;
           try {
             await this.ports.output.send(reply, signal);
           } catch (error) {
@@ -236,7 +236,7 @@ export class MessageBatches {
             this.ports.onRepeatFailure?.(groupId);
             continue;
           }
-          if (!signal.aborted) this.repeater.delivered(groupId,match);
+          if (!signal.aborted) this.repeater.delivered(groupId,match.send);
           work.repeated = true;
           const image=reply.segments.find(s=>s.type==='image');
           if (image) this.ports.stickers?.repeated?.(groupId,item.message.id,image.data,previousImages);

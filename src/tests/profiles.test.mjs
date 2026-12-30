@@ -1047,6 +1047,7 @@ test('QQ commands are local, deduplicated, excluded from profiles and never sent
   await mode(true,false);
   push(1,'/status');
   push(2,'/draw private-prompt',{attachments:[picture]});
+  push('ignored-read','/unhandled private-prompt',{attachments:[picture]});
   await panel.live.flush();
   assert.equal(sent.length,0);
   await mode(true,true);
@@ -1054,11 +1055,14 @@ test('QQ commands are local, deduplicated, excluded from profiles and never sent
   push(3,'<@123> /model',{attachments:[picture]});
   push(4,'/draw 更新我的画像 private-prompt',{},'GROUP_MESSAGE_CREATE');
   push(5,'/status');
+  push('ignored','<@123> /outside private-prompt',{attachments:[picture]});
+  push('ignored','<@123> /outside private-prompt',{attachments:[picture]});
   await panel.live.flush();
   assert.deepEqual(sent.map(r=>r.replyToId),['3','4','5']);
   assert.match(sent[0].segments[0].text,/deepseek-flash/);
   assert.match(sent[1].segments[0].text,/未配置/);
-  assert.ok(panel.snapshot().entries.live.some(x=>x.text.includes('超级门控')));
+  assert.ok(panel.snapshot().entries.live.some(x=>x.text.includes('本地指令') && x.text.includes('/status')));
+  assert.equal(panel.snapshot().entries.live.filter(x=>x.text.includes('已忽略')).length,2);
   assert.doesNotMatch(JSON.stringify(panel.snapshot().entries),/private-prompt/);
   assert.deepEqual(panel.snapshot().dialogues[0].profiles,[]);
   assert.equal(panel.snapshot().gateContexts.length+panel.snapshot().mainContexts.length,0);

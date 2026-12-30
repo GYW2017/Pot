@@ -1099,6 +1099,13 @@ test('usage panel separates reasoning, local prefix reuse and service failures a
   $('usage').open=true;
   render({usage:meter.snapshot()});
   assert.match($('gateUsage').textContent,/25%.*推理 9 Token.*缓存读取 10/);
+  assert.equal($('gateUsage').hidden,false);
+  assert.equal($('contextUsage').hidden,true);
+  const ids=Array.from(document.querySelectorAll('[id]'),e=>e.id);
+  assert.equal(new Set(ids).size,ids.length);
+  render({usage:meter.snapshot(),observations:[],gateContexts:[{label:'fixture',retained:2}]});
+  assert.equal($('contextUsage').hidden,false);
+  assert.match($('gateTable').textContent,/门控/);
   assert.match($('usageEvents').textContent,/轮次 #fe49de73/);
   assert.match($('usageEvents').textContent,/开头相同 4 \/ 4 段.*工具清单变化.*工具后置/);
   assert.match($('roleUsage').textContent,/推理 35 · 其余输出 15/);
@@ -1395,4 +1402,34 @@ test('the console labels short tool changes separately from segmented history re
   assert.doesNotMatch(JSON.stringify(meter.snapshot()),/schedule_list|private_extension/);
   assert.match($('roleUsage').textContent,/单段请求 2 次.*单段间工具变化 1 次.*非缓存 600.*缓存读取 20/);
   assert.doesNotMatch($('roleUsage').textContent,/首段不匹配/);
+});
+
+test('console sign-in exchanges the owner token once and re-locks on an expired session',async t=>{
+  page(t);
+  const {loginPanel,adminFetch}=await import('../../bin/admin/web/access.js');
+  const sessions=new Map(),calls=[];
+  Object.defineProperty(window,'sessionStorage',{configurable:true,value:{
+    setItem:(k,v)=>sessions.set(k,v),removeItem:k=>sessions.delete(k),
+  }});
+  const owner='a'.repeat(43),session='b'.repeat(43);
+  t.mock.method(globalThis,'fetch',async(path,options)=>{
+    calls.push({path,options});
+    return path==='/api/session'?Response.json({session}):Response.json({},{status:401});
+  });
+  let refresh=0;
+  loginPanel(()=>{refresh++;});
+  await adminFetch('/api/state');
+  assert.equal($('controlLogin').hidden,false);
+  $('controlToken').value=owner;
+  await $('controlLogin').onsubmit({preventDefault(){}});
+  assert.equal(refresh,1);
+  assert.equal($('controlToken').value,'');
+  assert.deepEqual([...sessions.values()],[session]);
+  assert.equal(calls[1].options.headers.Authorization,'Bearer '+owner);
+  assert.equal($('controlLogin').hidden,true);
+  await adminFetch('/api/images/example');
+  assert.equal(calls[2].options.headers.Authorization,'Bearer '+session);
+  assert.equal(calls[2].options.redirect,'error');
+  assert.equal($('controlLogin').hidden,false);
+  assert.equal(sessions.size,0);
 });

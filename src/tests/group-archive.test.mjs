@@ -75,6 +75,8 @@ test('group database and WAL never receive media payloads, temporary URLs, crede
   archive.image(message('first',''),mediaURL,fingerprint(image));
   archive.receive(message(2,'/draw auth '+secret));
   archive.receive(message(3,'/update personality '+secret));
+  archive.receive(message('ignored','/other '+secret));
+  archive.receive(message('ignored-at','<@123> /unused '+secret,{mentionedBot:true}));
   archive.receive(message(4,'quote /draw auth '+secret));
   archive.sent({groupId:group,replyToId:'first',segments:[
     {type:'text',text:'ok'},{type:'image',data:image},

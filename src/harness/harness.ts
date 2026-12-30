@@ -10,7 +10,7 @@ import { addressed } from './chat/model-failure.js';
 import { ChatReplies } from './chat/replies.js';
 import { toolStatus } from './chat/tool-status.js';
 import { CommandHandler } from './chat/command-handler.js';
-import { parseCommand, type DrawAccess } from './commands.js';
+import { routeCommand, type DrawAccess } from './commands.js';
 import { messageSchema, type Config, type Message } from './contracts.js';
 import { Conversations } from './chat/conversations.js';
 import { Delegations } from './delegations.js';
@@ -133,7 +133,7 @@ export class Harness {
     message.isSelf ||= message.userId === this.config.botId;
     const key=sourceKey(groupId,message.id);
     if (this.withdrawn.has(key) || this.commandIds.has(key)) return { status: 'duplicate' };
-    const command = parseCommand(message);
+    const command = routeCommand(message);
     if (command) {
       if (message.isSelf) return { status: 'self' };
       if (this.messages.get(groupId, message.id)) return { status: 'duplicate' };
@@ -141,7 +141,7 @@ export class Harness {
       this.repeater.interrupt(groupId);
       this.commandIds.add(key);
       if (this.commandIds.size > 2048) this.commandIds.delete(this.commandIds.values().next().value!);
-      if (this.ports.gateOnly?.(groupId) !== undefined) return { status: 'observed' };
+      if (command==='ignored' || this.ports.gateOnly?.(groupId) !== undefined) return { status: 'observed' };
       if (this.batches.full(groupId)) return this.batches.overloaded(groupId);
       return {
         status: 'queued',

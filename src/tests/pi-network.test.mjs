@@ -44,3 +44,12 @@ test('Pi SDK fetch uses the WSL HTTP proxy, honors NO_PROXY and keeps loopback t
   assert.equal(hits.at(-1),'settings.invalid:443');
   await getGlobalDispatcher().close();
 });
+
+test('blank proxy values fall through to uppercase and ALL_PROXY without discarding exclusions',async()=>{
+  const {proxyEnvironment,readProxyEnvironment}=await import('../../bin/shared/proxy-env.js');
+  const env={http_proxy:' ',HTTP_PROXY:' http://plain ',https_proxy:'',HTTPS_PROXY:' https://secure ',
+    all_proxy:'\t',ALL_PROXY:' socks5h://proxy ',no_proxy:'',NO_PROXY:' skip.invalid '};
+  assert.deepEqual(readProxyEnvironment(env),{httpProxy:'http://plain',httpsProxy:'https://secure',noProxy:'skip.invalid'});
+  assert.equal(proxyEnvironment({...env,HTTPS_PROXY:' '}).httpsProxy,'socks5://proxy');
+  assert.equal(readProxyEnvironment({...env,HTTPS_PROXY:' '}).httpsProxy,'socks5h://proxy');
+});

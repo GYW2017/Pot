@@ -30,6 +30,12 @@ function probe() {
       headers:{'X-Pot':'admin'},signal:AbortSignal.timeout(1500),
     },res=>{
       res.on('error',()=>resolve('busy'));
+      const control=res.headers['x-pot-control'];
+      if (res.statusCode===401 && (control==='hosted' || control==='outdated' || control==='pot')) {
+        resolve(control);
+        res.destroy();
+        return;
+      }
       if (res.statusCode!==200) {
         resolve('busy');
         res.destroy();

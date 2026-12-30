@@ -470,3 +470,43 @@ for (const inFlight of [false,true]) test('switching detail services isolates '+
   assert.equal((await check(first)).suitable,false);
   assert.deepEqual(counts,[2,1]);
 });
+
+for (const inFlight of [false,true]) test('Pi detail rebinding retires '+(inFlight?'pending':'cached')+' sticker approvals',async t=>{
+  const {ModelRouter}=await import('../../bin/harness/models.js');
+  const {loadConfig}=await import('../../bin/harness/config.js');
+  const {verdict}=await import('./sticker-fixtures.mjs');
+  const started=Promise.withResolvers(),release=Promise.withResolvers(),calls=[];
+  const target=model=>({provider:'openai-codex',model,ready:true,reasoning:'none',images:true,search:false});
+  const selection=model=>({...target('main'),agents:{detail:target(model)}});
+  const providers={'openai-codex':{async complete(req,route){
+    assert.equal(req.role,'detail');
+    calls.push(route.model);
+    if (inFlight && calls.length===1) {started.resolve();await release.promise;}
+    return {text:JSON.stringify(route.model==='A'?verdict({reusable:true,mood:'无奈',scene:'朋友再次忘记带伞'}):{suitable:false})};
+  }}};
+  const config=loadConfig(new URL('../../config/harness.json',import.meta.url));
+  const router=new ModelRouter(config,'deepseek',providers,undefined,selection('A'));
+  const registry=new ContentRegistry(router);
+  const resolver=registry.get('detail');
+  const cache=new ImageCache(temp(t),limits,registry,async()=>bytes);
+  t.after(()=>{release.resolve();cache.close();});
+  const m=message();
+  await cache.original(m,'img',[{id:'img'}],signal());
+  const review=()=>cache.reviewSticker(m,digest,signal());
+  const valid=cache.reviewGuard();
+  const prior=review();
+  if (inFlight) await started.promise;
+  else assert.equal((await prior).suitable,true);
+  router.refreshPi(selection('B'),providers);
+  assert.equal(registry.get('detail'),resolver);
+  assert.equal(valid(),false);
+  const next=review();
+  release.resolve();
+  if (inFlight) await assert.rejects(prior,{code:'TOOL_POLICY_CHANGED'});
+  assert.equal((await next).suitable,false);
+  assert.equal((await review()).suitable,false);
+  router.refreshPi(selection('A'),providers);
+  assert.equal(valid(),false);
+  assert.equal((await review()).suitable,true);
+  assert.deepEqual(calls,['A','B','A']);
+});

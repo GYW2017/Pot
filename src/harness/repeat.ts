@@ -52,6 +52,14 @@ export class GroupRepeater {
     if (seconds) this.cooldown.set(group,Date.now()+seconds*1000);
   }
 
+  // Only the owner of the pending batch knows whether all sources still
+  // exist after asynchronous image comparison.
+  cover(sources:Message[]) {
+    if (sources.some(m=>m.noRepeat)) return false;
+    for (const source of sources) this.repeated.add(source);
+    return true;
+  }
+
   covered(message:Message) { return this.repeated.has(message); }
 
   interrupt(groupId: string) { this.last.delete(groupId); }
@@ -91,7 +99,7 @@ export class GroupRepeater {
 
   // Only batch tasks compare images. A signed URL, display label or model
   // description is never evidence that two attachments have identical bytes.
-  async match({ previous, message }: Pending, signal: AbortSignal): Promise<Match | 'continued' | undefined> {
+  async match({ previous, message }: Pending, signal: AbortSignal): Promise<{sources:Message[];send?:Match} | undefined> {
     if (!previous) return;
     const continued = this.repeated.has(previous);
     const prior=this.matches.get(previous);
@@ -118,10 +126,7 @@ export class GroupRepeater {
       }
     }
     signal.throwIfAborted();
-    if (continued) {
-      this.repeated.add(message);
-      return 'continued';
-    }
+    if (continued) return {sources:[previous,message]};
     // Caption adjacency only wakes the batch. Count distinct senders after
     // checking the original bytes for each consecutive pair in the chain.
     const members=new Map(prior ?? [[previous.userId,previous]]);
@@ -133,8 +138,7 @@ export class GroupRepeater {
     }
     const sources=[...members.values()];
     if (sources.some(m=>m.noRepeat)) return;
-    for (const source of sources) this.repeated.add(source);
-    if ((this.cooldown.get(message.groupId) ?? 0)>Date.now()) return 'continued';
+    if ((this.cooldown.get(message.groupId) ?? 0)>Date.now()) return {sources};
     const previousImages=sources.slice(0,-1).reverse().flatMap(m=>{
       const digest=this.originals.get(m);
       return digest ? [{id:m.id,digest}] : [];
@@ -143,17 +147,17 @@ export class GroupRepeater {
     const echo={caption:hash(text),images:image ? [...new Set([fingerprint(image.data),...previousImages.map(item=>item.digest)])] : []};
     const sent=this.lastSent.get(message.groupId);
     if (sent?.caption===echo.caption) {
-      if (!image && !sent.images.length) return 'continued';
-      if (echo.images.some(digest=>sent.images.includes(digest))) return 'continued';
+      if (!image && !sent.images.length) return {sources};
+      if (echo.images.some(digest=>sent.images.includes(digest))) return {sources};
       // Two runs can have disjoint byte hashes after QQ recompression.
       // Reuse the cached original only, never fetch a past message again.
       if (image && sent.images[0] && this.cached) {
         const bytes=await this.cached(message.groupId,sent.images[0]).catch(()=>undefined);
         signal.throwIfAborted();
-        if (bytes && await sameRepeatImage(bytes,image.data,signal)) return 'continued';
+        if (bytes && await sameRepeatImage(bytes,image.data,signal)) return {sources};
       }
     }
-    return {reply:{ groupId: message.groupId, replyToId: message.id, sourceIds:sources.map(m=>m.id),
-      repeat: true, segments },previousImages,echo};
+    return {sources,send:{reply:{ groupId: message.groupId, replyToId: message.id, sourceIds:sources.map(m=>m.id),
+      repeat: true, segments },previousImages,echo}};
   }
 }

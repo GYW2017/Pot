@@ -1,4 +1,4 @@
-import { parseCommand, redactConversation } from '../../harness/commands.js';
+import { routeCommand, redactConversation } from '../../harness/commands.js';
 import { messageSchema, type Message } from '../../harness/contracts.js';
 import type { DrawingQueues } from '../../harness/drawings.js';
 import type { Harness } from '../../harness/harness.js';
@@ -52,8 +52,11 @@ export class MessageIngress {
           : policy.allowedReply(message.groupId));
       const key = JSON.stringify([message.groupId, message.id]);
       if (this.passiveIds.has(key) || host.messages.get(message.groupId, message.id)) return;
-      const command = parseCommand(message);
-      if (command) {
+      const command = routeCommand(message);
+      // Profile commands have their own local authorization and never enter chat.
+      const profileActive=policy.managed || (!policy.official && active && policy.canRead(message.groupId));
+      const profileCommand = profileActive && (!command || command==='ignored') && isProfileCommand(message.text,sender?.targets);
+      if (command && !profileCommand) {
         if (draining) return;
         if (this.options.archive.recalled(message.groupId,message.id)) return;
         host.repeater.interrupt(message.groupId);
@@ -61,7 +64,12 @@ export class MessageIngress {
         // command body, even when it was received in a read-only conversation.
         this.remember(key);
         events.counts.received++;
-        const title = '超级门控 · ' + gateLabel(message.groupId) + ' · /' + command.name;
+        const label = '本地指令 · ' + gateLabel(message.groupId);
+        if (command==='ignored') {
+          host.delegations.interrupt(message.groupId);
+          return events.record('live','note',label+' · 未识别或格式不支持，已忽略');
+        }
+        const title = label + ' · /' + command.name;
         if (!(command.name==='tool' ? policy.replyGranted(message.groupId) : policy.allowedReply(message.groupId)))
           return events.record('live', 'note', title + ' · 未授权回复，已跳过');
         if (command.name === 'update') {
@@ -93,8 +101,6 @@ export class MessageIngress {
         return;
       }
       // Only the local profile command handler needs the outer mention syntax.
-      const profileActive=policy.managed || (!policy.official && active && policy.canRead(message.groupId));
-      const profileCommand = profileActive && isProfileCommand(message.text,sender?.targets);
       redactConversation(message,profileCommand);
       // Persist before the gate, profile extraction and overload checks. A
       // replay after reconnect or restart must not trigger a second answer.

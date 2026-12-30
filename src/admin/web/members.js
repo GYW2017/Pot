@@ -1,3 +1,4 @@
+import { adminFetch } from './access.js';
 import { $, element, control, notice, prettyDate } from './dom.js';
 
 export function memberPanel({ act }, { scopeTitle }) {
@@ -109,9 +110,9 @@ export function memberPanel({ act }, { scopeTitle }) {
   async function openProfile(group, key) {
     const payload = { group, key };
     try {
-      const res = await fetch('/api/profile-read', {
+      const res = await adminFetch('/api/profile-read', {
         method: 'POST',
-        headers: { 'X-Pot': 'admin', 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
         signal: AbortSignal.timeout(8000),
       });
