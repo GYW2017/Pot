@@ -703,3 +703,61 @@ test('revocation during document encoding reaches the transport guard, with a si
   assert.equal(posted.length,1);
   assert.equal(create.mock.callCount(),2);
 });
+
+test('OneBot renews a refused private FTN link once and keeps both capabilities out of chat',async t=>{
+  const {EventEmitter,once}=await import('node:events');
+  const {default:http}=await import('node:http');
+  const {connect}=await import('node:net');
+  const {OneBot}=await import('../../bin/plugin/onebot11/index.js');
+  const origin='http://gzc-download.ftn.qq.com:8080';
+  const paths=[],actions=[],received=[];
+  const server=http.createServer((req,res)=>{
+    const path=new URL(req.url,origin).pathname;
+    paths.push(path);
+    if (path==='/oversize') res.setHeader('content-length',inputBytes+1);
+    if (path==='/redirect') res.writeHead(302,{location:'http://127.0.0.1/blocked'});
+    else if (path==='/oversize') res.writeHead(403);
+    else if (path==='/group') res.writeHead(410);
+    else if (path!=='/fresh') res.writeHead(Number(path.slice(1)));
+    res.end('file contents');
+  });
+  server.listen(0,'127.0.0.1');
+  await once(server,'listening');
+  t.after(()=>{server.closeAllConnections();server.close();});
+  t.mock.method(http.Agent.prototype,'createConnection',()=>connect({host:'127.0.0.1',port:server.address().port}));
+  let replacement=origin+'/fresh?rkey=new';
+  const socket=Object.assign(new EventEmitter(),{readyState:1,send(line){
+    const {action,params,echo}=JSON.parse(line);
+    actions.push({action,params});
+    queueMicrotask(()=>socket.emit('message',JSON.stringify({echo,status:'ok',retcode:0,data:{url:replacement}})));
+  }});
+  OneBot.attach({selfId:'1',groups:['2'],friends:['4']},socket,(message,documents)=>received.push({message,documents}));
+  t.after(()=>socket.emit('close'));
+  function incoming(path,group=false) {
+    socket.emit('message',JSON.stringify({self_id:1,post_type:'message',message_type:group?'group':'private',
+      ...(group?{group_id:2}:{sub_type:'friend'}),time:3,user_id:4,message_id:received.length+1,
+      message:[{type:'file',data:{file_id:'opaque-private',fileHash:'camel-hash',file_name:'a.txt',
+        url:origin+'/'+path+'?rkey=old'}}]}));
+    const entry=received.at(-1);
+    assert.doesNotMatch(JSON.stringify(entry),/opaque-private|camel-hash|rkey|ftn\.qq/);
+    return entry.documents[0];
+  }
+  const first=incoming('403');
+  assert.equal(actions.length+paths.length,0);
+  assert.equal((await downloadDocument(first,signal())).toString(),'file contents');
+  assert.deepEqual(actions,[{action:'get_private_file_url',params:{user_id:4,file_id:'opaque-private',file_hash:'camel-hash'}}]);
+  assert.deepEqual(paths,['/403','/fresh']);
+  assert.equal((await incoming('fresh').load(signal())).toString(),'file contents');
+  await assert.rejects(incoming('500').load(signal()),/ONEBOT_FILE_HTTP/);
+  await assert.rejects(incoming('oversize').load(signal()),/ONEBOT_FILE_SIZE/);
+  await assert.rejects(incoming('redirect').load(signal()),/ONEBOT_FILE_URL/);
+  await assert.rejects(incoming('group',true).load(signal()),/ONEBOT_FILE_LINK_EXPIRED/);
+  await assert.rejects(incoming('403').load(AbortSignal.abort()),{name:'AbortError'});
+  assert.equal(actions.length,1);
+  replacement='http://127.0.0.1/blocked';
+  await assert.rejects(incoming('410').load(signal()),/ONEBOT_FILE_URL/);
+  replacement=origin+'/403';
+  await assert.rejects(incoming('401').load(signal()),/ONEBOT_FILE_LINK_EXPIRED/);
+  assert.equal(actions.length,3);
+  assert.deepEqual(paths.slice(-3),['/410','/401','/403']);
+});

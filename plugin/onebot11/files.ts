@@ -5,6 +5,12 @@ import { qqAgent, qqProxy } from '../../network/qq.js';
 
 type Open=(url:URL,signal:AbortSignal)=>Promise<import('node:http').IncomingMessage>;
 
+// A refused or expired capability may be refreshed by its issuing peer.
+// Keep size violations and unrelated HTTP failures out of that path.
+export class FileLinkExpired extends Error {
+  constructor() { super('ONEBOT_FILE_LINK_EXPIRED'); }
+}
+
 export function fileUrl(raw:unknown) {
   if (typeof raw!=='string' || raw.length>8192 || !URL.canParse(raw)) throw new Error('ONEBOT_FILE_URL');
   const url=new URL(raw);
@@ -50,8 +56,13 @@ export async function downloadOneBotFile(raw:unknown,size:number|undefined,signa
       if (current.protocol==='https:' && url.protocol==='http:') throw new Error('ONEBOT_FILE_URL');
       continue;
     }
-    if (response.statusCode!==200 || Number(response.headers['content-length'])>inputBytes) {
+    if (Number(response.headers['content-length'])>inputBytes) {
       response.destroy();
+      throw new Error('ONEBOT_FILE_SIZE');
+    }
+    if (response.statusCode!==200) {
+      response.destroy();
+      if ([401,403,410].includes(response.statusCode??0)) throw new FileLinkExpired();
       throw new Error('ONEBOT_FILE_HTTP');
     }
     let length=0;

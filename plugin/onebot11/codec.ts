@@ -1,4 +1,4 @@
-import { downloadOneBotFile, fileUrl } from './files.js';
+import { downloadOneBotFile, FileLinkExpired, fileUrl } from './files.js';
 import { z } from 'zod';
 import { createHash } from 'node:crypto';
 import type { ImageSource,Message,Reply,SenderInfo } from '../../shared/channel.js';
@@ -70,7 +70,13 @@ function documentSource(message:string,index:number,kind:'group'|'private',peer:
   if (!format) return;
   const source:DocumentSource={id:message+'.'+index,format,size:attachmentSize(data.size,data.file_size)};
   const parsed=fileId.safeParse(data.file_id ?? data.id);
-  if (parsed.success) source.uploadKey=createHash('sha256').update(parsed.data).digest('hex');
+  if (parsed.success) {
+    source.uploadKey=createHash('sha256').update(parsed.data).digest('hex');
+    const handle:FileHandle={kind,peer,fileId:parsed.data};
+    if (kind==='group') handle.busId=busId.safeParse(data.busid).data;
+    else handle.fileHash=fileHash.safeParse(data.file_hash ?? data.fileHash).data;
+    Object.defineProperty(source,fileHandle,{value:handle});
+  }
   if (typeof data.url==='string' && data.url) {
     try {
       const url=fileUrl(data.url).href;
@@ -81,17 +87,27 @@ function documentSource(message:string,index:number,kind:'group'|'private',peer:
     try { source.url=imageUrl(data.url).href; return source; }
     catch { /* An independent opaque file ID may still be usable. */ }
   }
-  if (!parsed.success) return;
-  const handle:FileHandle={kind,peer,fileId:parsed.data};
-  if (kind==='group') handle.busId=busId.safeParse(data.busid).data;
-  else handle.fileHash=fileHash.safeParse(data.file_hash ?? data.fileHash).data;
-  Object.defineProperty(source,fileHandle,{value:handle});
-  return source;
+  return parsed.success ? source : undefined;
 }
 
 export function bindDocument(source:DocumentSource,load:(handle:FileHandle,signal:AbortSignal)=>Promise<Buffer>) {
   const handle=(source as DocumentSource & {[fileHandle]?:FileHandle})[fileHandle];
-  if (handle) source.load=signal=>load(handle,signal);
+  if (!handle || source.url) return;
+  const direct=source.load;
+  if (!direct) {
+    source.load=signal=>load(handle,signal);
+  } else if (handle.kind==='private') {
+    // Retry only the original private FTN link. The replacement goes
+    // through the same URL, redirect and size checks without recursion.
+    source.load=async signal=>{
+      try { return await direct(signal); }
+      catch (error) {
+        signal.throwIfAborted();
+        if (!(error instanceof FileLinkExpired)) throw error;
+        return load(handle,signal);
+      }
+    };
+  }
 }
 
 const uploadEvent=z.object({
