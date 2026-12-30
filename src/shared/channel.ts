@@ -74,6 +74,8 @@ const incomingSegment = z.union([
 export type IncomingSegment = z.infer<typeof incomingSegment>;
 
 export const maxEmbeddedText = 131072;
+// The live message is at depth zero. Only its ancestors count as quotes.
+export const maxQuoteDepth = 8;
 const embedded = z.strictObject({
   path, kind:z.enum(['message','parallel','forward','quote']), sender:z.string().max(96).optional(),
   text:z.string().max(maxEmbeddedText),

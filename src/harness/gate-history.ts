@@ -1,4 +1,5 @@
 import { maskMentions, redactCredentials } from '../shared/sensitive-text.js';
+import { maxQuoteDepth } from '../shared/channel.js';
 import { sourceKey } from '../shared/storage.js';
 import { randomUUID } from 'node:crypto';
 import { MessageLinks, shortId } from './message-links.js';
@@ -20,6 +21,8 @@ export { shortId };
 // the wire projection as a routable Message or a live attachment source.
 export type BackgroundMessage=Pick<Message,'id'|'userId'|'isSelf'|'timestamp'|'text'|'replyToId'|'clipped'|'embedded'> & {
   attachments?:Pick<Message['attachments'][number],'description'|'kind'|'quoted'>[];
+  quoteDepth?:number;
+  related?:true;
 };
 
 // Allow room for the JSONL envelope and any escaped model name.
@@ -69,6 +72,24 @@ function encode(message: Message, seq: number, text = message.text, minimal = fa
 }
 
 type Row = ReturnType<typeof encode> & {late?:LateCaptions};
+
+// Walk backwards so a reference can only resolve to an earlier arrival.
+// Shared ancestors get the shortest distance from any of the roots.
+function quoteRows(rows:readonly Row[],end:number,roots:readonly string[]) {
+  const wanted=new Map(roots.map(id=>[id,1]));
+  const linked=new Map<Row,number>();
+  for (let i=end-1;i>=0 && wanted.size;i--) {
+    const row=rows[i]!;
+    const depth=wanted.get(row.id);
+    if (!depth) continue;
+    wanted.delete(row.id);
+    linked.set(row,depth);
+    if (row.reply && depth<maxQuoteDepth)
+      wanted.set(row.reply,Math.min(depth+1,wanted.get(row.reply)??Infinity));
+  }
+  return linked;
+}
+
 type Checkpoint = { first: number; last: number; tokens: number };
 export type Timeline = 'interest' | 'main';
 const savedTimeline = z.strictObject({
@@ -223,30 +244,21 @@ export class GateHistory {
 
   // Reuse the authorized gate prefix (including restored rows). Only parse
   // the bounded suffix and selected ancestors, never later arrivals.
-  before(message:Message,count:number,roots:readonly string[]) {
+  before(message:Message,count:number,roots:readonly string[],related:readonly string[]=[]) {
     this.expireMedia();
     const anchor=this.records.get(message);
     if (!anchor) return [];
     const end=anchor.seq-(this.rows[0]?.seq??Infinity);
     if (end<=0 || this.rows[end]!==anchor) return [];
     const selected=new Set(this.rows.slice(Math.max(0,end-count),end));
-    if (roots.length) {
-      const index=new Map<string,Row>();
-      for (let i=0;i<end;i++) {
-        const r=this.rows[i]!;
-        index.set(r.id,r);
-      }
-      for (const root of roots) {
-        let row=index.get(root);
-        for (let i=0;row && i<4;i++) {
-          selected.add(row);
-          const next:Row|undefined=row.reply ? index.get(row.reply) : undefined;
-          row=next && next.seq<row.seq ? next : undefined;
-        }
-      }
-    }
+    const quotes=quoteRows(this.rows,end,roots);
+    const hints=quoteRows(this.rows,end,related);
+    for (const row of quotes.keys()) selected.add(row);
+    for (const row of hints.keys()) selected.add(row);
     return [...selected].sort((a,b)=>a.seq-b.seq).flatMap(row=>{
       const entry=JSON.parse(row.json);
+      if (quotes.has(row)) entry.quoteDepth=quotes.get(row);
+      else if (hints.has(row)) entry.related=true;
       return entry.withdrawn || !entry.userId ? [] : [entry as BackgroundMessage];
     });
   }
@@ -297,6 +309,10 @@ export class GateHistory {
 
   private readonly records = new WeakMap<Message, Row>();
   contains(message:Message) { return this.records.has(message); }
+  retains(message:Message) {
+    const row=this.records.get(message);
+    return !!row && this.rows[row.seq-(this.rows[0]?.seq??Infinity)]===row && !this.redacted.has(row);
+  }
   private rows: Row[] = [];
   private seq = 0;
   private wire = 0;
@@ -473,6 +489,12 @@ export class GateHistory {
     let reusable = !detached && !stale;
     const pressure = tokens + reserve >= limit * threshold || wire >= wireLimit * threshold;
     const references=triggers.flatMap(m=>[m.replyToId,m.quoteSourceId].flatMap(id=>id?[shortId(id,m.groupId)]:[]));
+    if (!detached && references.length) {
+      const roots=triggers.flatMap(m=>m.replyToId?[shortId(m.replyToId,m.groupId)]:[]);
+      const pins=new Set(window?.pins);
+      for (const row of quoteRows(rows,start-first,roots).keys()) pins.add(row.id);
+      if (pins.size) window={...(window??{kib:0,keep:0}),pins:[...pins]};
+    }
     const earlier=pressure && !detached && (references.length || window?.pins?.length)
       ? rows.slice(0,start-first) : [];
     let recovered:string[]=[];

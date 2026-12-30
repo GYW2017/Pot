@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { hash } from '../../bin/shared/storage.js';
 import { createRequire } from 'node:module';
-import { stillWebp } from '../../bin/shared/media.js';
+import { fingerprint, stillWebp } from '../../bin/shared/media.js';
 import { StickerLibrary } from '../../bin/harness/stickers/library.js';
 import { Controller } from '../../bin/admin/controller.js';
 import { ImageCache } from '../../bin/admin/images.js';
@@ -56,7 +56,7 @@ test('two adjacent QQ members trigger one passive repeat immediately, without in
   assert.equal(host.gateHistories.get(groupId).stats().retained,4);
 });
 
-test('only repeated triggers leave the model batch, a new run can start after other text', async t => {
+test('ordinary chat between two identical runs reaches the gate without resetting the last echo', async t => {
   const {host,calls,sent} = setup(t);
   host.receive(post('1','a','other'));
   host.receive(post('2','a'));
@@ -67,7 +67,50 @@ test('only repeated triggers leave the model batch, a new run can start after ot
   host.receive(post('5','b'));
   host.receive(post('6','a'));
   await host.flush();
-  assert.deepEqual(sent.map(r => r.replyToId),['3','6']);
+  assert.deepEqual(calls.map(r=>JSON.parse(r.content).triggerIds),[['1'],['4']]);
+  assert.deepEqual(sent.map(r=>r.replyToId),['3']);
+  for (const [id,user,text] of [['7','a','other'],['8','b','other'],['9','c'],['10','a']])
+    host.receive(post(id,user,text));
+  await host.flush();
+  assert.deepEqual(sent.map(r=>r.replyToId),['3','8','10']);
+});
+
+test('last successful echo is scoped by room and survives cooldown and unsuccessful sends',async t=>{
+  t.mock.timers.enable({apis:['Date'],now:1777000000000});
+  const sent=[];
+  const {host}=setup(t,{output:{async send(r){
+    sent.push(r.replyToId);
+    if (r.replyToId==='failed-b') throw Error('unknown receipt');
+  }}},{cooldownSeconds:5});
+  const pair=async(id,text,group=groupId)=>{
+    for(const u of ['a','b']) host.receive(post(id+'-'+u,u,text,{groupId:group}));
+    await host.flush();
+    t.mock.timers.tick(5100);
+  };
+  await pair('one','same');
+  await pair('other','same','qq:123:group:other');
+  await pair('failed','next');
+  await pair('again','same');
+  await pair('next','next');
+  assert.deepEqual(sent,['one-b','other-b','failed-b','next-b']);
+  host.cancelGroups(id=>id===groupId);
+  await pair('cleared','next');
+  assert.equal(sent.at(-1),'cleared-b');
+});
+
+test('last echo distinguishes captions and actual image bytes without using CDN or attachment IDs',async t=>{
+  const {host,sent}=setup(t,{repeatImage:async m=>m.id.startsWith('gif')?gif:png});
+  const pair=async(key,text)=>{
+    for (const user of ['a','b']) host.receive(post(key+user,user,text,image(key+user)));
+    await host.flush();
+    host.repeater.interrupt(groupId);
+  };
+  await pair('first','配文');
+  await pair('copy','配文');
+  await pair('changed','新配文');
+  await pair('gif','新配文');
+  await pair('back','新配文');
+  assert.deepEqual(sent.map(r=>r.replyToId),['firstb','changedb','gifb','backb']);
 });
 
 test('one sender cannot start a repeat, earlier text copies are covered when another member joins', async t => {
@@ -166,6 +209,18 @@ test('PNG sticker, recompressed photo from the same sender, then another member 
   }
   assert.deepEqual(sent.map(r=>r.sourceIds),[['2','3']]);
   assert.deepEqual(sent[0].segments,[{type:'image',data:sticker}]);
+  const cached=[];
+  const other=setup(t,{
+    repeatImage:async m=>m.id.startsWith('p') ? photo : sticker,
+    cachedEcho:async (group,digest)=>{cached.push([group,digest]);return sticker;},
+  });
+  for (const prefix of ['sticker','photo']) {
+    for (const user of ['a','b']) other.host.receive(post(prefix+user,user,'',image(prefix+user)));
+    await other.host.flush();
+    other.host.repeater.interrupt(groupId);
+  }
+  assert.equal(other.sent.length,1);
+  assert.deepEqual(cached,[[groupId,fingerprint(sticker)]]);
   // A tiny changed region can carry the entire meaning of a sticker.
   for(let y=60;y<65;y++)pixels.fill(255,3*(y*96+5),3*(y*96+10));
   assert.equal(await sameRepeatImage(sticker,encode('png'),new AbortController().signal),false);

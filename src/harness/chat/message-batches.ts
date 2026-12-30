@@ -12,7 +12,7 @@ import { GroupRepeater, type Pending } from '../repeat.js';
 import { currentTurnId } from '../turn.js';
 import { Scheduler, type Outcome } from '../scheduler.js';
 
-type BatchPorts = Pick<HarnessPorts, 'onSkip' | 'onRepeatFailure' | 'onTask' | 'gateOnly' | 'output' | 'detailReady' | 'inspect' | 'repeatImage' | 'stickers' | 'models'>;
+type BatchPorts = Pick<HarnessPorts, 'onSkip' | 'onRepeatFailure' | 'onTask' | 'gateOnly' | 'output' | 'detailReady' | 'inspect' | 'repeatImage' | 'cachedEcho' | 'stickers' | 'models'>;
 type Route = (turn: Turn, signal: AbortSignal) => Promise<Outcome>;
 
 interface Window {
@@ -56,7 +56,7 @@ export class MessageBatches {
       if (this.full(group)) this.overloaded(group, items.length);
       else this.enqueue(kind, items, final, true);
     });
-    this.repeater = new GroupRepeater(ports.repeatImage, config.participation?.quiet, config.repeat);
+    this.repeater = new GroupRepeater(ports.repeatImage, config.participation?.quiet, config.repeat, ports.cachedEcho);
     this.scheduler = new Scheduler((task) => {
       if (
         task.kind === 'batch' &&
@@ -236,7 +236,7 @@ export class MessageBatches {
             this.ports.onRepeatFailure?.(groupId);
             continue;
           }
-          this.repeater.delivered(groupId);
+          if (!signal.aborted) this.repeater.delivered(groupId,match);
           work.repeated = true;
           const image=reply.segments.find(s=>s.type==='image');
           if (image) this.ports.stickers?.repeated?.(groupId,item.message.id,image.data,previousImages);

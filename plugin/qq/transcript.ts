@@ -1,4 +1,4 @@
-import type { EmbeddedMessage } from '../../shared/channel.js';
+import { maxQuoteDepth, type EmbeddedMessage } from '../../shared/channel.js';
 import { decodeInline } from './codec/inline.js';
 
 const privateParams = /[?&](?:amp;)?(?:rkey|auth_token|access_token|signature|skey|token|key)=/i;
@@ -37,6 +37,7 @@ export function transcript(input:string, attach:Attach, base = '', limit = 128) 
   const heading = lines.slice(0,start).join('').trim();
   if (heading && !/^\[[^\r\n\]]{0,96}聊天记录\]$/.test(heading)) return;
   const records: EmbeddedMessage[] = [];
+  const baseDepth = base ? base.split('.').length : 0;
   const stack: EmbeddedMessage[] = [];
   let current: EmbeddedMessage|undefined;
   let continuation = false;
@@ -51,7 +52,7 @@ export function transcript(input:string, attach:Attach, base = '', limit = 128) 
     if (outer || nested) {
       const depth = outer ? 0 : level + 1;
       const parent = stack[depth-1];
-      if (depth > 7 || (depth && !parent)) {
+      if (baseDepth + depth + 1 > maxQuoteDepth || (depth && !parent)) {
         clipped = true;
         current = undefined;
         continue;

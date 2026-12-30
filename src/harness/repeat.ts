@@ -1,4 +1,5 @@
 import { channelFor } from '../shared/channel.js';
+import { hash } from '../shared/storage.js';
 import { ruleFor,repeatSettings,type RepeatSettings } from './repeat-settings.js';
 import { fingerprint, imageType, qqImageLimit } from '../shared/media.js';
 import type { Message, Reply, Segment } from './contracts.js';
@@ -7,8 +8,10 @@ import { isImage } from './image-query.js';
 import { sameRepeatImage } from './repeat-image.js';
 
 export type Original = (message: Message, signal: AbortSignal) => Promise<Buffer | undefined>;
+export type CachedEcho = (group:string,digest:string) => Promise<Buffer|undefined>;
 export interface Pending { message: Message; previous?: Message }
-interface Match {reply:Reply; previousImages:RepeatedImage[]}
+interface Echo {caption:string; images:string[]}
+interface Match {reply:Reply; previousImages:RepeatedImage[]; echo:Echo}
 
 function caption(m: Message) {
   return m.attachments.length && (m.sticker || m.text === '〔表情包〕') ? '' : m.text;
@@ -22,10 +25,13 @@ export class GroupRepeater {
   private readonly matches = new WeakMap<Message, Map<string, Message>>();
   private readonly originals = new WeakMap<Message,string>();
   private readonly cooldown = new Map<string,number>();
+  // A break in adjacency does not change what the bot last echoed.
+  // Store only hashes of the caption and verified image variants.
+  private readonly lastSent = new Map<string,Echo>();
   private readonly rules = new Map<string,ReturnType<typeof ruleFor>>();
 
   constructor(private readonly original?: Original, private readonly quiet: readonly string[] = [],
-      private readonly config:RepeatSettings=repeatSettings.parse({})) {}
+      private readonly config:RepeatSettings=repeatSettings.parse({}),private readonly cached?:CachedEcho) {}
 
   private rule(group:string) {
     let rule=this.rules.get(group);
@@ -40,7 +46,8 @@ export class GroupRepeater {
     return (this.last.get(group)?.speakers.size ?? 0)>=this.rule(group).minMembers;
   }
 
-  delivered(group:string) {
+  delivered(group:string,match:Match) {
+    this.lastSent.set(group,match.echo);
     const seconds=this.rule(group).cooldownSeconds;
     if (seconds) this.cooldown.set(group,Date.now()+seconds*1000);
   }
@@ -52,6 +59,7 @@ export class GroupRepeater {
   clear(matches: (id: string) => boolean) {
     for (const id of this.rules.keys()) if (matches(id)) {
       this.interrupt(id);
+      this.lastSent.delete(id);
       this.cooldown.delete(id);
       this.rules.delete(id);
     }
@@ -131,7 +139,21 @@ export class GroupRepeater {
       const digest=this.originals.get(m);
       return digest ? [{id:m.id,digest}] : [];
     });
+    const image=segments.find(segment=>segment.type==='image');
+    const echo={caption:hash(text),images:image ? [...new Set([fingerprint(image.data),...previousImages.map(item=>item.digest)])] : []};
+    const sent=this.lastSent.get(message.groupId);
+    if (sent?.caption===echo.caption) {
+      if (!image && !sent.images.length) return 'continued';
+      if (echo.images.some(digest=>sent.images.includes(digest))) return 'continued';
+      // Two runs can have disjoint byte hashes after QQ recompression.
+      // Reuse the cached original only, never fetch a past message again.
+      if (image && sent.images[0] && this.cached) {
+        const bytes=await this.cached(message.groupId,sent.images[0]).catch(()=>undefined);
+        signal.throwIfAborted();
+        if (bytes && await sameRepeatImage(bytes,image.data,signal)) return 'continued';
+      }
+    }
     return {reply:{ groupId: message.groupId, replyToId: message.id, sourceIds:sources.map(m=>m.id),
-      repeat: true, segments },previousImages};
+      repeat: true, segments },previousImages,echo};
   }
 }

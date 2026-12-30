@@ -278,6 +278,7 @@ export class ChatSession {
       canReply,
       canDraw:group=>canReply(group) && (!this.options.content || !!this.options.content.sender('image')),
       ...research.forSession(official || destinations.length>0, canReply),
+      cachedEcho: images ? async (group,digest)=>canReply(group) ? (await images.read(digest)).bytes : undefined : undefined,
       repeatImage:
         images
           ? async (message, signal) => {

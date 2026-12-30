@@ -10,7 +10,7 @@ import type {
 } from './contracts.js';
 import type { imageSources, Detail, ImagePlan } from './image-query.js';
 import type { GateHistory, Timeline } from './gate-history.js';
-import type { Original } from './repeat.js';
+import type { CachedEcho, Original } from './repeat.js';
 import type { ResearchTask, WebEvidence, WebProgress } from './web.js';
 import type { ModelRouter } from './models.js';
 import type { ScheduledTasks } from './scheduled-tasks.js';
@@ -44,6 +44,7 @@ export interface HarnessPorts {
   documents?:import('./documents/store.js').SessionDocuments;
   onVoiceFallback?: (group: string, reason: string) => void;
   repeatImage?: Original;
+  cachedEcho?: CachedEcho;
   messages?: MessageStore;
   archive?: Pick<import('./group-archive.js').GroupArchive, 'quote' | 'references' | 'groupProfile' | 'prepareGroup' | 'commitGroup' | 'withHistory'>;
   archivedImages?: (source: Message, digests: (string | undefined)[]) => Message | undefined;

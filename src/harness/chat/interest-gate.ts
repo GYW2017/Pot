@@ -56,7 +56,7 @@ export class InterestGate {
   constructor(
     private readonly policy: InterestPolicy & Pick<Config,'tools'|'recentMessages'|'historyWindowKiB'|'ambientMinutes'>,
     private readonly ports: GatePorts,
-    private readonly history: Pick<Conversations, 'gates' | 'mainFor' | 'recent' | 'messages'>,
+    private readonly history: Pick<Conversations, 'gates' | 'mainFor' | 'recent' | 'messages' | 'privateQuote'>,
     private readonly images: Pick<ImagePreparation, 'imageParent'>,
     private readonly drawings: Pick<DrawingQueues, 'regularAvailable'>,
     private readonly reply: Respond,
@@ -93,14 +93,24 @@ export class InterestGate {
     }
     context.groupProfile = this.groups.read(last.groupId);
     const quotes = new Map(context.triggers.filter(m => m.unresolvedQuote || m.replyToId)
-      .slice(-4).map(m => [m, this.ports.archive?.quote(m)]));
-    const excerpts = (missingOnly = false) => context.triggers.flatMap(m => {
+      .slice(-4).map(m => [m, this.history.privateQuote(m) ?? this.ports.archive?.quote(m,undefined,true)]));
+    const excerpts = (timeline:typeof gateHistory,linked?:ContextInput['linkedContext']) => context.triggers.flatMap(m => {
       const quote = quotes.get(m);
-      if (!quote || (missingOnly && m.replyToId && this.history.messages.get(m.groupId,m.replyToId))) return [];
+      if (!quote) return [];
+      // A reply can be live while its parent has already fallen out of
+      // memory. Skip the archive only if the entire chain is accounted for.
+      let current=m;
+      const depth=1+(quote.parents?.length??0);
+      for (let i=1;i<=depth;i++) {
+        const row=current.replyToId && this.history.messages.get(m.groupId,current.replyToId);
+        if (!row || (!timeline?.retains(row) && !linked?.some(item=>item.id===shortId(row.id,m.groupId)))) break;
+        if (i===depth) return [];
+        current=row;
+      }
       const {images, ...excerpt} = quote;
       return [{triggerId: shortId(m.id, m.groupId), ...excerpt}];
     });
-    if (quotes.size) context.archivedQuotes=excerpts(true);
+    if (quotes.size) context.archivedQuotes=excerpts(gateHistory);
     turn.inference?.(true);
     const gate = await models
       .ask('interest', { ...context, gateHistory,attentionNote:policy.attentionNote }, signal, gateGroup)
@@ -156,18 +166,19 @@ export class InterestGate {
     const {groupId,userId}=last;
     context.recent=this.history.recent(last,context.triggers,this.policy.recentMessages);
     Object.assign(context,capabilities());
-    if (quotes.size) context.archivedQuotes=excerpts();
     context.contextPins=result.related;
     const extended=result.context?.ambient==='extended';
     const limit=Math.min(8,this.policy.recentMessages)*(extended ? 2 : 1);
     // Widen only the read-only projection, never attachment/tool access.
     const candidates=extended ? this.history.recent(last,context.triggers,limit*2) : context.recent;
     const excluded=new Set(candidates.filter(repeated).map(m=>shortId(m.id,groupId)));
-    Object.assign(context,backgroundFor(gateHistory,this.history.mainFor(groupId),context.triggers,
+    const mainHistory=this.history.mainFor(groupId);
+    Object.assign(context,backgroundFor(gateHistory,mainHistory,context.triggers,
       result.related??[],excluded,{
         limit,extended,ageMs:this.policy.ambientMinutes*60000,
         kib:result.context?.ambient==='none'?0:this.policy.historyWindowKiB.ambient,
       }));
+    if (quotes.size) context.archivedQuotes=excerpts(mainHistory,context.linkedContext);
     const sources=context.detailEnabled ? imageSources(context.triggers,context.recent.filter(m=>!repeated(m)),m=>{
       const parent=this.images.imageParent(m);
       const digests=quotes.get(m)?.images;

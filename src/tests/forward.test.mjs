@@ -115,6 +115,31 @@ test('an attachment-only transcript has no outer author text and preserves each 
   assert.equal(group('普通文本 [附件1] 类型:图片').message.embedded,undefined);
 });
 
+test('QQ quotes keep the outer body and eight distinct quoted bodies in order without promoting nested events',()=>{
+  for (const depth of [2,8,9]) {
+    let node;
+    for(let i=depth;i>=1;i--) node={
+      message_type:node?103:0,content:'level '+i,msg_idx:'ref-'+i,mentions:[{is_you:true}],
+      ...(node && {msg_elements:[node]}),
+      ...(i===8 && {attachments:[{content_type:'image/png',url}]}),
+    };
+    const {message,sender}=group('outer',{message_type:103,msg_elements:[node]});
+    messageSchema.parse(message);
+    assert.equal(message.text,'outer');
+    assert.equal(message.mentionedBot,false);
+    assert.equal(message.noRepeat,true);
+    assert.equal(message.clipped,depth>8?true:undefined);
+    assert.deepEqual(message.embedded.map(r=>[r.path,r.kind,r.text]),
+      Array.from({length:Math.min(8,depth)},(_,i)=>[Array(i+1).fill(1).join('.'),'quote','level '+(i+1)]));
+    if(depth>=8) {
+      assert.equal(message.attachments[0].path,'1.1.1.1.1.1.1.1');
+      assert.equal(message.attachments[0].quoted,true);
+    }
+    assert.equal(sender.refs.parent,group('x',{message_type:103,msg_elements:[{msg_idx:'ref-1'}]}).sender.refs.parent);
+    assert.doesNotMatch(JSON.stringify(message),/level 9|test-secret|ref-/);
+  }
+});
+
 test('pathological depth and record count are bounded and signaled',()=>{
   const text='[群聊的聊天记录]\n'+Array.from({length:135},(_,i)=>'=== 消息 '+(i+1)+' ===\n[消息内容] body').join('\n');
   const {message}=group(text);

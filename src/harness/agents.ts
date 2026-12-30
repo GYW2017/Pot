@@ -164,6 +164,7 @@ export function buildContext(config: Config, role: Role, input: ContextInput, ou
     kind: input.kind,
     cards,
     canDefer: role === 'interest' ? input.canDefer : undefined,
+    archivedQuotes: undefined as ContextInput['archivedQuotes'],
     interest: main ? input.interest : undefined,
     stickerMoods: main ? input.stickerMoods : undefined,
     // A private gate keeps short history. Append the new question after it.
@@ -237,6 +238,16 @@ export function buildContext(config: Config, role: Role, input: ContextInput, ou
     if (!add(item, data.triggers)) break;
   }
   if (!data.triggers.length) throw new BridgeError('CONTEXT_LIMIT', 'Trigger does not fit.');
+  if (role==='interest' || main) {
+    for (const quote of input.archivedQuotes ?? []) {
+      const source=input.triggers.find(m=>shortId(m.id,m.groupId)===quote.triggerId);
+      if (!source) continue;
+      const triggerId=compact ? refs.get(source.id) : source.id;
+      if (!triggerId || !data.triggers.some(row=>row.id===triggerId)) continue;
+      const next=[...(data.archivedQuotes??[]),{...quote,triggerId}];
+      if (JSON.stringify({...data,archivedQuotes:next}).length<=budget) data.archivedQuotes=next;
+    }
+  }
   if (main) {
     for (const fact of input.evidence?.slice(0, 3) ?? []) {
       data.evidence.push({ text: fact.text.slice(0, limit), sourceIds: fact.sourceIds.slice(0, 8) });

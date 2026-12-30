@@ -1,4 +1,4 @@
-import { maxEmbeddedText, type EmbeddedMessage, type IncomingSegment, type SegmentOrigin } from '../../../shared/channel.js';
+import { maxEmbeddedText, maxQuoteDepth, type EmbeddedMessage, type IncomingSegment, type SegmentOrigin } from '../../../shared/channel.js';
 import { decodeInline } from '../codec/inline.js';
 import { safeText, transcript } from '../transcript.js';
 import { Attachments } from './attachments.js';
@@ -80,7 +80,7 @@ export function parseContent(id:string, root:Element,owner?:string) {
       if (segment) segments.push(segment);
     }
     for (const [index,raw] of (item.msg_elements ?? []).entries()) {
-      if (depth>=4 || remaining--<=0 || embedded.length>=maxRows) { clipped=true; break; }
+      if (depth>=(inQuote ? maxQuoteDepth : 4) || remaining--<=0 || embedded.length>=maxRows) { clipped=true; break; }
       const child=element.safeParse(raw).data ?? {message_type:-1};
       const next=(path ? path+'.' : '')+(index+1+offset);
       visit(child,next,depth+1,inQuote ? 'quote' : inForward ? 'forward' :

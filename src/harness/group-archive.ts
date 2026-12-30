@@ -2,7 +2,7 @@ import { inheritVisibility,installVisibility,recordWithdrawal } from './archive-
 import { cleanShareLinks } from '../shared/urls.js';
 import { inlineText } from '../shared/reply-content.js';
 import { displayText } from '../shared/content.js';
-import { isGroup } from '../shared/channel.js';
+import { isGroup, maxQuoteDepth } from '../shared/channel.js';
 import { searchHistory, type HistoryRequest } from './history-search.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync } from 'node:fs';
@@ -24,12 +24,16 @@ const scoped = (...ids: string[]) => digest(JSON.stringify(ids));
 const validHash = /^[a-f0-9]{64}$/;
 export { isGroup } from '../shared/channel.js';
 
-export interface ArchivedQuote {
+export interface QuoteExcerpt {
   text: string;
   self: boolean;
   sameSender: boolean;
   clipped: boolean;
   media: string[];
+}
+export interface ArchivedQuote extends QuoteExcerpt {
+  // Nearest first. Only the direct quote can supply image capabilities.
+  parents?: QuoteExcerpt[];
   images: (string | undefined)[];
 }
 
@@ -194,7 +198,7 @@ class RoomLog {
     }
   }
 
-  quote(id: string, sender: string, reference?: string): ArchivedQuote | undefined {
+  quote(id: string, sender: string, reference?: string, nested=false): ArchivedQuote | undefined {
     const cutoff = this.cutoff();
     let parent: string;
     if (reference) {
@@ -209,16 +213,40 @@ class RoomLog {
       if (!link) return;
       parent = String(link.id);
     }
-    const row = this.db.prepare('SELECT sender,at,substr(body,1,1024) AS text,clipped FROM model_messages ' +
+    const row = this.db.prepare('SELECT seq,reply,sender,at,substr(body,1,1024) AS text,clipped FROM model_messages ' +
       'WHERE id=? AND at>=? AND NOT EXISTS (SELECT 1 FROM archive_receipts WHERE id IN (?,?) AND withdrawn=1)')
       .get(parent, cutoff, id, parent);
     if (!row) return;
     const files = this.db.prepare('SELECT kind,sha256 FROM media WHERE message=? AND quoted=0 ORDER BY position LIMIT 32')
       .all(parent);
     const text = boundedText(redactCredentials(String(row.text)), 768);
+    const parents:QuoteExcerpt[]=[];
+    if (nested && row.reply) {
+      // Follow the stored links only. A decreasing arrival sequence prevents
+      // cycles and forward references, even with out-of-order OneBot events.
+      const chain=this.db.prepare(`WITH RECURSIVE chain(id,seq,depth) AS (
+        SELECT ?,?,1
+        UNION ALL
+        SELECT p.id,p.seq,c.depth+1 FROM chain c
+          JOIN model_messages child ON child.id=c.id
+          JOIN model_messages p ON p.id=child.reply
+          WHERE c.depth<? AND p.seq<c.seq AND p.at>=?
+            AND NOT EXISTS (SELECT 1 FROM archive_receipts WHERE id=p.id AND withdrawn=1)
+      ) SELECT m.sender,substr(m.body,1,256) AS text,m.clipped,
+          (SELECT group_concat(kind) FROM media WHERE message=m.id AND quoted=0) AS media
+        FROM chain c JOIN model_messages m ON m.id=c.id WHERE c.depth>1 ORDER BY c.depth`)
+        .all(parent,row.seq!,maxQuoteDepth,cutoff);
+      for (const ancestor of chain) {
+        const text=boundedText(redactCredentials(String(ancestor.text)),192);
+        parents.push({text,self:ancestor.sender===null,sameSender:ancestor.sender===sender,
+          clipped:!!ancestor.clipped || text!==ancestor.text,
+          media:ancestor.media ? String(ancestor.media).split(',').slice(0,4) : []});
+      }
+    }
     return {
       text, self: row.sender === null, sameSender: row.sender === sender,
       clipped: !!row.clipped || text !== row.text, media: files.map(f => String(f.kind)),
+      ...(parents.length && {parents}),
       images: files.filter(f => f.kind === 'image').map(f =>
         Number(row.at) > Date.now() - mediaMaxAge && validHash.test(String(f.sha256)) ? String(f.sha256) : undefined),
     };
@@ -565,10 +593,10 @@ export class GroupArchive {
     } catch { this.failure(); }
   }
 
-  quote(m: Message, reference?: string) {
+  quote(m: Message, reference?: string, nested=false) {
     const group = m.groupId;
     if (!isGroup(group) || !this.allowed(group) || (!m.replyToId && !m.unresolvedQuote && !reference)) return;
-    try { return this.room(group).quote(scoped(group,m.id), scoped(group,m.userId), reference); }
+    try { return this.room(group).quote(scoped(group,m.id), scoped(group,m.userId), reference,nested); }
     catch { this.failure(); return; }
   }
 

@@ -102,8 +102,11 @@ test('the gate shows a valid nested decision and repairs only an unambiguous fla
       {reply:false,reason:'普通闲聊',interestScore:3});
     return {text:JSON.stringify(data)};
   }};
+  // A deliberately smaller custom limit still exercises the reasoning floor.
+  const custom=structuredClone(cfg);
+  custom.profiles.deepseek.interest.maxTokens=96;
   for(const reasoning of ['medium','none']){
-    const models=new ModelRouter(cfg,'deepseek',{'openai-codex':provider},undefined,
+    const models=new ModelRouter(custom,'deepseek',{'openai-codex':provider},undefined,
       {provider:'openai-codex',model:'fixture',reasoning,ready:true});
     const result=await models.ask('interest',{kind:'direct',triggers:[m],gateHistory:h,detailEnabled:true},
       AbortSignal.timeout(2000));
@@ -349,16 +352,18 @@ test('a negative decision ignores malformed focus, while related keeps four dist
   assert.deepEqual(events.map(e=>e.attempt),[1]);
 });
 
-test('non-reasoning gate defaults use a compact limit, and only truncation expands a retry',async()=>{
-  assert.equal(cfg.profiles.openai.interest.reasoning,'none');
-  assert.equal(cfg.profiles.openai.interest.maxTokens,96);
+test('the gate starts at 256 tokens and only truncation expands a retry to 512',async()=>{
+  for (const profile of ['openai','deepseek']) {
+    assert.equal(cfg.profiles[profile].interest.reasoning,'none');
+    assert.equal(cfg.profiles[profile].interest.maxTokens,256);
+  }
   const limits=[];
   const {models}=router(async(req,target)=>{
     limits.push(target.maxTokens);
-    if(limits.length===1)throw new BridgeError('INCOMPLETE','truncated');
-    if(limits.length===2)return {text:'not JSON'};
+    if(limits.length===1)return {text:'not JSON'};
+    if(limits.length<=3)throw new BridgeError('INCOMPLETE','truncated');
     return {text:'{"g":[false,"普通闲聊",1]}'};
   });
   await models.ask('interest',{kind:'batch',triggers:[trigger()]},AbortSignal.timeout(1000));
-  assert.deepEqual(limits,[96,192,192]);
+  assert.deepEqual(limits,[256,256,512,512]);
 });

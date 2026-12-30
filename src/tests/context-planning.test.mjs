@@ -125,6 +125,21 @@ test('group settings persist independently, take effect live and never leak into
   assert.equal(sent.length,1);
 });
 
+test('private quotes use only earlier messages in the same conversation without needing an archive',async t=>{
+  const {host,turn,requests}=setup(t,()=>undefined,{}, {recentMessages:0});
+  for (let i=0;i<10;i++) {
+    host.receive(message('p'+i,'private '+i,{groupId:dm,isSelf:true,replyToId:'p'+(i-1)}));
+    host.receive(message('p'+i,'unrelated',{groupId:'qq:123:friend:other',isSelf:true}));
+  }
+  await turn(message('ask','这是谁说的',{groupId:dm,explicit:true,replyToId:'p9'}));
+  assert.deepEqual(requests.map(r=>r.role),['interest','main']);
+  for (const {data} of requests) {
+    const [quote]=data.archivedQuotes;
+    assert.deepEqual([quote,...quote.parents].map(q=>q.text),Array.from({length:8},(_,i)=>'private '+(9-i)));
+    assert.doesNotMatch(JSON.stringify(data.archivedQuotes),/unrelated/);
+  }
+});
+
 test('plain private turns skip Interest, retain quiet and defer semantics, and never duplicate the first half',async t=>{
   t.mock.timers.enable({apis:['setTimeout','Date']});
   const {host,requests,sent,turn}=setup(t,({role,id})=>{

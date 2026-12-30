@@ -118,6 +118,60 @@ test('QQ quote index miss and OneBot direct reply both resolve from SQLite after
   }
 });
 
+test('QQ and OneBot restore eight quote levels nearest first without granting nested media',async t=>{
+  const {archive,host,calls,push}=setup(t);
+  for (const [index,group] of [groupId,'ob11:123:group:other'].entries()) {
+    const id=i=>'long-private-message-'+i;
+    const refs=i=>index?undefined:{current:hash(id(i)),parent:hash(id(i-1))};
+    const link=i=>index?{replyToId:id(i-1)}:{unresolvedQuote:true};
+    for (let i=0;i<10;i++) {
+      const m=msg(id(i),'body '+i,{groupId:group,...link(i),...(i%2?{}:member),
+        ...(i===5?{attachments:[{id:'buried',kind:'image'}]}:{})});
+      archive.receive(m,refs(i));
+      if (i===5) archive.image(m,'buried',hash('image'));
+    }
+    archive.close();
+    calls.length=0;
+    const ask=msg('ask','what was said?',{groupId:group,mentionedBot:true,...link(10)});
+    push(ask,refs(10));
+    await host.flush();
+    assert.deepEqual(calls.map(c=>c.role),['interest','main']);
+    for(const {data} of calls) {
+      const [quote]=data.archivedQuotes;
+      assert.equal(quote.triggerId,'ask');
+      assert.deepEqual([quote,...quote.parents].map(q=>q.text),Array.from({length:8},(_,i)=>'body '+(9-i)));
+      assert.deepEqual(quote.parents.map(q=>q.sameSender),[false,true,false,true,false,true,false]);
+      assert.deepEqual(quote.parents[3].media,['image']);
+      assert.equal(data.imageOptions,undefined);
+      assert.doesNotMatch(JSON.stringify(data.archivedQuotes),/private-|buried|[a-f0-9]{64}/);
+    }
+    archive.withdraw(group,id(4));
+    assert.equal(archive.quote(ask,undefined,true),undefined);
+  }
+});
+
+test('a live quote chain uses the timeline once, but a missing ancestor still reaches both models',async t=>{
+  const {archive,host,calls,push}=setup(t,{respond:(role,data)=>role==='interest' &&
+    !data.triggerIds.includes('ask') ? {reply:false} : undefined});
+  for (const [i,missing] of [false,true].entries()) {
+    const groupId='ob11:123:group:live'+i;
+    const old=msg('old','root body',{groupId});
+    if (missing) archive.receive(old);
+    else { push(old);await host.flush(); }
+    push(msg('parent','parent body',{groupId,replyToId:'old'}));
+    await host.flush();
+    calls.length=0;
+    push(msg('ask','what was said?',{groupId,replyToId:'parent',mentionedBot:true}));
+    await host.flush();
+    assert.deepEqual(calls.map(c=>c.role),['interest','main']);
+    for (const {data,content} of calls) {
+      assert.equal(content.split('root body').length,2);
+      if (missing) assert.equal(data.archivedQuotes[0].parents[0].text,'root body');
+      else assert.equal(data.archivedQuotes?.length??0,0);
+    }
+  }
+});
+
 test('ambiguous, expired, missing and cross-group links cannot select another message',t=>{
   const {archive}=setup(t,{days:1});
   const current=hash('collision');

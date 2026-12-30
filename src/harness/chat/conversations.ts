@@ -1,4 +1,6 @@
-import { channelFor } from '../../shared/channel.js';
+import { channelFor, maxQuoteDepth } from '../../shared/channel.js';
+import type { ArchivedQuote, QuoteExcerpt } from '../group-archive.js';
+import { boundedText } from '../gate-summary.js';
 import { randomUUID } from 'node:crypto';
 import { messageSchema, type Message, type Delivery, type AssetRef } from '../contracts.js';
 import { redactConversation } from '../commands.js';
@@ -48,6 +50,25 @@ export class Conversations {
 
   position(message: Message) {
     return this.order.get(message)!;
+  }
+
+  // Private chats have no archive or gate timeline. Resolve only earlier
+  // messages still in this conversation, without copying attachment handles.
+  privateQuote(trigger:Message):ArchivedQuote|undefined {
+    if (channelFor(trigger.groupId).scopeKind!=='private') return;
+    const chain:QuoteExcerpt[]=[];
+    let current=trigger;
+    while (current.replyToId && chain.length<maxQuoteDepth) {
+      const parent=this.messages.get(trigger.groupId,current.replyToId);
+      if (!parent || !(this.position(parent)<this.position(current))) break;
+      const text=boundedText(parent.text,chain.length ? 192 : 768);
+      chain.push({text,self:parent.isSelf,sameSender:parent.userId===trigger.userId,
+        clipped:!!parent.clipped || text!==parent.text,
+        media:parent.attachments.filter(a=>!a.quoted).slice(0,4).map(a=>a.kind.split('/')[0]!)});
+      current=parent;
+    }
+    const [direct,...parents]=chain;
+    if (direct) return {...direct,images:[],...(parents.length && {parents})};
   }
 
   recent(last: Message, triggers: Message[], limit: number) {

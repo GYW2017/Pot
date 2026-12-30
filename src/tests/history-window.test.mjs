@@ -187,6 +187,34 @@ test('a late description cannot move the history window or reach an omitted row'
   assert.doesNotMatch(JSON.stringify(omitted),/late x/);
 });
 
+test('nested references pin the nearest eight older rows across both windows and bound linked text',async()=>{
+  const {backgroundFor}=await import('../../bin/harness/chat/ambient.js');
+  for (const role of ['interest','main']) {
+    const history=new GateHistory(role);
+    for (let i=0;i<10;i++) history.append(make('ref'+i,'story '+i+'长文本'.repeat(65),
+      i?{replyToId:'ref'+(i-1)}:{}));
+    populate(history);
+    const trigger=make('ask','which one?',{replyToId:'ref9'});
+    history.append(trigger);
+    const ids=Array.from({length:8},(_,i)=>'ref'+(i+2));
+    const data=JSON.parse(prepare(history,trigger,{kib:2,keep:1}).content);
+    assert.deepEqual(data.messages.filter(m=>m.id.startsWith('ref')).map(m=>m.id),ids);
+    const view=backgroundFor(history,undefined,[trigger],[],new Set(),{limit:0,ageMs:0,kib:0});
+    assert.deepEqual(view.linkedContext.map(m=>m.id),ids);
+    assert.ok(view.linkedContext.every(m=>m.text.startsWith('story ') && m.clipped));
+    assert.ok(Buffer.byteLength(JSON.stringify(view.linkedContext))<=2048);
+  }
+});
+
+test('references never follow a later arrival, including an apparent cycle',()=>{
+  const h=new GateHistory();
+  h.append(make('first','original',{replyToId:'future'}));
+  h.append(make('future','must not resolve',{replyToId:'first'}));
+  const trigger=make('ask','question',{replyToId:'first'});
+  h.append(trigger);
+  assert.deepEqual(h.before(trigger,0,['first']).map(row=>row.id),['first']);
+});
+
 test('all nine short explicit quotes fit without ambient messages',async()=>{
   const {backgroundFor}=await import('../../bin/harness/chat/ambient.js');
   const gate=new GateHistory(),roots=[],triggers=[];
