@@ -2,6 +2,7 @@ import { maskMentions, redactCredentials } from '../shared/sensitive-text.js';
 import { maxQuoteDepth } from '../shared/channel.js';
 import { sourceKey } from '../shared/storage.js';
 import { randomUUID } from 'node:crypto';
+import { fitQuotes, missingQuotes, type TurnQuote } from './quote-context.js';
 import { MessageLinks, shortId } from './message-links.js';
 import { z } from 'zod';
 import { BridgeError, type TokenUsage } from '../shared/errors.js';
@@ -94,6 +95,12 @@ function quoteRows(rows:readonly Row[],end:number,roots:readonly string[],anchor
   }
   return linked;
 }
+
+type Supplement = Record<string,unknown> & {
+  archivedQuotes?:TurnQuote[];
+  linkedContext?:{id:string}[];
+  recentAmbient?:{id:string}[];
+};
 
 type Checkpoint = { first: number; last: number; tokens: number };
 export type Timeline = 'interest' | 'main';
@@ -315,10 +322,6 @@ export class GateHistory {
 
   private readonly records = new WeakMap<Message, Row>();
   contains(message:Message) { return this.records.has(message); }
-  retains(message:Message) {
-    const row=this.records.get(message);
-    return !!row && this.rows[row.seq-(this.rows[0]?.seq??Infinity)]===row && !this.redacted.has(row);
-  }
   private rows: Row[] = [];
   private seq = 0;
   private wire = 0;
@@ -461,13 +464,14 @@ export class GateHistory {
     };
   }
 
-  prepare(system: string, kind: Trigger, triggers: Message[], limit: number, output: number, supplemental?:object, window?:HistoryWindow) {
+  prepare(system: string, kind: Trigger, triggers: Message[], limit: number, output: number, supplemental?:Supplement, window?:HistoryWindow) {
     this.expireMedia();
     const selected = triggers.map(m => this.records.get(m)!);
     const start = selected[0]!.seq;
     const end = selected.at(-1)!.seq;
     const ids = triggers.map(m => shortId(m.id, m.groupId));
-    const tail = '],' + JSON.stringify({kind,triggerIds:ids,...supplemental}).slice(1);
+    const {archivedQuotes,...fields}=supplemental??{};
+    const tail = '],' + JSON.stringify({kind,triggerIds:ids,...fields}).slice(1);
     const reserve = output + overhead + Buffer.byteLength(tail);
     const cold = limit - reserve - Buffer.byteLength(system);
     const wireLimit = frameBytes - escapedBytes(system) - escapedBytes(tail);
@@ -568,7 +572,29 @@ export class GateHistory {
     const past = recovered.length + rows.findIndex(row => row.seq === start) - (view?.omitted ?? 0);
     const updated = captions?.tail(messages,tail,past,window?.kib??0) ?? tail;
     const body = messages.join(',') + updated;
-    function render() { return prefix(history,view) + body; }
+    const chains = (() => {
+      if (!archivedQuotes?.length) return [];
+      const visible=new Map<string,string>();
+      const include=(id:string)=>visible.set(id.length>12?id:sourceKey(triggers[0]!.groupId,id),id);
+      if (view) for (const id of view.ids) include(id);
+      else for (const row of projected) include(row.id);
+      for (const json of recovered) include(JSON.parse(json).id);
+      for (const row of fields.linkedContext??[]) include(row.id);
+      for (const row of fields.recentAmbient??[]) include(row.id);
+      const unresolved=new Set(ids.filter((_,i)=>!triggers[i]!.replyToId));
+      return missingQuotes(archivedQuotes,visible,unresolved);
+    })();
+    function render() {
+      const content=prefix(history,view)+body;
+      if (!chains.length) return content;
+      // A warm checkpoint prices the prefix in tokens. On cold turns and
+      // after rotation count actual UTF-8 bytes, including a refined digest.
+      const spare=warm && !pressure ? remaining-(Buffer.byteLength(updated)-Buffer.byteLength(tail))
+        : limit-output-overhead-Buffer.byteLength(system)-Buffer.byteLength(content);
+      const wireSpare=frameBytes-escapedBytes(system)-escapedBytes(content);
+      const quotes=fitQuotes(chains,Math.min(spare,Math.floor(wireSpare/2)));
+      return quotes ? content.slice(0,-1)+',"archivedQuotes":'+JSON.stringify(quotes)+'}' : content;
+    }
     // A concurrent edit can invalidate or amend the previous measurement.
     const revision=this.contentRevision;
     const record = (usage?: TokenUsage) => {

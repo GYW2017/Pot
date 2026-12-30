@@ -1,3 +1,4 @@
+import { quoteSource, type ArchivedQuote, type QuoteExcerpt } from './quote-context.js';
 import { inheritVisibility,installVisibility,recordWithdrawal } from './archive-visibility.js';
 import { cleanShareLinks } from '../shared/urls.js';
 import { inlineText } from '../shared/reply-content.js';
@@ -23,19 +24,7 @@ const digest = (text: string) => createHash('sha256').update(text).digest('hex')
 const scoped = (...ids: string[]) => digest(JSON.stringify(ids));
 const validHash = /^[a-f0-9]{64}$/;
 export { isGroup } from '../shared/channel.js';
-
-export interface QuoteExcerpt {
-  text: string;
-  self: boolean;
-  sameSender: boolean;
-  clipped: boolean;
-  media: string[];
-}
-export interface ArchivedQuote extends QuoteExcerpt {
-  // Nearest first. Only the direct quote can supply image capabilities.
-  parents?: QuoteExcerpt[];
-  images: (string | undefined)[];
-}
+export type { ArchivedQuote, QuoteExcerpt } from './quote-context.js';
 
 interface Media {
   kind: string;
@@ -232,19 +221,19 @@ class RoomLog {
           JOIN model_messages p ON p.id=child.reply
           WHERE c.depth<? AND p.seq<c.seq AND p.at>=?
             AND NOT EXISTS (SELECT 1 FROM archive_receipts WHERE id=p.id AND withdrawn=1)
-      ) SELECT m.sender,substr(m.body,1,256) AS text,m.clipped,
+      ) SELECT m.id,m.sender,substr(m.body,1,256) AS text,m.clipped,
           (SELECT group_concat(kind ORDER BY position) FROM media WHERE message=m.id AND quoted=0) AS media
         FROM chain c JOIN model_messages m ON m.id=c.id WHERE c.depth>1 ORDER BY c.depth`)
         .all(parent,row.seq!,maxQuoteDepth,cutoff);
       for (const ancestor of chain) {
         const text=boundedText(redactCredentials(String(ancestor.text)),192);
-        parents.push({text,self:ancestor.sender===null,sameSender:ancestor.sender===sender,
+        parents.push({[quoteSource]:String(ancestor.id),text,self:ancestor.sender===null,sameSender:ancestor.sender===sender,
           clipped:!!ancestor.clipped || text!==ancestor.text,
           media:ancestor.media ? String(ancestor.media).split(',').slice(0,4) : []});
       }
     }
     return {
-      text, self: row.sender === null, sameSender: row.sender === sender,
+      [quoteSource]:parent, text, self: row.sender === null, sameSender: row.sender === sender,
       clipped: !!row.clipped || text !== row.text, media: files.map(f => String(f.kind)),
       ...(parents.length && {parents}),
       images: files.filter(f => f.kind === 'image').map(f =>

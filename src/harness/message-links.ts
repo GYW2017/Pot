@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto';
 
+export const abbreviated=(key:string)=>'#'+Buffer.from(key,'hex').toString('base64url').slice(0,12);
+
 export function shortId(value: string, group: string) {
   if (value.length <= 12) return value;
   return '#' + createHash('sha256').update(JSON.stringify([group, value])).digest('base64url').slice(0, 12);

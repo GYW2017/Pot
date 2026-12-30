@@ -127,6 +127,7 @@ export function historyWindow(
     remaining -= Math.min(limit,row.bytes);
   }
   const messages: string[] = [];
+  const ids: string[] = [];
   let linked = 0;
   for (let i=0; i<rows.length; ++i) {
     const row = rows[i]!;
@@ -134,11 +135,12 @@ export function historyWindow(
       if (!pins.has(row.id)) continue;
       ++linked;
     }
+    ids.push(row.id);
     const limit = limits.get(row);
     messages.push(limit ? linkedRow(row, limit) : i < past ? historical(row, rowLimit) : row.json);
   }
   // Summarize the same retired range regardless of which earlier rows
   // this request also needs in full. A one-off quote cannot shift the sample.
   const excerpts = cut ? windowExcerpts(rows.slice(0,cut), Math.min(2048, Math.floor(budget/10))) : '';
-  return { messages, omitted: cut - linked, linked, excerpts };
+  return { messages, ids, omitted: cut - linked, linked, excerpts };
 }

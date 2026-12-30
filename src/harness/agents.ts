@@ -1,3 +1,5 @@
+import { fitQuotes, missingQuotes } from './quote-context.js';
+import { sourceKey } from '../shared/storage.js';
 import { cardSummaries } from './chat/card-summaries.js';
 import { fitAmbient } from './chat/ambient.js';
 import { channelFor } from '../shared/channel.js';
@@ -78,7 +80,7 @@ export function buildContext(config: Config, role: Role, input: ContextInput, ou
   if (timeline) {
     const main = role === 'main';
     const day = input.webEnabled || input.researchEnabled ? today() : undefined;
-    const shared = { cards, archivedQuotes: input.archivedQuotes, groupProfile: input.groupProfile };
+    const shared = { cards, groupProfile: input.groupProfile };
     const extra = main
       ? {
           ...shared,
@@ -150,7 +152,7 @@ export function buildContext(config: Config, role: Role, input: ContextInput, ou
       input.triggers,
       main ? config.mainContextTokens : config.gateContextTokens,
       output,
-      tail,
+      { ...tail, archivedQuotes:input.archivedQuotes },
       {
         kib: main ? config.historyWindowKiB.main : config.historyWindowKiB.interest,
         keep: config.recentMessages,
@@ -164,7 +166,7 @@ export function buildContext(config: Config, role: Role, input: ContextInput, ou
     kind: input.kind,
     cards,
     canDefer: role === 'interest' ? input.canDefer : undefined,
-    archivedQuotes: undefined as ContextInput['archivedQuotes'],
+    archivedQuotes: undefined as ReturnType<typeof fitQuotes>,
     interest: main ? input.interest : undefined,
     stickerMoods: main ? input.stickerMoods : undefined,
     // A private gate keeps short history. Append the new question after it.
@@ -238,16 +240,14 @@ export function buildContext(config: Config, role: Role, input: ContextInput, ou
     if (!add(item, data.triggers)) break;
   }
   if (!data.triggers.length) throw new BridgeError('CONTEXT_LIMIT', 'Trigger does not fit.');
-  if (role==='interest' || main) {
-    for (const quote of input.archivedQuotes ?? []) {
-      const source=input.triggers.find(m=>shortId(m.id,m.groupId)===quote.triggerId);
-      if (!source) continue;
-      const triggerId=compact ? refs.get(source.id) : source.id;
-      if (!triggerId || !data.triggers.some(row=>row.id===triggerId)) continue;
-      const next=[...(data.archivedQuotes??[]),{...quote,triggerId}];
-      if (JSON.stringify({...data,archivedQuotes:next}).length<=budget) data.archivedQuotes=next;
-    }
-  }
+  const quotes=(role==='interest' || main ? input.archivedQuotes??[] : []).flatMap(quote=>{
+    const source=input.triggers.find(m=>shortId(m.id,m.groupId)===quote.triggerId);
+    if (!source) return [];
+    const triggerId=compact ? refs.get(source.id) : source.id;
+    return triggerId && data.triggers.some(row=>row.id===triggerId) ? [{...quote,triggerId}] : [];
+  });
+  // Reserve the direct quote before filling the private recent window.
+  if (quotes.length) data.archivedQuotes=fitQuotes(missingQuotes(quotes,new Map()),budget-JSON.stringify(data).length);
   if (main) {
     for (const fact of input.evidence?.slice(0, 3) ?? []) {
       data.evidence.push({ text: fact.text.slice(0, limit), sourceIds: fact.sourceIds.slice(0, 8) });
@@ -258,6 +258,16 @@ export function buildContext(config: Config, role: Role, input: ContextInput, ou
     for (const message of (input.recent ?? []).toReversed()) {
       if (!add(project(message, Math.min(limit, 512)), data.recent)) break;
     }
+  }
+  if (data.archivedQuotes) {
+    const visible=new Map<string,string>();
+    const included=new Set([...data.triggers,...data.recent].map(m=>m.id));
+    for (const m of [...input.triggers,...(input.recent??[])]) {
+      const id=compact ? refs.get(m.id) : m.id;
+      if (id && included.has(id)) visible.set(sourceKey(m.groupId,m.id),id);
+    }
+    data.archivedQuotes=fitQuotes(missingQuotes(quotes,visible),
+      budget-JSON.stringify({...data,archivedQuotes:undefined}).length);
   }
   const sourceIds = input.triggers.slice(-data.triggers.length).map((m) => m.id);
   return { system, content: JSON.stringify(data), sourceIds, triggerIds:data.triggers.map(m=>m.id), record: undefined, compaction: undefined, historyLayout: undefined };

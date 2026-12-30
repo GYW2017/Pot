@@ -140,6 +140,20 @@ test('QQ quotes keep the outer body and eight distinct quoted bodies in order wi
   }
 });
 
+test('rejected transcript headers drop their whole subtree and keep subsequent siblings',()=>{
+  const {message}=group([
+    '=== 消息 1 ===','[消息内容] first',
+    '=== 消息 1 ===','[消息内容] duplicate','--- 第 2 条 ---','[消息内容] orphan','[附件1] 类型:图片',
+    '=== 消息 2 ===','[消息内容] second','--- 第 1 条 ---','[消息内容] valid',
+    '--- 第 1 条 ---','[消息内容] duplicate child','    --- 第 1 条 ---','[消息内容] orphan grandchild',
+    '--- 第 2 条 ---','[消息内容] sibling',
+  ].join('\n'));
+  assert.equal(message.clipped,true);
+  assert.deepEqual(message.embedded.map(row=>[row.path,row.text]),
+    [['1','first'],['2','second'],['2.1','valid'],['2.2','sibling']]);
+  assert.equal(message.attachments.length,0);
+});
+
 test('pathological depth and record count are bounded and signaled',()=>{
   const text='[群聊的聊天记录]\n'+Array.from({length:135},(_,i)=>'=== 消息 '+(i+1)+' ===\n[消息内容] body').join('\n');
   const {message}=group(text);

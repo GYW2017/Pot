@@ -33,6 +33,22 @@ function setup(t,respond,ports={},options={}) {
   return {dir,file,config,host,turn,requests,sent,tasks};
 }
 
+test('noncontiguous focus resolves a middle quote only for a later trigger',async t=>{
+  for (const earlier of [true,false]) {
+    const {turn,requests}=setup(t,({role,id})=>{
+      if (role==='interest') return id==='b' ? {...high,focus:[0,2]} : {reply:false};
+    },{},{historyWindowKiB:{interest:48,main:64,ambient:0}});
+    const link={replyToId:'late'};
+    await turn(message('old','root'));
+    await turn(message('a','first',earlier?link:{}),message('late','middle',{replyToId:'old'}),
+      message('b','second',earlier?{}:link));
+    const {data}=requests.find(c=>c.role==='main');
+    assert.deepEqual(data.triggerIds,['a','b']);
+    assert.deepEqual(data.messages.map(row=>row.id),['a','b']);
+    assert.deepEqual((data.linkedContext??[]).map(row=>row.id),earlier?[]:['old','late']);
+  }
+});
+
 test('ambient is bounded read-only turn data after focus, never a persistent or future trigger',async t=>{
   const {host,turn,requests}=setup(t,({role,id})=>{
     if (role==='interest') return id==='after' ? {...high,focus:[1],context:{ambient:'extended'}} :

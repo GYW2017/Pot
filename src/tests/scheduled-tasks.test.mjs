@@ -787,6 +787,38 @@ test('title and prompt keep independent recall origins through prompt-only edits
   assert.deepEqual(runs,[['new title','final instruction']]);
 });
 
+test('completed reminders cannot bury a legacy task awaiting reconfirmation',async t=>{
+  const {openDatabase}=await import('../../bin/harness/sqlite.js');
+  const {path,tasks}=fixture(t);
+  tasks.bind([room],async()=>assert.fail());
+  const legacy=tasks.invoke(sender('original'),create({afterSeconds:60},'agent','unverified title'));
+  await tasks.close();
+  const db=openDatabase(path);
+  try {db.exec('ALTER TABLE jobs DROP COLUMN body_source; ALTER TABLE jobs DROP COLUMN body_archive_source');}
+  finally {db.close();}
+  const next=new ScheduledTasks(path),sent=[];
+  t.after(()=>next.close());
+  next.bind([room],async job=>{sent.push(job);});
+  for (let i=0;i<12;i++) {
+    assert.ok(next.invoke(sender('new'+i),create({afterSeconds:1})).committed);
+    t.mock.timers.tick(1000);
+    await next.idle();
+  }
+  assert.equal(sent.length,12);
+  const {entries,message}=next.invoke(sender('list'),op('list'));
+  assert.equal(entries.length,12);
+  assert.doesNotMatch(message,/unverified title/);
+  const pending=entries.find(e=>e.id===legacy.id);
+  assert.ok(pending);
+  assert.ok(next.invoke(sender('confirm'),{...op('update',pending.id),text:'new title',
+    prompt:'confirmed instruction',when:{afterSeconds:5}}).committed);
+  t.mock.timers.tick(5000);
+  await next.idle();
+  assert.equal(sent.length,13);
+  assert.equal(sent.at(-1).text,'new title');
+  assert.equal(sent.at(-1).prompt,'confirmed instruction');
+});
+
 test('legacy retiming is not proof of title ownership, but fully reconfirmed tasks survive reopening',async t=>{
   const {openDatabase}=await import('../../bin/harness/sqlite.js');
   const {path,tasks}=fixture(t);

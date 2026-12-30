@@ -17,11 +17,11 @@ const member={userId:'private-bob'};
 const note='本群常聊观星和星图';
 const proposal={category:'共同话题',text:note,sources:[0,1]};
 const config=loadConfig(new URL('../../config/harness.json',import.meta.url));
-function setup(t,{respond,ports={},allow=()=>true,days=0}={}) {
+function setup(t,{respond,ports={},allow=()=>true,days=0,settings=config}={}) {
   const dir=mkdtempSync(join(tmpdir(),'pot-room-'));
   const calls=[], sent=[];
   const archive=new GroupArchive(dir,allow,()=>assert.fail('archive unavailable'),days);
-  const models=new ModelRouter(config,'deepseek',{deepseek:{async complete(request){
+  const models=new ModelRouter(settings,'deepseek',{deepseek:{async complete(request){
     const {role,content}=request;
     const data=JSON.parse(content);
     calls.push({...request,data});
@@ -29,7 +29,7 @@ function setup(t,{respond,ports={},allow=()=>true,days=0}={}) {
       role==='memory'?{items:[proposal]}:{text:'测试回复'});
     return result.toolCall ? result : {text:JSON.stringify(result)};
   }}});
-  const host=new Harness(config,{models,archive,output:{async send(reply){sent.push(reply);}},...ports});
+  const host=new Harness(settings,{models,archive,output:{async send(reply){sent.push(reply);}},...ports});
   const push=(m,refs)=>{assert.equal(archive.receive(m,refs),true);host.receive(m);};
   t.after(async()=>{await host.stop();archive.close();rmSync(dir,{recursive:true,force:true});});
   return {host,calls,archive,push,sent,dir,file:join(dir,'groups',hash(groupId),'group.md')};
@@ -150,6 +150,43 @@ test('QQ and OneBot restore eight quote levels nearest first without granting ne
   }
 });
 
+for (const limit of [4096,5120]) test('archived ancestors fit the gate budget of '+limit+' bytes',async t=>{
+  const {archive,host,calls,sent,push,dir}=setup(t,{settings:{...config,gateContextTokens:limit,directWindowMs:0}});
+  for (const [depth,unicode] of [[1,false],[8,false],[8,true]]) {
+    const groupId='ob11:123:group:budget'+depth+unicode;
+    for (let i=0;i<depth;i++) {
+      const text='level '+i+' '+(unicode?'观星🌟"\\':'a').repeat(1600);
+      assert.ok(archive.receive(msg(i,text,{groupId,replyToId:i?String(i-1):undefined})));
+    }
+    if (unicode) {
+      archive.groupProfile(groupId);
+      const file=join(dir,'groups',hash(groupId),'group.md');
+      writeFileSync(file,readFileSync(file,'utf8').replace('## 人工编辑','## 人工编辑\n\n本群常聊观星'));
+    }
+    archive.close();
+    calls.length=sent.length=0;
+    push(msg('ask','这段话是什么意思？',{groupId,replyToId:String(depth-1),mentionedBot:true}));
+    await host.flush();
+    assert.deepEqual(calls.map(c=>c.role),['interest','main']);
+    assert.equal(sent.length,1);
+    const [gate,main]=calls;
+    assert.ok(Buffer.byteLength(gate.system+gate.content)+512+96+128<=limit);
+    assert.equal(gate.data.messages.at(-1).text,'这段话是什么意思？');
+    const [quote]=gate.data.archivedQuotes;
+    assert.equal(quote.triggerId,'ask');
+    assert.ok(quote.clipped);
+    if (unicode) assert.match(gate.data.groupProfile,/本群常聊观星/);
+    const chain=[quote,...(quote.parents??[])];
+    assert.ok(chain.length<=depth);
+    if (chain.length<depth) assert.equal(quote.parentsClipped,true);
+    for (const [i,row] of chain.entries()) {
+      assert.ok(row.text.startsWith('level '+(depth-i-1)+' '));
+      assert.ok(row.text.isWellFormed());
+    }
+    assert.equal(main.data.archivedQuotes[0].parents?.length??0,depth-1);
+  }
+});
+
 test('a live quote chain uses the timeline once, but a missing ancestor still reaches both models',async t=>{
   const {archive,host,calls,push}=setup(t,{respond:(role,data)=>role==='interest' &&
     !data.triggerIds.includes('ask') ? {reply:false} : undefined});
@@ -166,9 +203,31 @@ test('a live quote chain uses the timeline once, but a missing ancestor still re
     assert.deepEqual(calls.map(c=>c.role),['interest','main']);
     for (const {data,content} of calls) {
       assert.equal(content.split('root body').length,2);
-      if (missing) assert.equal(data.archivedQuotes[0].parents[0].text,'root body');
-      else assert.equal(data.archivedQuotes?.length??0,0);
+      assert.equal(content.split('parent body').length,2);
+      if (missing) {
+        assert.equal(data.archivedQuotes[0].ref,'parent');
+        assert.equal(data.archivedQuotes[0].parents[0].text,'root body');
+      } else assert.equal(data.archivedQuotes?.length??0,0);
     }
+  }
+});
+
+test('opaque QQ quotes retain links to visible long IDs without copying bodies or archive keys',async t=>{
+  const {host,calls,push}=setup(t,{respond:(role,data)=>role==='interest' &&
+    !data.triggerIds.includes('ask') ? {reply:false} : undefined});
+  const parent='long-private-message-parent', ref=hash('opaque-parent');
+  push(msg(parent,'visible parent'),{current:ref});
+  await host.flush();
+  calls.length=0;
+  push(msg('ask','which one?',{unresolvedQuote:true,mentionedBot:true}),{parent:ref});
+  await host.flush();
+  assert.deepEqual(calls.map(c=>c.role),['interest','main']);
+  for (const {data,content} of calls) {
+    const row=[...data.messages,...(data.recentAmbient??[])].find(r=>r.text==='visible parent');
+    assert.ok(row);
+    assert.deepEqual(data.archivedQuotes,[{triggerId:'ask',ref:row.id}]);
+    assert.equal(content.split('visible parent').length,2);
+    assert.doesNotMatch(content,/long-private|[a-f0-9]{64}/);
   }
 });
 

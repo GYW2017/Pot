@@ -51,6 +51,9 @@ export function transcript(input:string, attach:Attach, base = '', limit = 128) 
     const nested = child.exec(value);
     if (outer || nested) {
       const depth = outer ? 0 : level + 1;
+      // Even a rejected header ends the previous sibling's subtree.
+      stack.length = Math.min(stack.length, depth);
+      continuation = false;
       const parent = stack[depth-1];
       if (baseDepth + depth + 1 > maxQuoteDepth || (depth && !parent)) {
         clipped = true;
@@ -63,9 +66,7 @@ export function transcript(input:string, attach:Attach, base = '', limit = 128) 
       ids.add(path);
       current = { path, kind:'message', text:'' };
       records.push(current);
-      stack.length = depth;
       stack.push(current);
-      continuation = false;
       continue;
     }
     if (!current) continue;

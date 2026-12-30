@@ -1,5 +1,6 @@
 import { channelFor, maxQuoteDepth } from '../../shared/channel.js';
-import type { ArchivedQuote, QuoteExcerpt } from '../group-archive.js';
+import { sourceKey } from '../../shared/storage.js';
+import { quoteSource, type ArchivedQuote, type QuoteExcerpt } from '../quote-context.js';
 import { boundedText } from '../gate-summary.js';
 import { randomUUID } from 'node:crypto';
 import { messageSchema, type Message, type Delivery, type AssetRef } from '../contracts.js';
@@ -62,7 +63,7 @@ export class Conversations {
       const parent=this.messages.get(trigger.groupId,current.replyToId);
       if (!parent || !(this.position(parent)<this.position(current))) break;
       const text=boundedText(parent.text,chain.length ? 192 : 768);
-      chain.push({text,self:parent.isSelf,sameSender:parent.userId===trigger.userId,
+      chain.push({[quoteSource]:sourceKey(trigger.groupId,parent.id),text,self:parent.isSelf,sameSender:parent.userId===trigger.userId,
         clipped:!!parent.clipped || text!==parent.text,
         media:parent.attachments.filter(a=>!a.quoted).slice(0,4).map(a=>a.kind.split('/')[0]!)});
       current=parent;

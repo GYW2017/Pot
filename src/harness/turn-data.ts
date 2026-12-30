@@ -25,7 +25,7 @@ export interface TurnData {
   groupProfile?: string;
   historyEnabled?: boolean;
   fuzzyEnabled?: boolean;
-  archivedQuotes?: (Omit<import('./group-archive.js').ArchivedQuote, 'images'> & {triggerId: string})[];
+  archivedQuotes?: import('./quote-context.js').TurnQuote[];
   toolHints?: string[];
   toolFeedback?: {name:string; data:unknown};
   interest?: InterestHint;

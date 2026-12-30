@@ -4,7 +4,7 @@ import type { GateHistory } from '../gate-history.js';
 // A compacted summary, profile or archived excerpt has no complete list of
 // individual sources. Invalidate affected results on the next room recall.
 export const aggregate='@aggregate';
-export const abbreviated=(key:string)=>'#'+Buffer.from(key,'hex').toString('base64url').slice(0,12);
+export { abbreviated } from '../message-links.js';
 
 export function captureContext(group:string,content:string,timeline:GateHistory|undefined,keys:Set<string>,
     topicSources?:ReadonlyMap<string,readonly string[]>) {

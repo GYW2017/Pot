@@ -282,7 +282,8 @@ export class ScheduledTasks {
       this.prune(db,now);
       if(tool.action==='list'){
         const rows=db.prepare(`SELECT jobs.*, (SELECT MAX(created) FROM receipts WHERE job=jobs.id) AS changed
-          FROM jobs WHERE scope=? AND owner=? AND status<>'unverified' ORDER BY due IS NULL,changed DESC,jobs.rowid DESC LIMIT 12`)
+          FROM jobs WHERE scope=? AND owner=? AND status<>'unverified'
+          ORDER BY due IS NULL,(status='needs_confirmation') DESC,changed DESC,jobs.rowid DESC LIMIT 12`)
           .all(scope,owner) as unknown as (Row & {changed:number|null})[];
         const entries=rows.map(row=>({id:row.id,description:this.summary(row),changed:row.changed?beijing(row.changed):undefined}));
         return report(entries.length?entries.map(e=>e.description).join('\n'):'你在这里还没有定时任务。',{entries,purpose:tool.purpose});

@@ -107,13 +107,15 @@ export function backgroundFor(gate:GateHistory|undefined,main:GateHistory|undefi
   if (!gate || !isGroup(last.groupId)) return {};
   const ref=(s:string)=>shortId(s,last.groupId);
   const current=new Set(triggers.map(m=>ref(m.id)));
-  const direct=new Set(triggers.flatMap(m=>m.replyToId?[ref(m.replyToId)]:[]));
   // Search a bounded second window for gaps across our own replies.
-  const context=gate.before(last,(extended ? limit*2 : limit)+current.size,[...direct],related,triggers);
+  const context=gate.before(last,(extended ? limit*2 : limit)+current.size,[],related,triggers);
   if (!context.length) return {};
   const known=main?.retainedIds();
+  // A raw reply ID may point forward within a noncontiguous batch. Only
+  // edges resolved before their own trigger qualify as quoted evidence.
+  const direct=new Set(context.filter(row=>row.quoteDepth===1).map(row=>row.id));
   const chain=new Set(context.filter(row=>row.quoteDepth).map(row=>row.id));
-  const pinned=new Set([...direct,...related,...chain,...context.filter(row=>row.related).map(row=>row.id)]);
+  const pinned=new Set([...related,...chain,...context.filter(row=>row.related).map(row=>row.id)]);
   const ambient:AmbientRow[]=[],linked:AmbientRow[]=[];
   let stopped=false;
   for (const row of context.toReversed()) {
