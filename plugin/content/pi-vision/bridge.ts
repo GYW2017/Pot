@@ -1,4 +1,5 @@
 import { projectImage } from '../../../shared/vision-projection.js';
+import { stillWebp } from '../../../shared/media.js';
 import { gifInfo } from '../../../bridge/image-file.js';
 import { motionFrames } from '../../../bridge/gif.js';
 import type { VisionAdapter } from '../../../bridge/provider-plugin.js';
@@ -36,6 +37,15 @@ export default {
         }
       }
       images.push({type:'image',mimeType,data:bytes.toString('base64')});
+      // Preserve the unmodified original for fine lettering. Some providers
+      // see only the first frame of a WebP, so also send its temporal samples.
+      if (role==='detail' && files.length===1 && mimeType==='image/webp' && !stillWebp(bytes)) {
+        const view=await projectImage(bytes,signal,1024);
+        if (!view || view.samples<2) throw Error('Animated WebP samples unavailable.');
+        samples=view.samples;
+        images.push({type:'image',mimeType:view.mimeType,data:view.bytes.toString('base64')});
+        text+=' 第一张是原始 WebP，第二张是同一动图按时间顺序采样的 '+samples+' 帧拼图。每行两格，从左到右再从上到下，忽略末尾空格。结合原图核对文字和动作，不推测未采样的内容。';
+      }
       // Albums need exactly one block per source. Sample motion only for a single GIF.
       if (files.length===1 && mimeType==='image/gif' && (gifInfo(bytes)?.frames??0)>1) {
         const extra=await motionFrames(bytes,signal);

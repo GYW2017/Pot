@@ -7,7 +7,7 @@ import type { RepeatedImage } from '../stickers.js';
 import { InputError } from '../../shared/errors.js';
 import { hash, sourceKey } from '../../shared/storage.js';
 import { gifInfo } from '../../bridge/image-file.js';
-import { fingerprint, imageType, stillWebp } from '../../shared/media.js';
+import { animatedPng, fingerprint, imageType, stillWebp } from '../../shared/media.js';
 import { isGroup } from '../../shared/channel.js';
 import { StickerFiles, inspectSticker, forDelivery, type InspectedImage } from './files.js';
 import { StickerIndex, unusedMs, type StickerRow } from './index-store.js';
@@ -129,7 +129,7 @@ export class StickerLibrary implements StickerProvider {
     // byte hash can reuse its pixel fingerprint without decoding again.
     const job=this.decoding.then(async()=>{
       const known=this.index.known(key);
-      if (known) {
+      if (known && !animatedPng(bytes)) {
         const format=imageType(bytes)?.slice('image/'.length);
         if (format==='jpeg' || format==='png' || format==='webp' || format==='gif')
           return {pixels:known.pixels,digest:key,format,data:bytes} as InspectedImage;
@@ -164,6 +164,20 @@ export class StickerLibrary implements StickerProvider {
     if (!allowed()) return;
     const image=await this.inspect(bytes);
     if (!allowed()) return;
+    if (source) {
+      const digest=this.index.activeDigest(scope,image.pixels,this.now());
+      if (digest) {
+        const observe=(install?:()=>void)=>{
+          this.index.observeExisting(scope,image,this.now(),source,install);
+          this.notify(scope);
+        };
+        // Preserve repair of a missing original without storing a second
+        // encoding or renewing the last-use timestamp on mere sightings.
+        if (digest===image.digest) await this.files.publish(image,allowed,observe);
+        else observe();
+        return;
+      }
+    }
     // Decode and enforce file limits before spending an original-image call.
     // Only explicit local uploads can supply their own tags directly.
     const animated=typeof decision!=='string' && (image.format==='gif' && (gifInfo(bytes)?.frames??0)>1 ||

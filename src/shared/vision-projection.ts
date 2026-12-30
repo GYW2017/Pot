@@ -4,6 +4,13 @@ import { imageRegion, type ImageRegion } from './vision-input.js';
 const options={limitInputPixels:48_000_000,failOn:'error' as const};
 const png='image/png';
 
+// A positive subpixel extent can round back to its starting coordinate.
+function pixelRange(size:number,start:number,span:number) {
+  const offset=Math.min(size-1,Math.floor(size*start));
+  const end=Math.min(size,Math.ceil(size*(start+span)));
+  return {offset,length:Math.max(1,end-offset)};
+}
+
 // A model-only derivative. Never replace, re-key or extend the original file.
 export async function projectImage(bytes:Buffer,signal:AbortSignal,edge:number,region?:ImageRegion) {
   signal.throwIfAborted();
@@ -22,9 +29,8 @@ export async function projectImage(bytes:Buffer,signal:AbortSignal,edge:number,r
   signal.throwIfAborted();
   if (region) {
     const r=imageRegion.parse(region);
-    const left=Math.floor(width*r.x),top=Math.floor(height*r.y);
-    const w=Math.min(width,Math.ceil(width*(r.x+r.width)))-left;
-    const h=Math.min(height,Math.ceil(height*(r.y+r.height)))-top;
+    const {offset:left,length:w}=pixelRange(width,r.x,r.width);
+    const {offset:top,length:h}=pixelRange(height,r.y,r.height);
     if (pages>1 || w*h>12_000_000) throw Error('Region exceeds the still image budget.');
     const data=await sharp(bytes,options).autoOrient().extract({left,top,width:w,height:h})
       .png().timeout({seconds:5}).toBuffer();
@@ -54,7 +60,8 @@ export async function projectImage(bytes:Buffer,signal:AbortSignal,edge:number,r
     tiles.push({input,left:(i%cols)*w,top:Math.floor(i/cols)*h});
   }
   signal.throwIfAborted();
-  const data=await sharp({create:{width:w*cols,height:h*rows,channels:4,background:'#ffffff'}})
+  // Keep both white and black lettering visible on transparent frames.
+  const data=await sharp({create:{width:w*cols,height:h*rows,channels:4,background:'#808080'}})
     .composite(tiles).png().timeout({seconds:3}).toBuffer();
   signal.throwIfAborted();
   if (data.length>imageLimit) return;

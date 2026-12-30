@@ -102,3 +102,51 @@ test('region pixels are selected on the upright image across all eight EXIF orie
     assert.deepEqual(await sharp(actual).raw().toBuffer(),expected,'orientation '+orientation);
   }
 });
+
+test('detail keeps the WebP original and a chronological contrast sheet, without altering stills or albums',async()=>{
+  const pages=Buffer.alloc(4*4*4*4);
+  for (const [i,value] of [255,160,80,0].entries()) {
+    // The first column is opaque, the rest transparent.
+    for(let y=0;y<4;y++) pages.set([value,value,value,255],(i*4+y)*4*4);
+  }
+  const bytes=await sharp(pages,{raw:{width:4,height:16,pageHeight:4,channels:4}})
+    .webp({lossless:true,delay:[100,100,100,100]}).toBuffer();
+  const original=fingerprint(bytes);
+  const preview=await project(bytes,'image/webp');
+  const detail=await project(bytes,'image/webp',{role:'detail'});
+  const images=detail.content.filter(b=>b.type==='image');
+  assert.equal(detail.samples,4);
+  assert.deepEqual(images.map(b=>b.mimeType),['image/webp','image/png']);
+  assert.deepEqual(Buffer.from(images[0].data,'base64'),bytes);
+  assert.deepEqual(Buffer.from(images[1].data,'base64'),image(preview));
+  assert.match(detail.content.at(-1).text,/时间顺序.*4 帧/);
+  const {data,info}=await sharp(image(preview)).removeAlpha().raw().toBuffer({resolveWithObject:true});
+  assert.deepEqual([info.width,info.height],[8,8]);
+  const pixel=(x,y)=>data[(y*info.width+x)*3];
+  assert.deepEqual([pixel(0,0),pixel(4,0),pixel(0,4),pixel(4,4)],[255,160,80,0]);
+  assert.deepEqual([pixel(1,0),pixel(5,4)],[128,128]);
+  assert.equal(fingerprint(bytes),original);
+  const still=await sharp(bytes).webp().toBuffer();
+  const single=await project(still,'image/webp',{role:'detail'});
+  assert.equal(single.samples,1);
+  assert.deepEqual(image(single),still);
+  const album=await project(bytes,'image/webp',{role:'detail',files:[bytes,still].map(bytes=>({bytes,mimeType:'image/webp'}))});
+  assert.equal(album.content.filter(b=>b.type==='image').length,2);
+  await assert.rejects(project(bytes,'image/webp',{role:'detail',region:{x:0,y:0,width:0.1,height:0.1}}));
+});
+
+test('crop origins must lie inside the image, and subpixel spans retain the correct pixel',async()=>{
+  const pixels=Buffer.from(Array.from({length:4*4*3},(_,i)=>i));
+  const bytes=await sharp(pixels,{raw:{width:4,height:4,channels:3}}).png().toBuffer();
+  const tiny={x:0.75,y:0.75,width:1e-17,height:1e-17};
+  for (const region of [{...tiny,x:1},{...tiny,y:1}]) {
+    assert.equal(imageRegion.safeParse(region).success,false);
+    await assert.rejects(project(bytes,'image/png',{role:'detail',region}));
+  }
+  for (const region of [tiny,{...tiny,x:1-Number.EPSILON,y:1-Number.EPSILON}]) {
+    const result=await project(bytes,'image/png',{role:'detail',region});
+    const {info,data}=await sharp(image(result)).raw().toBuffer({resolveWithObject:true});
+    assert.deepEqual([info.width,info.height],[1,1]);
+    assert.deepEqual(data,pixels.subarray(-3));
+  }
+});

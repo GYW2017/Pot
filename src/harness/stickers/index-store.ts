@@ -127,6 +127,34 @@ export class StickerIndex {
       .get(original) as unknown as {pixels:string;digest:string;format:Format}|undefined;
   }
 
+  // Only a live, searchable grant in this room may skip a new decision.
+  // A matching global file or another room's approval is insufficient.
+  activeDigest(scope:string,pixels:string,now:number) {
+    if (scope==='global' || !this.exists) return;
+    return this.db.prepare(`SELECT s.digest FROM sticker_files f JOIN stickers s ON s.digest=f.digest
+      WHERE f.pixels=? AND s.scope=? AND s.enabled=1
+        AND (s.favorite=1 OR max(coalesce(s.lastUsed,0),coalesce(s.retentionAt,s.created))>?)
+        AND EXISTS(SELECT 1 FROM terms t WHERE t.scope=s.scope AND t.digest=s.digest)`)
+      .get(pixels,scope,now-unusedMs)?.digest as string|undefined;
+  }
+
+  private recordSource(source:string,scope:string,digest:string) {
+    const seen=this.db.prepare('INSERT OR IGNORE INTO sources VALUES(?,?,?)').run(source,scope,digest);
+    if (seen.changes) this.db.prepare('UPDATE stickers SET seen=seen+1 WHERE scope=? AND digest=?').run(scope,digest);
+  }
+
+  observeExisting(scope:string,image:InspectedImage,now:number,source:string,install?:()=>void) {
+    this.change(()=>{
+      // A deletion, expiry or revocation during file verification must
+      // never recreate a grant using the previous approval.
+      const digest=this.activeDigest(scope,image.pixels,now);
+      if (!digest) return;
+      if (image.digest===digest) install?.();
+      this.db.prepare('INSERT OR IGNORE INTO sticker_aliases VALUES(?,?)').run(image.digest,digest);
+      this.recordSource(source,scope,digest);
+    });
+  }
+
   register(scope:string,image:InspectedImage,tags:string,now:number,source:string|undefined,install:()=>void) {
     this.change(()=>{
       const stored=this.db.prepare('SELECT digest,format FROM sticker_files WHERE pixels=?')
@@ -148,10 +176,7 @@ export class StickerIndex {
           '(SELECT 1 FROM terms WHERE scope=stickers.scope AND digest=stickers.digest)')
           .run(tags,scope,digest).changes;
       if (added.changes || enriched) this.index(scope,digest,tags);
-      if (source) {
-        const seen=this.db.prepare('INSERT OR IGNORE INTO sources VALUES(?,?,?)').run(source,scope,digest);
-        if (seen.changes) this.db.prepare('UPDATE stickers SET seen=seen+1 WHERE scope=? AND digest=?').run(scope,digest);
-      }
+      if (source) this.recordSource(source,scope,digest);
     });
   }
 

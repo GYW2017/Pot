@@ -726,7 +726,7 @@ test('automatic intake requires a positive model decision and a usable scene, ev
   assert.equal((await library.pick(group,'庆祝',signal())).digest,row.digest);
 });
 
-test('a restored preview is only a nomination and the original gets a separate scoped review',async t=>{
+test('the first original needs a scoped review and an existing grant survives a cold review cache',async t=>{
   const {root,library}=setup(t);
   const bytes=await png();
   const {personaFile,...defaults}=JSON.parse(readFileSync(new URL('../../config/harness.defaults.json',import.meta.url)));
@@ -758,7 +758,7 @@ test('a restored preview is only a nomination and the original gets a separate s
     } finally {cache.close();}
     await library.idle();
   }
-  assert.deepEqual(calls,['vision','detail','detail']);
+  assert.deepEqual(calls,['vision','detail']);
   const [stored]=library.list(hash(group)).items;
   assert.equal(stored.seen,2);
   assert.match(stored.tags,/无语.*迟到.*白猫.*我就知道/);
@@ -1222,4 +1222,65 @@ test('animated candidates need an account of the motion, even if the first frame
   }));
   await library.idle();
   assert.match(library.list(hash(group)).items[0].tags,/从纯黑突然切换到纯白/);
+});
+
+test('only an active same-room grant can reuse approval, preserving aliases, source recalls and expiry',async t=>{
+  const {library,open,advance,files}=setup(t);
+  const bytes=await png(),webp=await sharp(bytes).webp({lossless:true}).toBuffer();
+  const scope=hash(group),digest=fingerprint(bytes),candidate=approved('开心');
+  const reviews=[];
+  const learn=async(lib,id,room,data)=>{
+    lib.learn(message(id,room),data,candidate,yes,async key=>{
+      reviews.push(id);
+      assert.equal(key,fingerprint(data));
+      return verdict(candidate.sticker);
+    });
+    await lib.idle();
+  };
+  await library.upload(bytes,'全局');
+  await learn(library,'first',group,bytes);
+  library.update(scope,digest,'审核后人工编辑',false,true);
+  await library.close();
+  const next=open();
+  advance(unusedMs-1);
+  await learn(next,'variant',group,webp);
+  await learn(next,'variant',group,webp);
+  await learn(next,'another',other,webp);
+  assert.deepEqual(reviews,['first','another']);
+  assert.deepEqual(files(),[digest+'.png']);
+  const [row]=next.list(scope).items;
+  assert.equal(row.seen,2);
+  assert.equal(row.uses,0);
+  assert.equal(row.lastUsed,null);
+  assert.equal(row.tags,'审核后人工编辑');
+  assert.equal(next.index.known(fingerprint(webp)).digest,digest);
+  next.withdraw(group,'first');
+  assert.equal(next.list(scope).items[0].seen,1);
+  advance(1);
+  assert.equal(next.list(scope).items.length,0);
+  await learn(next,'expired',group,bytes);
+  assert.deepEqual(reviews,['first','another','expired']);
+  next.withdraw(group,'expired');
+  assert.equal(next.list(scope).items.length,0);
+  assert.equal(next.list(hash(other)).items.length,1);
+  assert.equal(next.list('global').items.length,1);
+});
+
+test('removal during duplicate verification cannot republish a withdrawn sticker',async t=>{
+  const {library}=setup(t);
+  const bytes=await png(),candidate=approved('惊讶');
+  learnReviewed(library,message('first'),bytes,candidate,yes);
+  await library.idle();
+  const start=Promise.withResolvers(),release=Promise.withResolvers();
+  const read=library.files.read.bind(library.files);
+  t.mock.method(library.files,'read',async(...args)=>{
+    const result=await read(...args);
+    start.resolve();await release.promise;return result;
+  });
+  library.learn(message('again'),bytes,candidate,yes,async()=>assert.fail('duplicate review'));
+  await start.promise;
+  library.withdraw(group,'first');
+  release.resolve();
+  await library.idle();
+  assert.deepEqual(library.list(hash(group)).items,[]);
 });
